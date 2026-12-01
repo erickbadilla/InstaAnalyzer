@@ -1,0 +1,465 @@
+import { t, type Static } from "elysia";
+
+/**
+ * Request/response schemas for the API. These are the source of the Eden-T
+ * type inference in the dashboard — keep them in lockstep with the domain
+ * and application types.
+ */
+
+// ---------------------------------------------------------------------------
+// Entities
+// ---------------------------------------------------------------------------
+
+export const accountSchema = t.Object({
+  id: t.String(),
+  displayName: t.String(),
+  instagramUsername: t.Union([t.String(), t.Null()]),
+  isPrivate: t.Union([t.Boolean(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type AccountDto = Static<typeof accountSchema>;
+
+export const profileSchema = t.Object({
+  id: t.String(),
+  username: t.String(),
+  displayName: t.Union([t.String(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
+  isPrivate: t.Union([t.Boolean(), t.Null()]),
+  lastSeenAt: t.Union([t.String(), t.Null()]),
+});
+export type ProfileDto = Static<typeof profileSchema>;
+
+export const snapshotSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  source: t.UnionEnum(["instagram_export", "browser", "manual"]),
+  sourceLabel: t.String(),
+  capturedAt: t.String(),
+  followerCount: t.Number(),
+  followingCount: t.Number(),
+  createdAt: t.String(),
+});
+export type SnapshotDto = Static<typeof snapshotSchema>;
+
+export const relationshipCountsSchema = t.Object({
+  followers: t.Number(),
+  following: t.Number(),
+  mutual: t.Number(),
+  notFollowingBack: t.Number(),
+  fans: t.Number(),
+});
+export type RelationshipCountsDto = Static<typeof relationshipCountsSchema>;
+
+export const importRecordSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  sourceFileName: t.String(),
+  sourceFormat: t.UnionEnum(["instagram_data", "browser_session"]),
+  snapshotId: t.String(),
+  recordCount: t.Number(),
+  validCount: t.Number(),
+  invalidCount: t.Number(),
+  duplicateCount: t.Number(),
+  importedAt: t.String(),
+});
+export type ImportRecordDto = Static<typeof importRecordSchema>;
+
+export const operationType = t.UnionEnum([
+  "UNFOLLOW_ACCOUNT",
+  "REMOVE_FOLLOWER",
+  "HIDE_STORY_FROM_ACCOUNT",
+  "HIDE_STORY_FROM_SELECTION",
+  "SHOW_STORY_TO_ACCOUNT",
+  "SHOW_STORY_TO_SELECTION",
+  "APPLY_CLOSE_FRIENDS_SELECTION",
+  "PREPARE_POST_AUDIENCE",
+]);
+export const operationStatus = t.UnionEnum([
+  "draft",
+  "ready",
+  "awaiting_confirmation",
+  "awaiting_user_action",
+  "running",
+  "paused",
+  "completed",
+  "partially_completed",
+  "failed",
+  "cancelled",
+  "unsupported",
+]);
+export const verificationStatus = t.UnionEnum([
+  "unverified",
+  "user_confirmed",
+  "externally_verified",
+]);
+
+/**
+ * Request-side enum filters.
+ *
+ * Elysia 1.4.x's `t.UnionEnum` codec substitutes the *first* member when a
+ * key is missing — for optional keys it silently filters the list, and for
+ * required keys it silently accepts an absent field instead of returning a
+ * 422. A `Union` of `Literal`s validates the identical member set without the
+ * substitution: a missing key stays missing, a wrong value is a 422.
+ *
+ * Response schemas keep `t.UnionEnum`: responses are always complete, so the
+ * substitution quirk cannot fire. (Verified against elysia 1.4.32.)
+ */
+export const operationTypeFilter = t.Union([
+  t.Literal("UNFOLLOW_ACCOUNT"),
+  t.Literal("REMOVE_FOLLOWER"),
+  t.Literal("HIDE_STORY_FROM_ACCOUNT"),
+  t.Literal("HIDE_STORY_FROM_SELECTION"),
+  t.Literal("SHOW_STORY_TO_ACCOUNT"),
+  t.Literal("SHOW_STORY_TO_SELECTION"),
+  t.Literal("APPLY_CLOSE_FRIENDS_SELECTION"),
+  t.Literal("PREPARE_POST_AUDIENCE"),
+]);
+export const operationStatusFilter = t.Union([
+  t.Literal("draft"),
+  t.Literal("ready"),
+  t.Literal("awaiting_confirmation"),
+  t.Literal("awaiting_user_action"),
+  t.Literal("running"),
+  t.Literal("paused"),
+  t.Literal("completed"),
+  t.Literal("partially_completed"),
+  t.Literal("failed"),
+  t.Literal("cancelled"),
+  t.Literal("unsupported"),
+]);
+
+export const operationSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  type: operationType,
+  status: operationStatus,
+  verificationStatus: verificationStatus,
+  title: t.String(),
+  /**
+   * Opaque, application-owned metadata (the CF apply's preview diff and
+   * linked privacy list live here). Kept deliberately loose: it is data for
+   * the consent UI, not a contract the API interprets.
+   */
+  payload: t.Record(t.String(), t.Unknown()),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+  startedAt: t.Union([t.String(), t.Null()]),
+  completedAt: t.Union([t.String(), t.Null()]),
+});
+export type OperationDto = Static<typeof operationSchema>;
+
+export const operationItemSchema = t.Object({
+  id: t.String(),
+  operationId: t.String(),
+  profileId: t.String(),
+  username: t.Union([t.String(), t.Null()]),
+  displayName: t.Union([t.String(), t.Null()]),
+  status: t.UnionEnum([
+    "pending",
+    "running",
+    "completed",
+    "failed",
+    "skipped",
+    "cancelled",
+    "unsupported",
+  ]),
+  verificationStatus: verificationStatus,
+  attempts: t.Number(),
+  lastError: t.Union([t.String(), t.Null()]),
+  updatedAt: t.String(),
+});
+export type OperationItemDto = Static<typeof operationItemSchema>;
+
+export const privacyListSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  name: t.String(),
+  kind: t.UnionEnum([
+    "story_exclusion",
+    "story_inclusion",
+    "post_audience",
+    "close_friends",
+  ]),
+  description: t.Union([t.String(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type PrivacyListDto = Static<typeof privacyListSchema>;
+
+export const browserStateSchema = t.Object({
+  phase: t.UnionEnum(["closed", "starting", "active", "restricted", "error"]),
+  message: t.Union([t.String(), t.Null()]),
+});
+export type BrowserStateDto = Static<typeof browserStateSchema>;
+
+export const browserCollectStatusSchema = t.Object({
+  state: t.UnionEnum(["idle", "running", "done", "not_logged_in", "restricted", "error"]),
+  message: t.Union([t.String(), t.Null()]),
+  fresh: t.Boolean(),
+  startedAt: t.Union([t.String(), t.Null()]),
+  jobId: t.Union([t.Number(), t.Null()]),
+  followers: t.Union([t.Number(), t.Null()]),
+  following: t.Union([t.Number(), t.Null()]),
+  followersTotal: t.Union([t.Number(), t.Null()]),
+  followingTotal: t.Union([t.Number(), t.Null()]),
+});
+export type BrowserCollectStatusDto = Static<typeof browserCollectStatusSchema>;
+
+/**
+ * One supervised action's outcome, as reported by the browser agent.
+ * `stateBefore`/`stateAfter` stay loose strings: the agent is a co-process,
+ * and a layout change on Instagram may yield a state this schema never saw.
+ */
+export const browserActionResultSchema = t.Object({
+  profileId: t.String(),
+  username: t.String(),
+  outcome: t.UnionEnum([
+    "succeeded",
+    "already_done",
+    "failed",
+    "restricted",
+    "not_found",
+    "not_logged_in",
+  ]),
+  verified: t.Boolean(),
+  stateBefore: t.Union([t.String(), t.Null()]),
+  stateAfter: t.Union([t.String(), t.Null()]),
+  message: t.Union([t.String(), t.Null()]),
+});
+export type BrowserActionResultDto = Static<typeof browserActionResultSchema>;
+
+export const browserActionStatusSchema = t.Object({
+  state: t.UnionEnum([
+    "idle",
+    "running",
+    "done",
+    "cancelled",
+    "restricted",
+    "not_logged_in",
+    "error",
+  ]),
+  message: t.Union([t.String(), t.Null()]),
+  startedAt: t.Union([t.String(), t.Null()]),
+  runId: t.Union([t.Number(), t.Null()]),
+  total: t.Union([t.Number(), t.Null()]),
+  finished: t.Union([t.Number(), t.Null()]),
+  results: t.Array(browserActionResultSchema),
+});
+export type BrowserActionStatusDto = Static<typeof browserActionStatusSchema>;
+
+export const capabilitySchema = t.Object({
+  supported: t.Boolean(),
+  mode: t.UnionEnum(["authorized_api", "supervised", "user_guided", "unsupported"]),
+  description: t.String(),
+});
+export type CapabilityDto = Static<typeof capabilitySchema>;
+
+export const capabilitiesSchema = t.Object({
+  unfollow: capabilitySchema,
+  removeFollower: capabilitySchema,
+  hideStoryFromSelection: capabilitySchema,
+  showStoryToSelection: capabilitySchema,
+  applyCloseFriendsSelection: capabilitySchema,
+});
+export type CapabilitiesDto = Static<typeof capabilitiesSchema>;
+
+export const browserCollectResultSchema = t.Object({
+  fresh: t.Boolean(),
+  status: browserCollectStatusSchema,
+  snapshot: t.Union([snapshotSchema, t.Null()]),
+  import: t.Union([importRecordSchema, t.Null()]),
+});
+export type BrowserCollectResultDto = Static<typeof browserCollectResultSchema>;
+
+// ---------------------------------------------------------------------------
+// Composed responses
+// ---------------------------------------------------------------------------
+
+export const healthSchema = t.Object({
+  status: t.Literal("ok"),
+  version: t.String(),
+  schemaVersion: t.Number(),
+  time: t.String(),
+});
+export type HealthDto = Static<typeof healthSchema>;
+
+export const analysisSchema = t.Object({
+  snapshot: snapshotSchema,
+  counts: relationshipCountsSchema,
+});
+export type AnalysisDto = Static<typeof analysisSchema>;
+
+export const profileViewRowSchema = t.Object({
+  profileId: t.String(),
+  username: t.String(),
+  displayName: t.Union([t.String(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
+  isPrivate: t.Union([t.Boolean(), t.Null()]),
+  usernameAtCapture: t.String(),
+  relationship: t.UnionEnum(["mutual", "fan", "not-following-back", "none"]),
+});
+export type ProfileViewRowDto = Static<typeof profileViewRowSchema>;
+
+export const relationshipViewSchema = t.Object({
+  snapshot: snapshotSchema,
+  total: t.Number(),
+  rows: t.Array(profileViewRowSchema),
+  counts: relationshipCountsSchema,
+});
+export type RelationshipViewDto = Static<typeof relationshipViewSchema>;
+
+export const operationDetailSchema = t.Object({
+  operation: operationSchema,
+  /** Whole-operation item count (independent of the page). */
+  total: t.Number(),
+  page: t.Number(),
+  pageSize: t.Number(),
+  /** Whole-operation status aggregates for the progress bar and confirm count. */
+  completed: t.Number(),
+  unsupported: t.Number(),
+  items: t.Array(operationItemSchema),
+});
+export type OperationDetailDto = Static<typeof operationDetailSchema>;
+
+export const comparedProfileRowSchema = t.Object({
+  profileId: t.String(),
+  username: t.Union([t.String(), t.Null()]),
+  displayName: t.Union([t.String(), t.Null()]),
+  usernameInOlder: t.Union([t.String(), t.Null()]),
+  usernameInNewer: t.Union([t.String(), t.Null()]),
+});
+export type ComparedProfileRowDto = Static<typeof comparedProfileRowSchema>;
+
+export const compareSnapshotsResultSchema = t.Object({
+  older: snapshotSchema,
+  newer: snapshotSchema,
+  gained: t.Array(comparedProfileRowSchema),
+  lost: t.Array(comparedProfileRowSchema),
+  unchangedCount: t.Number(),
+});
+export type CompareSnapshotsResultDto = Static<typeof compareSnapshotsResultSchema>;
+
+// Follower movement (ADR 0016, spec §11.5): derived on demand from the two most
+// recent snapshots, per kind. Responses are always complete, so `UnionEnum`
+// is safe here (the missing-key substitution quirk only bites request schemas).
+
+export const movementProfileRowSchema = t.Object({
+  profileId: t.String(),
+  username: t.Union([t.String(), t.Null()]),
+  displayName: t.Union([t.String(), t.Null()]),
+});
+export type MovementProfileRowDto = Static<typeof movementProfileRowSchema>;
+
+export const movementKindSchema = t.Object({
+  gained: t.Array(movementProfileRowSchema),
+  lost: t.Array(movementProfileRowSchema),
+});
+export type MovementKindDto = Static<typeof movementKindSchema>;
+
+export const movementTrendPointSchema = t.Object({
+  snapshotId: t.String(),
+  capturedAt: t.String(),
+  source: t.UnionEnum(["instagram_export", "browser", "manual"]),
+  sourceLabel: t.String(),
+  followerCount: t.Number(),
+  followingCount: t.Number(),
+});
+export type MovementTrendPointDto = Static<typeof movementTrendPointSchema>;
+
+export const followerMovementSchema = t.Object({
+  accountId: t.String(),
+  hasPair: t.Boolean(),
+  newer: t.Union([snapshotSchema, t.Null()]),
+  older: t.Union([snapshotSchema, t.Null()]),
+  followers: movementKindSchema,
+  following: movementKindSchema,
+  unfollowCandidates: t.Array(t.String()),
+  removeFollowerCandidates: t.Array(t.String()),
+  trend: t.Array(movementTrendPointSchema),
+});
+export type FollowerMovementDto = Static<typeof followerMovementSchema>;
+
+export const movementPageSchema = t.Object({
+  total: t.Number(),
+  page: t.Number(),
+  pageSize: t.Number(),
+  rows: t.Array(movementProfileRowSchema),
+});
+export type MovementPageDto = Static<typeof movementPageSchema>;
+
+export const privacySelectionPreviewSchema = t.Object({
+  total: t.Number(),
+  profileIds: t.Array(t.String()),
+  sourceLabel: t.String(),
+  capturedAt: t.Union([t.String(), t.Null()]),
+});
+export type PrivacySelectionPreviewDto = Static<typeof privacySelectionPreviewSchema>;
+
+export const privacyListDetailSchema = t.Object({
+  list: privacyListSchema,
+  members: t.Array(profileSchema),
+});
+export type PrivacyListDetailDto = Static<typeof privacyListDetailSchema>;
+
+/** Generic error envelope for every non-2xx response. */
+export const errorSchema = t.Object({
+  error: t.Object({
+    code: t.String(),
+    message: t.String(),
+    details: t.Optional(t.Record(t.String(), t.Unknown())),
+  }),
+});
+export type ErrorDto = Static<typeof errorSchema>;
+
+/**
+ * The full set of error statuses the error plugin can produce.
+ *
+ * Elysia has no global error-response schema, so every route spreads this
+ * map into its own `response` declaration. That keeps the Eden-T client
+ * honest: every route's `error` union covers everything the server can
+ * actually send.
+ */
+export const errorResponses = {
+  400: errorSchema,
+  401: errorSchema,
+  403: errorSchema,
+  404: errorSchema,
+  405: errorSchema,
+  409: errorSchema,
+  422: errorSchema,
+  500: errorSchema,
+  501: errorSchema,
+  503: errorSchema,
+} as const;
+
+// ---------------------------------------------------------------------------
+// Shared request fragments
+// ---------------------------------------------------------------------------
+
+// `Union` of literals (not `UnionEnum`): `viewName` backs a request body
+// field, where the UnionEnum missing-key substitution would apply a silent
+// default. `Static` is unchanged, so the Eden-T client types are identical.
+export const viewName = t.Union([
+  t.Literal("followers"),
+  t.Literal("following"),
+  t.Literal("notFollowingBack"),
+  t.Literal("fans"),
+  t.Literal("mutual"),
+]);
+export type ViewNameDto = Static<typeof viewName>;
+// `Union` of literals rather than `UnionEnum`: this backs a *request*
+// parameter (the relationships query), where the UnionEnum missing-key
+// substitution would otherwise apply the first member as a silent default.
+export const sortDirection = t.Union([t.Literal("asc"), t.Literal("desc")]);
+
+export const viewSelectionSchema = t.Object({
+  snapshotId: t.String(),
+  view: viewName,
+  total: t.Number(),
+  profileIds: t.Array(t.String()),
+});
+export type ViewSelectionDto = Static<typeof viewSelectionSchema>;
+export const accountIdParam = t.Object({ id: t.String() });
+export const snapshotIdParam = t.Object({ id: t.String() });

@@ -1,0 +1,502 @@
+/**
+ * Repository and infrastructure ports (hexagonal boundaries).
+ *
+ * The application layer depends only on these interfaces. Infrastructure
+ * (bun:sqlite, Playwright, filesystem) provides the implementations. All
+ * ports are async so that the database, browser, and any future remote
+ * adapter satisfy the same contract.
+ */
+
+import type {
+  Account,
+  InstagramProfile,
+  ImportRecord,
+  Operation,
+  OperationItem,
+  OperationItemStatus,
+  PrivacyList,
+  RelationshipEntry,
+  RelationshipEntryKind,
+  RelationshipSnapshot,
+} from "@instaanalyzer/domain";
+
+// ---------------------------------------------------------------------------
+// Transactions
+// ---------------------------------------------------------------------------
+
+/**
+ * Unit-of-work boundary. Use cases wrap multi-repository mutations in
+ * `run()` so the infrastructure can execute them in a single transaction.
+ */
+export interface UnitOfWork {
+  run<T>(work: () => Promise<T>): Promise<T>;
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+export interface AccountRepository {
+  create(account: Account): Promise<Account>;
+  getById(id: string): Promise<Account | null>;
+  list(): Promise<Account[]>;
+  update(account: Account): Promise<Account>;
+  delete(id: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Profiles
+// ---------------------------------------------------------------------------
+
+export interface ProfileSearchQuery {
+  /** Case-insensitive substring match on username or display name. */
+  searchTerm?: string;
+  sort?: "username" | "displayName" | "lastSeenAt" | "id";
+  order?: "asc" | "desc";
+  limit: number;
+  offset: number;
+}
+
+export interface ProfileRepository {
+  /** Merges observations into existing profiles; returns created/updated count. */
+  upsertMany(profiles: readonly InstagramProfile[]): Promise<number>;
+  getById(id: string): Promise<InstagramProfile | null>;
+  getByIds(ids: readonly string[]): Promise<Map<string, InstagramProfile>>;
+  search(query: ProfileSearchQuery): Promise<{ profiles: InstagramProfile[]; total: number }>;
+  /** Records the moment profiles were observed (collection/snapshot). */
+  touchLastSeen(ids: readonly string[], at: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Relationship snapshots
+// ---------------------------------------------------------------------------
+
+export interface SnapshotRepository {
+  create(snapshot: RelationshipSnapshot): Promise<RelationshipSnapshot>;
+  getById(id: string): Promise<RelationshipSnapshot | null>;
+  listByAccount(accountId: string, limit?: number): Promise<RelationshipSnapshot[]>;
+  latestByAccount(accountId: string): Promise<RelationshipSnapshot | null>;
+  countByAccount(accountId: string): Promise<number>;
+  /**
+   * All entries of a snapshot, optionally one entry kind. The kind includes
+   * `close_friend` (legacy export snapshots' CF people page) in addition to the two
+   * relationship directions — callers that reason about follower/following
+   * views must filter it out explicitly.
+   */
+  listEntries(snapshotId: string, kind?: RelationshipEntryKind): Promise<RelationshipEntry[]>;
+  countEntries(snapshotId: string, kind?: RelationshipEntryKind): Promise<number>;
+  /**
+   * Paged listing of one derived relationship view. The view semantics are
+   * the domain formulas from `analyzeRelationships` (e.g.
+   * `notFollowingBack` = following − followers); the adapter may implement
+   * them in SQL for performance.
+   */
+  listRelationshipView(
+    snapshotId: string,
+    view: "followers" | "following" | "notFollowingBack" | "fans" | "mutual",
+    query: {
+      searchTerm?: string;
+      sort?: "username" | "profileId";
+      order?: "asc" | "desc";
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: RelationshipEntry[]; total: number }>;
+  /** Bulk-inserts entries for a snapshot. */
+  insertEntries(snapshotId: string, entries: readonly RelationshipEntry[]): Promise<void>;
+  /** Deletes a snapshot and its entries (snapshots are immutable, but deletable). */
+  delete(id: string): Promise<void>;
+}
+
+/**
+ * A parsed person record, normalized to the application's contract (produced
+ * today by the browser collection's mapping; historically by the export
+ * parser).
+ */
+export interface ParsedPersonRecord {
+  /** Platform identifier (`pk`) when the source data provides one. */
+  pk: string | null;
+  /** Raw (unnormalized) username exactly as captured. */
+  username: string;
+  fullName: string | null;
+  profilePicUrl: string | null;
+  isPrivate: boolean | null;
+}
+
+/** The complete normalized people lists, as consumed by the ingest use case. */
+export interface ParsedExport {
+  followers: ParsedPersonRecord[];
+  following: ParsedPersonRecord[];
+  /**
+   * Present only in historical official-export data (the export's
+   * point-in-time Close Friends people page, ADR 0015); browser collections
+   * pass an empty array. It is a THIRD list — membership is platform state,
+   * not a relationship direction — so consumers must never fold it into
+   * followers or following.
+   */
+  closeFriends: ParsedPersonRecord[];
+  /** The account's own record (used to refresh the account row). */
+  self: ParsedPersonRecord | null;
+  /** When the source data was generated, if present. */
+  exportedAt: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Privacy lists
+// ---------------------------------------------------------------------------
+
+export interface PrivacyListRepository {
+  create(list: PrivacyList): Promise<PrivacyList>;
+  getById(id: string): Promise<PrivacyList | null>;
+  listByAccount(accountId: string): Promise<PrivacyList[]>;
+  countByAccount(accountId: string): Promise<number>;
+  update(list: PrivacyList): Promise<PrivacyList>;
+  delete(id: string): Promise<void>;
+  listMembers(listId: string): Promise<string[]>;
+  /** Atomically replaces the member set. */
+  replaceMembers(listId: string, profileIds: readonly string[]): Promise<void>;
+  /** Idempotently adds members. */
+  addMembers(listId: string, profileIds: readonly string[]): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Operations
+// ---------------------------------------------------------------------------
+
+export interface OperationListQuery {
+  type?: Operation["type"];
+  status?: Operation["status"];
+  limit: number;
+  offset: number;
+}
+
+export interface OperationRepository {
+  /** Creates the operation and all of its items atomically. */
+  create(operation: Operation, items: readonly OperationItem[]): Promise<Operation>;
+  getById(id: string): Promise<Operation | null>;
+  getItems(operationId: string): Promise<OperationItem[]>;
+  /** Paged slice of the items in `getItems` order, plus the whole-operation count. */
+  getItemsPage(
+    operationId: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ items: OperationItem[]; total: number }>;
+  /** Whole-operation item counts by status (independent of any page). */
+  countItemsByStatus(operationId: string): Promise<Partial<Record<OperationItemStatus, number>>>;
+  listByAccount(
+    accountId: string,
+    query: OperationListQuery,
+  ): Promise<{ operations: Operation[]; total: number }>;
+  countByAccount(accountId: string): Promise<number>;
+  updateOperation(operation: Operation): Promise<Operation>;
+  updateItems(items: readonly OperationItem[]): Promise<void>;
+  /** Deletes an operation and its items. */
+  delete(id: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Import history
+// ---------------------------------------------------------------------------
+
+export interface ImportRecordRepository {
+  create(record: ImportRecord): Promise<ImportRecord>;
+  listByAccount(accountId: string, limit?: number): Promise<ImportRecord[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Application settings
+// ---------------------------------------------------------------------------
+
+export interface SettingsRepository {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<void>;
+  getAll(): Promise<Record<string, string>>;
+}
+
+// ---------------------------------------------------------------------------
+// Browser sessions (Phase 8 adapters)
+// ---------------------------------------------------------------------------
+
+export type BrowserSessionPhase = "closed" | "starting" | "active" | "restricted" | "error";
+
+export interface BrowserSessionState {
+  phase: BrowserSessionPhase;
+  /** Set when the phase is "restricted" or "error" — always non-sensitive. */
+  message: string | null;
+}
+
+/**
+ * A single profile row read from the user's logged-in browser (spec §16.1:
+ * "inspecting authorized user-visible information"). Only the user-visible
+ * bits are kept: the public username, the display name when the page shows
+ * one, and the follow state of the row's button when the page exposes it.
+ */
+export interface CollectedPerson {
+  username: string;
+  displayName: string | null;
+  /** Whether the viewer follows this profile, per the page's button state. */
+  following: boolean | null;
+}
+
+export interface CollectedList {
+  count: number;
+  people: CollectedPerson[];
+}
+
+export type BrowserCollectState =
+  "idle" | "running" | "done" | "not_logged_in" | "restricted" | "error";
+
+/**
+ * Live status of a browser data collection. Counts are present while a
+ * collection runs; `fresh` is true only when this call started a new run
+ * (a repeat call on an already-completed job reports the stored result, so
+ * the application does not import the same data twice).
+ */
+export interface BrowserCollectStatus {
+  state: BrowserCollectState;
+  /** Non-sensitive, user-actionable explanation for non-done states. */
+  message: string | null;
+  /** Set when `state` is "done": true if the caller started a new run. */
+  fresh: boolean;
+  startedAt: string | null;
+  jobId: number | null;
+  /** Rows read so far (live while the collection runs). */
+  followers: number | null;
+  following: number | null;
+  /** The profile header's counts (what the user sees on their own profile);
+   * `null` until the profile page revealed them. */
+  followersTotal: number | null;
+  followingTotal: number | null;
+}
+
+/** The full result of a completed collection. */
+export interface BrowserCollectResult {
+  jobId: number;
+  /** The collecting account's own username, when the page revealed it. */
+  self: string | null;
+  followers: CollectedList;
+  following: CollectedList;
+  /** The profile header's counts, when the page revealed them. */
+  followersTotal: number | null;
+  followingTotal: number | null;
+  /** When the collection started (the capture time of the resulting snapshot). */
+  capturedAt: string;
+}
+
+export interface BrowserCollectOptions {
+  /** Collect only one list instead of both. */
+  lists?: readonly ("followers" | "following")[];
+  /** Force a new run even if one already completed. */
+  force?: boolean;
+  /**
+   * The account's best-known username, so the agent can navigate straight to
+   * the account's profile (the lists open as modals from there). When
+   * absent, the agent detects the logged-in identity from the session.
+   */
+  username?: string;
+}
+
+/** The kind of external action a supervised run performs (spec §12/§13.5). */
+export type BrowserActionKind =
+  | "unfollow"
+  | "removeFollower"
+  | "hideStory"
+  | "includeStory"
+  | "closeFriends";
+
+/** One target of a supervised action run (the username is the platform identity). */
+export interface BrowserActionItem {
+  profileId: string;
+  username: string;
+  action: BrowserActionKind;
+}
+
+/** Follow-state as read back from the profile/list page after an action. */
+export type BrowserFollowState = "following" | "not_following" | "unknown";
+
+/**
+ * Story-visibility state as read back from the "Hide story from" list after
+ * an action (`hideStory` / `includeStory`). `unknown` = the icon-mask token
+ * was not recognized; the agent reports `null` in that case, but a probe that
+ * can only say "not the expected token" has nothing more honest.
+ */
+export type BrowserStoryState = "visible" | "hidden" | "unknown";
+
+/**
+ * Close Friends membership as read back from the Close Friends settings page
+ * after a `closeFriends` action: whether the person's checkbox is in the list
+ * (checked) or not. `unknown` = the checkbox/icon state was not recognized.
+ */
+export type BrowserCloseFriendsState = "in_list" | "not_in_list" | "unknown";
+
+/**
+ * The external state a read-back can report, across all action kinds:
+ * follow-state for unfollow/remove-follower, story-visibility for the story
+ * actions, CF-list membership for `closeFriends`. The field is per-action
+ * data, so it is this union, not one family.
+ */
+export type BrowserActionStateValue =
+  | BrowserFollowState
+  | BrowserStoryState
+  | BrowserCloseFriendsState;
+
+/** The outcome of one supervised action, with honest verification (spec §12.5/§15). */
+export interface BrowserActionResult {
+  profileId: string;
+  username: string;
+  outcome: "succeeded" | "already_done" | "failed" | "restricted" | "not_found" | "not_logged_in";
+  /**
+   * True only when a trustworthy read-back confirmed the external effect
+   * (the button/list state flipped as expected). `succeeded` without
+   * verification stays at the `user_confirmed` tier in the operation model.
+   */
+  verified: boolean;
+  stateBefore: BrowserActionStateValue | null;
+  stateAfter: BrowserActionStateValue | null;
+  /** Non-sensitive, user-actionable explanation (never contains credentials). */
+  message: string | null;
+}
+
+export type BrowserActionState =
+  "idle" | "running" | "done" | "cancelled" | "restricted" | "not_logged_in" | "error";
+
+/**
+ * Live status of a supervised action run (one per account). Items report
+ * their outcomes as they finish; a `restricted` state means Instagram
+ * challenged the session and the run stopped for user review (spec §16.3).
+ */
+export interface BrowserActionStatus {
+  state: BrowserActionState;
+  message: string | null;
+  startedAt: string | null;
+  runId: number | null;
+  total: number | null;
+  finished: number | null;
+  /** Outcomes of the items that already finished (in run order). */
+  results: BrowserActionResult[];
+}
+
+export interface BrowserActionRunOptions {
+  /**
+   * Human-paced inter-item delay, in milliseconds (randomized upward by the
+   * agent). Kept out of the run contract otherwise: pacing is a safety
+   * property, not a user-facing setting.
+   */
+  delayMinMs?: number;
+  delayMaxMs?: number;
+  /**
+   * Reconciliation runs only (`includeStory` / `closeFriends`): the COMPLETE
+   * target membership, by username. The run reconciles the whole page against
+   * this set (for `includeStory`: everything hidden except these; for
+   * `closeFriends`: exactly these in the list). It must be the full set, not
+   * just this run's remaining items: a resumed run that omitted an earlier
+   * member would flip it back on restart. Ignored by the other action kinds.
+   */
+  whitelist?: readonly string[];
+  /**
+   * Close Friends run only (`closeFriends`): the account's known Close Friends
+   * members that the target membership does NOT include, by username
+   * (derived at prepare time from the last snapshot's close_friend entries —
+   * best-effort; the live page is the truth the run reconciles against). The
+   * run ensures each is NOT in the list, searching the page for the ones the
+   * rendered rows omit. Ignored by the other action kinds.
+   */
+  removals?: readonly string[];
+}
+
+export interface BrowserSessionPort {
+  launch(accountId: string): Promise<BrowserSessionState>;
+  close(accountId: string): Promise<BrowserSessionState>;
+  inspect(accountId: string): Promise<BrowserSessionState>;
+  /**
+   * Starts a fast data collection in the account's browser (or, when a
+   * collection already exists for the account, returns its status). The
+   * user's visible, logged-in session is navigated to the list pages; the
+   * adapter reads only what the user can see (spec §16.1/§16.3).
+   */
+  collectRelationships(
+    accountId: string,
+    options?: BrowserCollectOptions,
+  ): Promise<BrowserCollectStatus>;
+  /** Poll the current collection status for an account. */
+  collectStatus(accountId: string): Promise<BrowserCollectStatus>;
+  /** Fetch the full people lists of the latest completed collection. */
+  collectResult(accountId: string): Promise<BrowserCollectResult | null>;
+  /**
+   * Starts a supervised action run in the account's visible browser
+   * (spec §12.2/§16.3): the user's own session performs each action with
+   * the window visible, at a human pace, with a read-back verification per
+   * item, and a hard stop on any challenge. One run per account; a repeat
+   * call returns the current status instead of starting a second run.
+   */
+  startActionRun(
+    accountId: string,
+    items: readonly BrowserActionItem[],
+    options?: BrowserActionRunOptions,
+  ): Promise<BrowserActionStatus>;
+  /** Poll the current action-run status for an account. */
+  actionStatus(accountId: string): Promise<BrowserActionStatus>;
+  /**
+   * Asks a running action run to stop after the current item (the user
+   * cancelled, or the session closed). Safe to call on an idle account.
+   */
+  cancelActionRun(accountId: string): Promise<BrowserActionStatus>;
+  /** Graceful shutdown hook (close all sessions, release the adapter). No-op for stubs. */
+  dispose(): Promise<void>;
+}
+
+/**
+ * Browser profile storage (spec §10.2: "explicit … browser-profile
+ * deletion"). A profile directory can hold the account's session cookies,
+ * so deleting the account must delete the profile with it. Implemented by
+ * the infrastructure browser adapters.
+ */
+export interface BrowserProfileStore {
+  deleteProfile(accountId: string): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Capability-based external execution (spec §15.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * How an action would be performed externally (spec §15.3):
+ * - `authorized_api`: an official, Instagram-authorized integration.
+ * - `supervised`: the user's own visible browser session performs the action
+ *   under explicit per-run consent (ADR 0013) — attended, paced, verified.
+ * - `user_guided`: the application plans and guides; the user performs it.
+ * - `unsupported`: the platform does not permit the action.
+ */
+export type ExecutionMode = "authorized_api" | "supervised" | "user_guided" | "unsupported";
+
+export interface CapabilityDescriptor {
+  supported: boolean;
+  mode: ExecutionMode;
+  /** User-facing explanation of what the mode means and what the user must do. */
+  description: string;
+}
+
+export interface OperationExecutionResult {
+  outcome: "succeeded" | "failed" | "unsupported" | "awaiting_user";
+  /** Non-sensitive summary suitable for display and storage. */
+  message: string;
+  /** True only when the result came from a trustworthy verification mechanism. */
+  verified: boolean;
+}
+
+export interface RelationshipManagementPort {
+  getCapabilities(): Promise<{
+    unfollow: CapabilityDescriptor;
+    removeFollower: CapabilityDescriptor;
+    hideStoryFromSelection: CapabilityDescriptor;
+    showStoryToSelection: CapabilityDescriptor;
+    applyCloseFriendsSelection: CapabilityDescriptor;
+  }>;
+  /**
+   * Performs one action. `username` is the platform identity (the local
+   * profile id stays with the application layer, which resolves it before
+   * calling): external execution needs the Instagram handle, not a row id.
+   */
+  unfollow(accountId: string, username: string): Promise<OperationExecutionResult>;
+  removeFollower(accountId: string, username: string): Promise<OperationExecutionResult>;
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@instaanalyzer/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "instagram-privacy": "./src/index.ts"
+  },
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@instaanalyzer/api": "0.1.0",
+    "@instaanalyzer/application": "0.1.0",
+    "@instaanalyzer/domain": "0.1.0",
+    "@instaanalyzer/infrastructure": "0.1.0",
+    "@instaanalyzer/shared": "0.1.0",
+    "elysia": "1.4.32"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  }
+}

@@ -1,0 +1,4713 @@
+/**
+ * Playwright agent — a plain Node.js co-process (never Bun).
+ *
+ * Why a separate process: Playwright spawns its own browser driver through
+ * `process.execPath`. Under `bun run` that would be the Bun binary, which the
+ * driver does not support, so the entire Playwright stack runs in a Node
+ * child process instead. The parent (the Bun application) talks to us over
+ * line-delimited JSON-RPC on stdio — the only channel. There is no remote
+ * debugging interface and no network port of any kind (spec §10.2).
+ *
+ * Protocol (one JSON object per line):
+ *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun", "args": {...} }
+ *   response: { "id": 1, "result": ... }  or  { "id": 1, "error": { "message": "..." } }
+ *
+ * Security invariants (spec §10 / §16):
+ *  - We never enter passwords, never touch cookies or storage. Authentication
+ *    is always done manually by the user in the visible window.
+ *  - No stealth flags, no device spoofing, no proxy rotation, and no retry of
+ *    restricted requests. When a challenge/restriction page is detected we
+ *    only *report* it; the application stops and waits for the user.
+ *  - Page reads are limited to what the user can see in their own session:
+ *    the URL/title (feeding a conservative restriction heuristic), the
+ *    follower/following counts on the account's own profile header, the
+ *    profile rows (username, display name, follow-button state) of the
+ *    follower/following modals, and — only when the user has applied a
+ *    story-privacy list — the rows of the "Hide story from" settings page
+ *    (username + hidden-state icon). Nothing else is read, and nothing
+ *    resembling a credential is ever sent back.
+ *  - Collection follows the same steps a person would: open the account's
+ *    own profile, read the follower/following counts from the header, and
+ *    click a count to open its list as a modal, then scroll that modal.
+ *    The two lists are independent, so when both are requested each gets
+ *    its OWN tab (a second tab in the same visible window, same session)
+ *    and the collection runs them side by side: the run's wall clock is the
+ *    slower list, not the sum. Those clicks are the user's own profile's
+ *    own counts — a read-only step that changes nothing on the platform.
+ *    It runs at a human pace and stops on any challenge.
+ *
+ * Layout findings from the real, logged-in DOM (2026-11-18) — the selectors
+ * below are written against this, and they are verified against it, not
+ * imagined:
+ *  - The profile header renders each stat as ONE element whose text combines
+ *    number and label ("210 followers"); the number and label are also
+ *    mirrored in nested wrapper nodes.
+ *  - The followers/following list opens as a NEW top-level body child (a
+ *    plain div with no ARIA role) whose inner card carries
+ *    `role="dialog"`; rows are three columns (avatar link, username link,
+ *    action button) and the action button is always visible — no hover.
+ *  - The following-list row button reads "Following" in its text and carries
+ *    NO `aria-pressed`; the followers-list row button reads "Remove".
+ *  - The list lazy-loads as you scroll its inner container to the bottom,
+ *    and the modal closes on Escape.
+ *
+ * Consequence for clicking: clicks that must hit Instagram's real handlers
+ * (the header count, the row Remove button) are performed with Playwright's
+ * TRUSTED mouse at the element's measured center — a real click hit-tests
+ * the rendered element, so the event path reaches whichever node owns the
+ * handler, whatever the nesting. A synthetic `element.click()` dispatched
+ * on a wrapper node bubbles only *up*, never *down* through the child
+ * anchor that owns the handler, and silently opens nothing (this exact
+ * failure was observed on the live site: identical screenshots before and
+ * after). Both are still read back afterwards — a click never *assumes*
+ * success (spec §12.5).
+ *
+ * A third, subtler failure the read-back must cover (observed 2026-11-19 on
+ * a remove-follower run that misreported a real follower as "not found"):
+ * the stats row's MARKUP exists at `domcontentloaded`, but its click handler
+ * is wired only when the client hydrates it (a few hundred ms later). A
+ * trusted click on the not-yet-hydrated label silently opens nothing, and
+ * one landing a few pixels off opens the NEIGHBORING count's list instead
+ * (followers/following sit side by side). The list-opening click is
+ * therefore retried — re-locating the count at fresh coordinates, exactly
+ * as a person would — until a probe confirms a dialog whose title names the
+ * expected list; a click that still opens nothing (or only the wrong list)
+ * is reported as a failure, never as "not found".
+ *
+ * The "Hide story from" settings page (census 2026-11-19, the "wbloks"
+ * layout) — never key off the obfuscated `wbloks_*` class names:
+ *  - A searchable list of the account's FOLLOWERS, one row per person,
+ *    lazy-loaded as it scrolls. The username is a bold `<span>`, NOT a
+ *    link; the row itself is the clickable unit (inline `cursor: pointer`),
+ *    while the toggle (`role="button"`, aria-label "Toggle checkbox") has
+ *    `pointer-events: none` — a trusted click on the row toggles it.
+ *  - The row's state is the toggle icon's mask token: a filled check
+ *    (`circle-check__filled`) means the person is hidden from the story;
+ *    the outline circle (`circle__outline`) means visible.
+ *  - The pristine page carries NO Done/Save control: a row click commits
+ *    the change. The verification is therefore the icon state read back
+ *    after the click, with a Done/Save-control probe as the fallback if
+ *    the state never flips.
+ *  - Like every other live Instagram page, it is a client-rendered shell
+ *    (0 rows at domcontentloaded, ~52 rows within 3.5s): the flow waits
+ *    for the rows, filters by searching, and reads back after each click.
+ *  - The commit RE-SORTS/RE-RENDERS the list: the just-flipped row can
+ *    leave the rendered window, so a read-back that loses the row re-asserts
+ *    the search filter (a read gesture) to pin it back, and a whole-list
+ *    scan (the includeStory reconciliation below) starts from a fresh row
+ *    read after every flip.
+ *  - The hidden list is GLOBAL — it persists for all future stories — and
+ *    Instagram offers only a HIDDEN list. Story INCLUSION is therefore
+ *    implemented as its complement: one reconciliation pass hides every
+ *    follower and unhides the whitelist members. That pass
+ *    (runIncludeStoryPass) is whole-list, idempotent, and resumable: each
+ *    row's target is a pure function of whitelist membership, a row already
+ *    at its target is never re-flipped, and a run stopped by a bound simply
+ *    continues on resume.
+ *
+ * The GLOBAL search box (census 2026-11-20) — the unfollow fast path:
+ *  - The modern feed/profile pages show NO search text box: only the
+ *    magnifying-glass ICON in the left sidebar (`svg[aria-label="Search"]`
+ *    inside a clickable ancestor). Clicking it reveals the real top-bar
+ *    `<input placeholder="Search" aria-label="Search input">` (~y=24,
+ *    ~524px wide), which PERSISTS across client-side navigations and is gone
+ *    again after a full document reload.
+ *  - Typing fires a network search (~624ms in the census); the results
+ *    dropdown appears below the box (rows ~524x60, each an avatar link +
+ *    username link, both `href="/username/"`, the row is the clickable unit).
+ *    The EXACT match ranks first, immediately followed by LOOKALIKES — so a
+ *    result must be matched by exact username, never by "first row".
+ *  - A query with no match renders SUGGESTIONS (people you follow), never an
+ *    empty list: "the dropdown is non-empty" is not a success signal — only
+ *    an exact row is (SEARCH_RESULTS marks it; navigateBySearch clicks only
+ *    that row).
+ *  - The dropdown region is restricted to below the top bar and right of the
+ *    sidebar (SEARCH_RESULTS' x/y filter): the census caught a loose row-climb
+ *    latching onto the left-sidebar's OWN profile link — full-height, same
+ *    href — which mis-navigated the window. Landing is re-verified by URL
+ *    (CURRENT_HANDLE) before any follow toggle is touched (spec §12.5).
+ *  - Clicking a result is a CLIENT-SIDE route (URL flipped ~22ms after the
+ *    click; a window flag survived it): no document reload. runUnfollowItem
+ *    therefore prefers search navigation and falls back to the direct
+ *    `page.goto` on any search failure — the reload cost per item is gone in
+ *    the common case, and the fallback keeps the reliable path.
+ *
+ * The Close Friends settings page (census 2026-11-22, accounts/close_friends/):
+ *  - A checklist of the people the account FOLLOWS — NOT the followers.
+ *    Verified two ways (2026-11-22): the census account's 200 rendered rows
+ *    were 199 in its following snapshot, and the same day the account's LIVE
+ *    followers modal (212 rows, the collect's stock read) overlapped the page
+ *    by only 158 — 42 page rows are one-way follows (press/public accounts),
+ *    54 real followers are absent from the page, and ZERO page rows are
+ *    followers-not-followed. Close Friends is the platform's whitelist OVER
+ *    the following list (the long-standing web model; the mobile app's
+ *    follower-based picker is a different surface this agent never sees).
+ *  - The page renders AT MOST 200 rows — a hard render cap, verified: the
+ *    account follows 237, the page shows 200, and scrolling the settings
+ *    panel's container (the inner app-shell div, NOT the window: the window
+ *    never scrolls on settings pages) to the bottom loads nothing (no
+ *    spinner, no load-more affordance, count stable across repeated
+ *    bottom-scrolls). The reconciliation must therefore route ANY target the
+ *    rendered 200 does not include (a member to add OR a CF member to remove
+ *    — the un-rendered tail) through the exact-username search fallback.
+ *  - The settings panel scrolls in an INNER div (hashed `html-div` class,
+ *    ~900px viewport / ~12,400px content on the census run): window
+ *    scroll APIs no-op here. Reaching the list's end means scrolling that
+ *    container (overflowY auto/scroll, scrollHeight > clientHeight).
+ *  - The panel is found the same way as every other settings page: the
+ *    narrowest ancestor of a "Close friends" heading that also holds the
+ *    subtitle ("We don't send notifications…"). Each row: avatar, BOLD
+ *    username span (not a link), gray display-name span, and a 24px circle
+ *    on the right — role="button", aria-label "Toggle checkbox" — the SAME
+ *    wbloks affordances as "Hide story from".
+ *  - The circle's mask token encodes CLOSE FRIENDS membership (a different
+ *    state from the story page's): a filled check (circle-check__filled,
+ *    indigo background) = IS a Close Friend; the outline circle
+ *    (circle__outline, gray) = is not.
+ *  - NO Done/Save bar and NO "N of 5,000" counter render on the page. The
+ *    wbloks precedent (row click commits; the pristine page has no commit
+ *    bar) applies, but the census is read-only — the supervised flow's
+ *    read-back after each click is the confirmation.
+ *  - Hydration: rows + the panel's own Search input (placeholder "Search")
+ *    render ~2 s after domcontentloaded; bounded poll, never one-shot.
+ *  - THE PANEL'S SEARCH BOX IS A GLOBAL PEOPLE SEARCH, NOT AN IN-LIST
+ *    FILTER (unlike the "Hide story from" page's box): typing a query
+ *    debounces ~0.5 s, unmounts the list to a spinner (~1–3 s), and then
+ *    renders matches from the WHOLE platform — the census query for the
+ *    top row's own username returned 46 rows (the exact match first, then
+ *    lookalikes like janedoe845 / jane.doe, none of them
+ *    followers of the account). A no-match query settles to a SILENT EMPTY
+ *    list (0 rows, no spinner, no "no results" text). Clearing (Ctrl+A,
+ *    Delete) runs the same debounce → spinner → and restores the full list
+ *    (~1.5 s). Consequences for the reconciliation: (a) the box is never a
+ *    re-anchoring gesture here — a row's absence is re-found by RE-SCANNING
+ *    the list, and (b) search-result rows must only ever be clicked on an
+ *    EXACT username match (never "first row"), with the row's username read
+ *    back after the click — the results can be arbitrary global accounts.
+ *    Row clicks in the unfiltered list (people you follow) are the normal
+ *    path; search is the fallback for a member the list does not render.
+ */
+
+/*
+ * Browser globals (`document`, `location`) appear only inside the extracted
+ * page functions, which Playwright serializes and executes in the browser —
+ * they never run in this Node process (declared for `no-undef` in
+ * eslint.config.js, where the .mjs globals are listed).
+ */
+
+import { existsSync, mkdirSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+import { chromium } from "playwright";
+
+/** accountId → live browser session. */
+const sessions = new Map();
+
+const VIEWPORT = { width: 1280, height: 900 };
+const DEFAULT_NAV_TIMEOUT_MS = 60_000;
+
+/* ------------------------------------------------------------------ */
+/* Restriction heuristic (conservative, best-effort, documented)       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Challenge / checkpoint / suspension indicators in a URL. These substrings
+ * effectively only appear on Instagram's security screens; the *ordinary*
+ * login page is the expected state right after launch (waiting for the user
+ * to log in) and must not be classified as restricted.
+ */
+const RESTRICTED_URL = /(challenges|checkpoint|two[_-]?factor|suspended)/i;
+
+/** Unambiguous wording from the restriction / challenge screens. */
+const RESTRICTED_TEXT =
+  /(we'?ve detected unusual activity|your account (has been |is )suspended|confirm it.?s you|enter the characters below|two-factor code|suspended for a period of time)/i;
+
+function detectRestriction(url, bodyText) {
+  return RESTRICTED_URL.test(url) || RESTRICTED_TEXT.test(bodyText ?? "");
+}
+
+/**
+ * User-facing note when a collection is aborted by a restriction screen.
+ * Per spec §16.3 the run stops — it never bypasses the challenge, never
+ * retries, and tells the user what to do in the visible window.
+ */
+const RESTRICTION_MESSAGE =
+  "Instagram showed a security challenge or restriction screen, so the collection stopped. " +
+  "Resolve it in the open browser window, then start the collection again.";
+
+/** Bounded, non-sensitive snapshot of the current page. */
+async function describe(session) {
+  if (session.context.isClosed() || session.page.isClosed()) {
+    return { active: false };
+  }
+  try {
+    // String form on purpose: `document` is a page (browser) global, not a
+    // Node global, and the string keeps it out of the agent's module scope.
+    const url = session.page.url();
+    const title = (await session.page.title()) || null;
+    const body = await session.page.evaluate(
+      "document.body ? document.body.innerText.slice(0, 4000) : ''",
+    );
+    return {
+      active: true,
+      url: url || null,
+      title,
+      looksRestricted: detectRestriction(url, body),
+    };
+  } catch {
+    // The page may be mid-navigation or crashed. Report active but not
+    // restricted — with a visible window, the user has the final word.
+    return { active: true, url: null, title: null, looksRestricted: false };
+  }
+}
+
+async function teardown(session) {
+  try {
+    await session.context.close();
+  } catch {
+    // Already gone.
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* ------------------------------------------------------------------ */
+/* Relationship collection (fast data path, spec §16.1)                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The lists have no dedicated pages: Instagram opens them as modals over the
+ * account's own profile (you click the "Followers" / "Following" counts in
+ * the profile header). The collection drives exactly that flow: open the
+ * profile, read the header counts, click a count, read the modal that
+ * opens. `PROFILE_BASE` backs the derived profile URL
+ * (`PROFILE_BASE + username + "/"`).
+ */
+const HOME_URL = "https://www.instagram.com/";
+const PROFILE_BASE = "https://www.instagram.com/";
+/** The account's "Hide story from" settings page (the hideStory action target). */
+const HIDE_STORY_URL = "https://www.instagram.com/accounts/hide_story_and_live_from/";
+/** The account's "Close Friends" settings page (the closeFriends action target; ADR 0015). */
+const CLOSE_FRIENDS_URL = "https://www.instagram.com/accounts/close_friends/";
+
+/**
+ * Pacing and bounds. Delays are randomized around a human rhythm — never a
+ * fixed machine cadence (spec §16.3: no invented thresholds, just
+ * "human-ish"). Collection is read-only (it scrolls the lists the user can
+ * see in their own session), so its scroll rhythm is quicker than the
+ * account-changing actions' 1–3 s — a fast reader, not a bot.
+ */
+const COLLECT = {
+  maxPeople: 10_000,
+  maxScrollIterations: 60,
+  /** Consecutive no-growth checks before the list is considered complete. */
+  stableStops: 3,
+  maxListMs: 8 * 60_000,
+  delayMinMs: 600,
+  delayMaxMs: 1_500,
+  /**
+   * Collect both lists side by side, one per tab (the second tab is a plain
+   * page in the same visible window and logged-in session). The lists are
+   * independent reads, so the run's wall clock is the slower list, not the
+   * sum. `args.parallelLists` (the session's `collectionParallelLists`)
+   * overrides for tests; a request for a single list never opens a second
+   * tab, and a failed newPage falls back to the one-tab flow.
+   */
+  parallelLists: true,
+  /** Bounded wait for the clicked count's modal to appear. */
+  dialogPollMs: 300,
+  dialogTimeoutMs: 10_000,
+  /**
+   * Bounded wait for the profile header to render before a count is clicked.
+   * The live profile is a client-rendered shell: at `domcontentloaded` the
+   * body holds only the nav and the stats row hydrates a few hundred ms
+   * later (284ms in the 2026-11-19 live probe on the account's own profile)
+   * — a locate a few ms after the navigation deterministically finds
+   * nothing, which the flow used to misreport as a layout change.
+   */
+  headerPollMs: 300,
+  headerTimeoutMs: 15_000,
+};
+
+/** Instagram's login redirect (covers the real path and `login.html` fixtures). */
+const LOGIN_URL_RE = /(accounts\/login|(^|\W)login(\.|\/|\?|$))/i;
+
+// In-page recognition is repeated inside each page function below because
+// Playwright serializes each one independently (it runs in the browser, not
+// here). Instagram rewrites class names often, so each keys off stable facts:
+// a single-segment canonical profile href on the current host, the visible
+// text of its row, and the row button's `aria-pressed` follow state. The host
+// check accepts the current page's own host (relative links) and canonical
+// instagram.com, and rejects external sites.
+
+/**
+ * In-page identity reader (serialized into the browser): on any logged-in
+ * Instagram page the top navigation links the viewer's own profile (a
+ * "Profile" link pointing at `/username/`).
+ *
+ * Scope note (learned from the live DOM, 2026-11-18): the real page has
+ * neither a `<header>` element nor a `[role=banner]` — the nav is a plain
+ * div with hashed classes — so an earlier banner-scoped version always
+ * returned null and the flow misread the session as logged-out. This reads
+ * the FIRST VISIBLE canonical profile link in document order instead: the
+ * top nav precedes all feed content in the DOM, so that first link is the
+ * viewer's own. The caller cross-checks the name against the profile page's
+ * own handle (and falls back to the account's stored username) so a layout
+ * change that reorders the DOM degrades to the stored name, never to a
+ * stranger's profile.
+ */
+const READ_SELF = () => {
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const nameFromHref = (raw) => {
+    if (typeof raw !== "string" || raw === "") return null;
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    const host = (u.hostname || "").toLowerCase();
+    const pageHost = (location.hostname || "").toLowerCase();
+    if (host !== "" && host !== pageHost && host !== "www.instagram.com" && host !== "instagram.com")
+      return null;
+    const segments = u.pathname.split("/").filter(Boolean);
+    if (segments.length !== 1) return null;
+    if (RESERVED.has(segments[0])) return null;
+    if (!USERNAME.test(segments[0])) return null;
+    return segments[0].toLowerCase();
+  };
+  for (const a of document.querySelectorAll("a[href]")) {
+    if (!isVisible(a)) continue;
+    const name = nameFromHref(a.getAttribute("href"));
+    if (name) return name;
+  }
+  return null;
+};
+
+/**
+ * In-page profile reader (serialized into the browser): the account's own
+ * profile header pairs each count with the word "Followers" / "Following".
+ * We read both, parsing the human forms ("1,234", "1.2M", "98K"). Returns
+ * the header's self username (the @handle) plus the two totals; each is
+ * `null` when the layout did not reveal it.
+ *
+ * Layout note (learned from the live DOM, 2026-11-18): the real header keeps
+ * the number and the label in ONE element ("210 followers"), so the parse
+ * handles the combined form first and falls back to the split form (a pure
+ * number whose label sits in the next sibling) for older layouts/fixtures.
+ */
+const READ_PROFILE = () => {
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  /**
+   * Parses a human count and, when present, the label word that trails it
+   * in the SAME text ("210 followers" → value 210, label "follower").
+   * Commas are dropped before parsing; "k"/"m" scale. `label` is the
+   * singular word — "follower", "following" or "post" — or `null` when the
+   * text is a bare number (the split layout: label in a sibling element).
+   */
+  const parseStat = (raw) => {
+    let t = (raw || "").toLowerCase().replace(/,/g, "").replace(/\s+/g, " ").trim();
+    if (t === "") return null;
+    const m = t.match(/^(\d+(?:\.\d+)?)(k|m)?\s*(followers?|following|posts?)?/);
+    if (!m) return null;
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) return null;
+    const mult = m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1;
+    return { value: Math.round(n * mult), label: m[3] ? m[3].replace(/s$/, "") : null };
+  };
+
+  let followersTotal = null;
+  let followingTotal = null;
+  const candidates = document.querySelectorAll("h1, h2, h3, span, div, a, button");
+  for (const el of candidates) {
+    const own = normalize(el.textContent);
+    if (own.length === 0 || own.length > 24) continue;
+    const stat = parseStat(own);
+    if (!stat) continue;
+    if (stat.label) {
+      // Combined form (the real layout): number and label in one element.
+      if (stat.label === "follower" && followersTotal === null) followersTotal = stat.value;
+      else if (stat.label === "following" && followingTotal === null) followingTotal = stat.value;
+      if (followersTotal !== null && followingTotal !== null) break;
+      continue;
+    }
+    // Split form (older layout / fixtures): the number's label lives in its
+    // next sibling(s).
+    let context = own;
+    let sib = el.nextElementSibling;
+    for (let i = 0; i < 2 && sib; i++) {
+      context += " " + normalize(sib.textContent);
+      sib = sib.nextElementSibling;
+    }
+    const hasFollowers = /followers/.test(context);
+    const hasFollowing = /following/.test(context);
+    if (hasFollowers && !hasFollowing && followersTotal === null) followersTotal = stat.value;
+    if (hasFollowing && !hasFollowers && followingTotal === null) followingTotal = stat.value;
+    if (followersTotal !== null && followingTotal !== null) break;
+  }
+
+  // The @handle in the header, when present (the profile's own link/text).
+  let self = null;
+  const header = document.querySelector("header, [role='banner'], main");
+  const nameFromHref = (raw) => {
+    if (typeof raw !== "string" || raw === "") return null;
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    const host = (u.hostname || "").toLowerCase();
+    const pageHost = (location.hostname || "").toLowerCase();
+    if (host !== "" && host !== pageHost && host !== "www.instagram.com" && host !== "instagram.com")
+      return null;
+    const segments = u.pathname.split("/").filter(Boolean);
+    if (segments.length !== 1) return null;
+    if (RESERVED.has(segments[0])) return null;
+    if (!USERNAME.test(segments[0])) return null;
+    return segments[0].toLowerCase();
+  };
+  if (header) {
+    for (const a of header.querySelectorAll("a[href]")) {
+      const name = nameFromHref(a.getAttribute("href"));
+      if (name) {
+        self = name;
+        break;
+      }
+    }
+  }
+  return { self, followersTotal, followingTotal };
+};
+
+/**
+ * In-page locate (serialized into the browser): finds the profile-header
+ * count whose text carries the label word and returns the CENTER of the
+ * element to click — the caller clicks it with Playwright's trusted mouse
+ * (see the file header: a synthetic click on a wrapper node never fired
+ * Instagram's handler on the live site).
+ *
+ * Selection: exact stat text first ("210 followers"), then any short text
+ * containing the word; among ties the LAST match in document order wins,
+ * which on the live layout is the deepest (innermost) node of the
+ * number/label stack — so the click lands on the rendered label itself.
+ */
+const LOCATE_LIST_LABEL = (label) => {
+  const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const word = label.toLowerCase(); // "followers" | "following"
+  const exact = new RegExp(`^\\d[\\d.,]*[km]?\\s*${word}$`);
+  const els = document.querySelectorAll("a, span, div, button, [role='button'], [role='link']");
+  let best = null;
+  let bestScore = Infinity;
+  for (const el of els) {
+    const text = normalize(el.textContent);
+    if (text.length === 0 || text.length > 24) continue;
+    if (!text.includes(word)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    const score = (exact.test(text) ? 0 : 1e9) + r.width * r.height;
+    if (score <= bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (!best) return { found: false };
+  const r = best.getBoundingClientRect();
+  return {
+    found: true,
+    tag: best.tagName,
+    text: normalize(best.textContent).slice(0, 24),
+    cx: Math.round(r.x + r.width / 2),
+    cy: Math.round(r.y + r.height / 2),
+  };
+};
+
+/**
+ * In-page probe: is a visible (rendered) dialog currently open?
+ *
+ * The live followers/following modal is a NEW top-level body child (a plain
+ * div with NO role) whose inner card carries `role="dialog"` — keying on the
+ * role therefore matches the live layout: we observe the inner card, not the
+ * shell.
+ */
+const DIALOG_PROBE = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")].filter(
+    isVisible,
+  );
+  return { open: dialogs.length > 0 };
+};
+
+/**
+ * In-page title of the last visible dialog, or `null` when there is no
+ * dialog or no readable heading. The list modals carry a "Followers" /
+ * "Following" header; the title lets a click that drifted to the
+ * NEIGHBORING count be detected (the wrong list opening is a read-back
+ * fact, spec §12.5) instead of being scanned and misreported as
+ * "not found". A layout without a heading yields null — callers must
+ * treat that as "unknown", not as "wrong".
+ */
+const DIALOG_TITLE = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")].filter(
+    isVisible,
+  );
+  if (!dialogs.length) return null;
+  const dialog = dialogs[dialogs.length - 1];
+  const heading = dialog.querySelector("header, h1, h2, h3, [role='heading']");
+  const text = (heading?.textContent ?? "").replace(/\s+/g, " ").trim();
+  return text === "" ? null : text.slice(0, 40).toLowerCase();
+};
+
+/**
+ * Does the dialog's title name the expected list? `null` = unknown (no
+ * heading, or a heading that names neither list) — callers must proceed,
+ * never fail: only a title that clearly names the OTHER list is a
+ * read-back failure worth retrying.
+ */
+function dialogTitleMatches(title, label) {
+  if (title === null) return null;
+  const hasFollowers = /followers?/.test(title);
+  const hasFollowing = /following/.test(title);
+  if (label === "followers") {
+    if (hasFollowers && !hasFollowing) return true;
+    if (hasFollowing && !hasFollowers) return false;
+    return null; // neither, or both: unknown — proceed.
+  }
+  if (label === "following") {
+    if (hasFollowing && !hasFollowers) return true;
+    if (hasFollowers && !hasFollowing) return false;
+    return null;
+  }
+  return null;
+}
+
+/**
+ * In-page: is the "Hide story from" settings page hydrated? Reports the list
+ * row count and the list's search box (2026-11-19 census, "wbloks" layout):
+ * the rows are the toggles — every row carries exactly one
+ * `role="button"` with aria-label "Toggle checkbox". Two search inputs
+ * exist (top bar + list); the list's is the last one in document order
+ * outside the header (the main content comes after the top chrome). If the
+ * heuristic ever picks the wrong box, the worst case is a filter that finds
+ * nothing — the caller's scroll-scan fallback covers it.
+ */
+const HIDE_STORY_READY = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const inputs = [...document.querySelectorAll("input")].filter(
+    (i) =>
+      isVisible(i) &&
+      (i.type === "search" || /search/i.test(i.placeholder || "")) &&
+      !i.closest("header"),
+  );
+  const box = inputs.length ? inputs[inputs.length - 1] : null;
+  const search = box
+    ? (() => {
+        const r = box.getBoundingClientRect();
+        return { found: true, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+      })()
+    : { found: false, cx: null, cy: null };
+  const rows = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible)
+    .length;
+  return { search, rows };
+};
+
+/**
+ * In-page: locate one row of the "Hide story from" list by username and
+ * read its hidden-state. The username is a bold `<span>` (font-weight ≥
+ * 600 in the census layout) and an EXACT normalized match is required —
+ * the search box has already filtered the list, so there is at most one.
+ * The state comes from the toggle icon's mask token (file header): a
+ * filled check means hidden, the outline circle means visible, and an
+ * unrecognized token yields `null` — the caller must treat that as
+ * "unreadable", never guess.
+ */
+const HIDE_STORY_ROW = (target) => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = normalize(target).replace(/^@/, "");
+  const none = { found: false, state: null, rows: 0, cx: null, cy: null };
+  if (!wanted) return none;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const toggles = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible);
+  const stateOf = (toggle) => {
+    const masks = [];
+    const visit = (node, depth) => {
+      if (!node || depth > 3) return;
+      const s = getComputedStyle(node);
+      const mask = s.maskImage || s.webkitMaskImage || "";
+      if (mask && mask !== "none") masks.push(mask);
+      for (const child of node.children) visit(child, depth + 1);
+    };
+    visit(toggle, 0);
+    const joined = masks.join(",");
+    if (/circle-check/.test(joined)) return "hidden";
+    if (/circle__outline/.test(joined)) return "visible";
+    return null;
+  };
+  // The row is the clickable unit (inline `cursor: pointer`): climb from the
+  // toggle until that style shows up. If the style ever drifts, fall back to
+  // the third ancestor (toggle → icon wrapper → row in the census layout).
+  const rowOf = (toggle) => {
+    let row = toggle;
+    for (let i = 0; i < 6 && row.parentElement; i++) {
+      row = row.parentElement;
+      const style = row.getAttribute("style") || "";
+      if (style.includes("cursor: pointer") || style.includes("cursor:pointer")) return row;
+    }
+    let fallback = toggle;
+    for (let i = 0; i < 3 && fallback.parentElement; i++) fallback = fallback.parentElement;
+    const r = fallback.getBoundingClientRect();
+    return r.width >= 250 ? fallback : null;
+  };
+  for (const toggle of toggles) {
+    const row = rowOf(toggle);
+    if (!row) continue;
+    const matches = [...row.querySelectorAll("span")]
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .some((s) => normalize(s.textContent) === wanted);
+    if (!matches) continue;
+    // Bring the row into the visible viewport (a read gesture: the row
+    // becomes what the user can see, like a scroll) so the trusted click
+    // below lands on rendered pixels.
+    row.scrollIntoView({ block: "center" });
+    const r = row.getBoundingClientRect();
+    return {
+      found: true,
+      state: stateOf(toggle),
+      rows: toggles.length,
+      cx: Math.round(r.x + r.width / 2),
+      cy: Math.round(r.y + r.height / 2),
+    };
+  }
+  return { found: false, state: null, rows: toggles.length, cx: null, cy: null };
+};
+
+/**
+ * In-page: scroll the "Hide story from" list to its bottom (the page-level
+ * twin of DIALOG_SCROLL): the list lazy-loads, so the scan loop scrolls
+ * until the target row appears or the row count stops growing.
+ */
+const HIDE_STORY_SCROLL = () => {
+  const scrollables = [...document.querySelectorAll("div, main, section")].filter((el) => {
+    const s = getComputedStyle(el);
+    return (s.overflowY === "auto" || s.overflowY === "scroll") && el.scrollHeight > el.clientHeight + 50;
+  });
+  if (!scrollables.length) return { found: false };
+  const el = scrollables.reduce((a, b) => (b.scrollHeight > a.scrollHeight ? b : a));
+  el.scrollTop = el.scrollHeight;
+  return { found: true };
+};
+
+/**
+ * In-page: a visible text button that commits pending changes ("Done" /
+ * "Save" / "Confirm"), if the page shows one. The pristine "Hide story
+ * from" page carries none (a row click commits), so this is the FALLBACK
+ * commit — used only when the state read-back never flipped. The row
+ * toggles are excluded by their aria-label, so this can never re-toggle a
+ * person.
+ */
+const COMMIT_CONTROL = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const candidates = [...document.querySelectorAll("button, [role='button']")]
+    .filter(isVisible)
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() !== "toggle checkbox")
+    .filter((b) => /^(done|save|confirm|ok)([!.]?)?$/.test(normalize(b.textContent)));
+  if (!candidates.length) {
+    return { found: false, cx: null, cy: null, text: null };
+  }
+  const r = candidates[0].getBoundingClientRect();
+  return {
+    found: true,
+    cx: Math.round(r.x + r.width / 2),
+    cy: Math.round(r.y + r.height / 2),
+    text: normalize(candidates[0].textContent),
+  };
+};
+
+/**
+ * In-page: every rendered row of the "Hide story from" list — the
+ * whole-list twin of HIDE_STORY_ROW, used by the includeStory
+ * reconciliation pass instead of searching one name at a time.
+ *
+ * For each visible "Toggle checkbox" it reports the row's username (the
+ * bold span; a token that does not look like a username is reported
+ * `null`) and the row's hidden-state from the toggle's mask token (the
+ * same tokens HIDE_STORY_ROW reads: `hidden` / `visible` / `null` =
+ * unreadable). No coordinates are returned on purpose: the caller
+ * re-locates a row to click through HIDE_STORY_ROW, which measures fresh
+ * pixels (the commit re-sorts the list, so coordinates from a prior scan
+ * are stale by construction).
+ */
+const HIDE_STORY_ALL_ROWS = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const USERNAME = /^[a-z0-9._]{1,30}$/;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const toggles = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible);
+  const stateOf = (toggle) => {
+    const masks = [];
+    const visit = (node, depth) => {
+      if (!node || depth > 3) return;
+      const s = getComputedStyle(node);
+      const mask = s.maskImage || s.webkitMaskImage || "";
+      if (mask && mask !== "none") masks.push(mask);
+      for (const child of node.children) visit(child, depth + 1);
+    };
+    visit(toggle, 0);
+    const joined = masks.join(",");
+    if (/circle-check/.test(joined)) return "hidden";
+    if (/circle__outline/.test(joined)) return "visible";
+    return null;
+  };
+  // Same row-climbing heuristic as HIDE_STORY_ROW (the clickable unit is
+  // the `cursor: pointer` ancestor of the toggle).
+  const rowOf = (toggle) => {
+    let row = toggle;
+    for (let i = 0; i < 6 && row.parentElement; i++) {
+      row = row.parentElement;
+      const style = row.getAttribute("style") || "";
+      if (style.includes("cursor: pointer") || style.includes("cursor:pointer")) return row;
+    }
+    let fallback = toggle;
+    for (let i = 0; i < 3 && fallback.parentElement; i++) fallback = fallback.parentElement;
+    const r = fallback.getBoundingClientRect();
+    return r.width >= 250 ? fallback : null;
+  };
+  const rows = [];
+  const seen = new Set();
+  for (const toggle of toggles) {
+    const row = rowOf(toggle);
+    if (!row) continue;
+    const bold = [...row.querySelectorAll("span")]
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .map((s) => normalize(s.textContent).replace(/^@/, ""));
+    // Prefer a span that reads exactly like a username; fall back to the
+    // first non-empty bold span (best effort — a null username below
+    // simply makes the row unclassifiable, never a flip target).
+    let username = bold.find((t) => USERNAME.test(t)) || bold.find((t) => t !== "") || null;
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    rows.push({ username, state: stateOf(toggle) });
+  }
+  return { rows, count: rows.length };
+};
+
+/**
+ * In-page: is the "Close Friends" settings page hydrated (the closeFriends
+ * action's readiness gate, file header): reports the "Close friends" heading
+ * (a settings page that lost it is the WRONG page — the rows would be read
+ * against a different wbloks list), the row count (visible "Toggle checkbox"
+ * circles), and the panel's search box (the same last-non-header search
+ * input rule as HIDE_STORY_READY).
+ */
+const CF_READY = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const heading = [...document.querySelectorAll("h1, h2, h3, [role='heading']")]
+    .filter(isVisible)
+    .some((h) => normalize(h.textContent) === "close friends");
+  const inputs = [...document.querySelectorAll("input")].filter(
+    (i) =>
+      isVisible(i) &&
+      (i.type === "search" || /search/i.test(i.placeholder || "")) &&
+      !i.closest("header"),
+  );
+  const box = inputs.length ? inputs[inputs.length - 1] : null;
+  const search = box
+    ? (() => {
+        const r = box.getBoundingClientRect();
+        return { found: true, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+      })()
+    : { found: false, cx: null, cy: null };
+  const rows = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible)
+    .length;
+  return { heading, search, rows };
+};
+
+/**
+ * In-page: locate one row of the "Close Friends" list by username and read
+ * its membership. The row layout is the same wbloks family as "Hide story
+ * from" (file header): a bold `<span>` username, and the 24px circle with
+ * role="button" aria-label "Toggle checkbox" — but the circle's mask token
+ * encodes a DIFFERENT state: a filled check (circle-check) = IS a Close
+ * Friend, the outline circle (circle__outline) = is not, an unrecognized
+ * token = `null` (unreadable; the caller must never guess). An EXACT
+ * normalized match is required — when the box holds a global-search result
+ * set, the results can be arbitrary accounts, so "first row" is never a
+ * match.
+ */
+const CF_ROW = (target) => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = normalize(target).replace(/^@/, "");
+  const none = { found: false, state: null, rows: 0, cx: null, cy: null };
+  if (!wanted) return none;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const toggles = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible);
+  const stateOf = (toggle) => {
+    const masks = [];
+    const visit = (node, depth) => {
+      if (!node || depth > 3) return;
+      const s = getComputedStyle(node);
+      const mask = s.maskImage || s.webkitMaskImage || "";
+      if (mask && mask !== "none") masks.push(mask);
+      for (const child of node.children) visit(child, depth + 1);
+    };
+    visit(toggle, 0);
+    const joined = masks.join(",");
+    if (/circle-check/.test(joined)) return "in_list";
+    if (/circle__outline/.test(joined)) return "not_in_list";
+    return null;
+  };
+  // The row is the clickable unit (inline `cursor: pointer`): climb from the
+  // toggle until that style shows up — the same heuristic as HIDE_STORY_ROW.
+  const rowOf = (toggle) => {
+    let row = toggle;
+    for (let i = 0; i < 6 && row.parentElement; i++) {
+      row = row.parentElement;
+      const style = row.getAttribute("style") || "";
+      if (style.includes("cursor: pointer") || style.includes("cursor:pointer")) return row;
+    }
+    let fallback = toggle;
+    for (let i = 0; i < 3 && fallback.parentElement; i++) fallback = fallback.parentElement;
+    const r = fallback.getBoundingClientRect();
+    return r.width >= 250 ? fallback : null;
+  };
+  for (const toggle of toggles) {
+    const row = rowOf(toggle);
+    if (!row) continue;
+    const matches = [...row.querySelectorAll("span")]
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .some((s) => normalize(s.textContent) === wanted);
+    if (!matches) continue;
+    // Bring the row into the visible viewport (a read gesture) so the
+    // trusted click lands on rendered pixels.
+    row.scrollIntoView({ block: "center" });
+    const r = row.getBoundingClientRect();
+    return {
+      found: true,
+      state: stateOf(toggle),
+      rows: toggles.length,
+      cx: Math.round(r.x + r.width / 2),
+      cy: Math.round(r.y + r.height / 2),
+    };
+  }
+  return { found: false, state: null, rows: toggles.length, cx: null, cy: null };
+};
+
+/**
+ * In-page: every rendered row of the "Close Friends" list — the whole-list
+ * twin of CF_ROW for the reconciliation pass.
+ *
+ * The page renders AT MOST 200 rows (a hard cap — file header; there is no
+ * lazy load past it), but the settings panel scrolls in an INNER container,
+ * so the scan first scrolls that container to its bottom (a read gesture)
+ * to surface the whole rendered set, then reads each row: the bold-span
+ * username (a non-username token reads `null` — unclassifiable, never a
+ * flip target) and the membership from the circle's mask token. No
+ * coordinates on purpose, exactly as HIDE_STORY_ALL_ROWS: a click
+ * re-locates the row at fresh pixels (the commit re-sorts the list).
+ */
+const CF_ALL_ROWS = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const USERNAME = /^[a-z0-9._]{1,30}$/;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const toggles = [...document.querySelectorAll("[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "toggle checkbox")
+    .filter(isVisible);
+  // Surface the whole rendered set: scroll the deepest scrollable ANCESTOR of
+  // the first row (the settings panel's inner app-shell div — the window
+  // never scrolls on settings pages). Harmless when nothing is scrollable.
+  if (toggles.length > 0) {
+    let container = toggles[0];
+    for (let i = 0; i < 10 && container.parentElement; i += 1) {
+      container = container.parentElement;
+      const s = getComputedStyle(container);
+      if ((s.overflowY === "auto" || s.overflowY === "scroll") && container.scrollHeight > container.clientHeight + 50) {
+        container.scrollTop = container.scrollHeight;
+        break;
+      }
+    }
+  }
+  const stateOf = (toggle) => {
+    const masks = [];
+    const visit = (node, depth) => {
+      if (!node || depth > 3) return;
+      const s = getComputedStyle(node);
+      const mask = s.maskImage || s.webkitMaskImage || "";
+      if (mask && mask !== "none") masks.push(mask);
+      for (const child of node.children) visit(child, depth + 1);
+    };
+    visit(toggle, 0);
+    const joined = masks.join(",");
+    if (/circle-check/.test(joined)) return "in_list";
+    if (/circle__outline/.test(joined)) return "not_in_list";
+    return null;
+  };
+  const rowOf = (toggle) => {
+    let row = toggle;
+    for (let i = 0; i < 6 && row.parentElement; i++) {
+      row = row.parentElement;
+      const style = row.getAttribute("style") || "";
+      if (style.includes("cursor: pointer") || style.includes("cursor:pointer")) return row;
+    }
+    let fallback = toggle;
+    for (let i = 0; i < 3 && fallback.parentElement; i++) fallback = fallback.parentElement;
+    const r = fallback.getBoundingClientRect();
+    return r.width >= 250 ? fallback : null;
+  };
+  const rows = [];
+  const seen = new Set();
+  for (const toggle of toggles) {
+    const row = rowOf(toggle);
+    if (!row) continue;
+    const bold = [...row.querySelectorAll("span")]
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .map((s) => normalize(s.textContent).replace(/^@/, ""));
+    // Prefer a span that reads exactly like a username; fall back to the
+    // first non-empty bold span (a null username makes the row unclassifiable
+    // — never a flip target).
+    let username = bold.find((t) => USERNAME.test(t)) || bold.find((t) => t !== "") || null;
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    rows.push({ username, state: stateOf(toggle) });
+  }
+  return { rows, count: rows.length };
+};
+
+/**
+ * In-page row extraction (serialized into the browser): reads the profile
+ * rows of the currently open list modal (the last visible dialog), falling
+ * back to `<main>`/the document when Instagram opened the list as a full
+ * page instead. `self` is excluded from the rows.
+ */
+// Single object argument on purpose: `page.evaluate` accepts exactly one
+// argument (Playwright throws on more), so the caller passes `{ self, full }`.
+const DIALOG_EXTRACT = (arg) => {
+  const self = arg.self;
+  const full = arg.full;
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const nameFromHref = (raw) => {
+    if (typeof raw !== "string" || raw === "") return null;
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    const host = (u.hostname || "").toLowerCase();
+    const pageHost = (location.hostname || "").toLowerCase();
+    if (host !== "" && host !== pageHost && host !== "www.instagram.com" && host !== "instagram.com")
+      return null;
+    const segments = u.pathname.split("/").filter(Boolean);
+    if (segments.length !== 1) return null;
+    if (RESERVED.has(segments[0])) return null;
+    if (!USERNAME.test(segments[0])) return null;
+    return segments[0].toLowerCase();
+  };
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const cleanName = (text, username) => {
+    const t = (text || "").replace(/\s+/g, " ").trim();
+    if (t === "") return null;
+    if (t.toLowerCase() === username) return null;
+    if (t.toLowerCase().startsWith(username.toLowerCase() + " ")) {
+      const rest = t.slice(username.length).trim();
+      return rest === "" ? null : rest.slice(0, 120);
+    }
+    return t.slice(0, 120);
+  };
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim();
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Words the row's action button contributes to its text, so the display
+  // name can be recovered from the row with them removed.
+  const ACTION_WORDS = "remove|following|follow|message|share|copy link|more options|report";
+  /**
+   * The row an anchor belongs to. The live modal renders rows as three
+   * columns (avatar link / username link / action button) under one row
+   * wrapper, so the display name and the follow state live in SIBLING
+   * columns — read them from the row as a whole. The row is the first
+   * ancestor wide and tall enough to hold the columns; the fallback is the
+   * bounded climb older layouts needed.
+   */
+  const rowOf = (anchor) => {
+    let c = anchor;
+    for (let d = 0; d < 10 && c.parentElement; d++) {
+      c = c.parentElement;
+      const r = c.getBoundingClientRect();
+      if (r.width >= 250 && r.height >= 40 && r.height <= 160) return c;
+    }
+    c = anchor;
+    for (let d = 0; d < 6 && c.parentElement; d++) {
+      c = c.parentElement;
+      if (c.querySelector("[aria-pressed]")) return c;
+      if (c.children && c.children.length > 12) return c;
+    }
+    return c;
+  };
+  const collectRows = (root) => {
+    const out = new Map();
+    for (const a of root.querySelectorAll("a[href]")) {
+      const username = nameFromHref(a.getAttribute("href"));
+      if (!username || out.has(username)) continue;
+      const row = rowOf(a);
+      // Follow state: aria-pressed when present (older layouts); on the live
+      // site the row button carries NO aria-pressed and the state is its
+      // text — "Following" means following, "Follow" means not. The
+      // followers list button reads "Remove" (no state either way) → null.
+      let following = null;
+      for (const b of row.querySelectorAll("button, [role='button'], [aria-pressed]")) {
+        const pressed = b.getAttribute("aria-pressed");
+        if (pressed === "true" || pressed === "false") {
+          following = pressed === "true";
+          break;
+        }
+      }
+      if (following === null) {
+        for (const b of row.querySelectorAll("button, [role='button']")) {
+          // Prefix on purpose: a live button concatenates icon accessible
+          // text to its label ("FollowingDown chevron icon").
+          const t = normalize(b.textContent).toLowerCase();
+          if (t.startsWith("following")) {
+            following = true;
+            break;
+          }
+          if (t.startsWith("follow")) {
+            following = false;
+            break;
+          }
+        }
+      }
+      // Display name: the live site renders it in a sibling span, not inside
+      // the username anchor — when the anchor text yields nothing, read the
+      // row's text with the username and the action words removed.
+      let displayName = cleanName(a.textContent, username);
+      if (displayName === null) {
+        const fromRow = (row.innerText || "")
+          .replace(new RegExp(escapeRe(username), "gi"), " ")
+          .replace(new RegExp(`\\b(?:${ACTION_WORDS})\\b`, "gi"), " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (fromRow.length >= 2) displayName = fromRow.slice(0, 120);
+      }
+      out.set(username, { username, displayName, following });
+    }
+    return out;
+  };
+  const dialogs = [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")].filter(
+    isVisible,
+  );
+  const main = document.querySelector("main");
+  const root = dialogs.length ? dialogs[dialogs.length - 1] : main || document;
+  let rows = collectRows(root);
+  if (rows.size === 0) rows = main ? collectRows(main) : collectRows(document);
+  if (self) rows.delete(self);
+  if (!full) return { count: rows.size };
+  return { people: [...rows.values()].slice(0, 10000) };
+};
+
+/** In-page scroll (serialized into the browser): scroll the open list modal to its bottom. */
+const DIALOG_SCROLL = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")].filter(
+    isVisible,
+  );
+  if (dialogs.length) {
+    const dialog = dialogs[dialogs.length - 1];
+    let scroller = null;
+    for (const el of [dialog, ...dialog.querySelectorAll("*")]) {
+      const s = getComputedStyle(el);
+      if (
+        (s.overflowY === "auto" || s.overflowY === "scroll") &&
+        el.scrollHeight > el.clientHeight + 1
+      ) {
+        scroller = el; // keep the deepest scrollable element
+      }
+    }
+    (scroller || dialog).scrollTop = (scroller || dialog).scrollHeight;
+    return true;
+  }
+  window.scrollTo(0, document.body.scrollHeight);
+  return false;
+};
+
+/**
+ * Bounded wait for the profile header's "<count> <label>" text to render,
+ * returning the locate result (tag/text/cx/cy) once it exists.
+ *
+ * The live profile page is a client-rendered shell: at `domcontentloaded`
+ * the body holds only the nav ("Messages") and the header — stats row and
+ * all — hydrates a few hundred ms later (284ms in the 2026-11-19 live probe
+ * on the account's own profile; a 5-7s sleep in the exploration scripts is
+ * why they always saw it). Polling to the deadline means a genuinely absent
+ * label (a real layout change) costs 15s and then fails with the same
+ * explicit error as before — but a slow render, the normal case, succeeds.
+ * The click's dialog probe / read-back afterwards is unchanged (spec §12.5:
+ * a click still never assumes success).
+ */
+async function waitForListLabel(session, label, timeoutMs, pollMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const located = await session.page
+      .evaluate(LOCATE_LIST_LABEL, label)
+      .catch(() => ({ found: false }));
+    if (located.found) return located;
+    if (Date.now() >= deadline) return { found: false, waitedMs: timeoutMs };
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Bounded wait for a dialog to appear — the read-back for a click that was
+ * just fired (spec §12.5: a click never *assumes* success). Returns whether
+ * anything opened within `timeoutMs`.
+ */
+async function waitDialogOpen(session, timeoutMs, pollMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const probe = await session.page.evaluate(DIALOG_PROBE).catch(() => ({ open: false }));
+    if (probe.open) return true;
+    if (Date.now() > deadline) return false;
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Reads one list as a modal over the profile: clicks the header count to
+ * open it, waits for the dialog, then scrolls (human pace) until the row
+ * count stabilizes (lazy loading finished) or a bound is hit. Returns the
+ * recognized rows plus the terminal condition the run ended on:
+ * `done`, `restricted` (a challenge appeared), `error` (the list could not
+ * be opened), `closed` (the window closed), or `tab` (only this tab was
+ * closed — the other parallel tab keeps working).
+ *
+ * `session` is duck-typed as `{ context, page }` so the same code drives
+ * either tab of the parallel collection (the second tab is a plain page in
+ * the same context). `opts.stop` is the run's shared stop signal: a
+ * platform-level end seen here (a challenge, a login redirect, a closed
+ * window) sets it, and the other tab's loop checks it each iteration and
+ * breaks promptly — its partial rows are then discarded, never imported.
+ */
+async function collectListModal(session, self, label, opts) {
+  const started = Date.now();
+  const delay = () =>
+    sleep(
+      (opts.delayMinMs ?? COLLECT.delayMinMs) +
+        Math.random() *
+          ((opts.delayMaxMs ?? COLLECT.delayMaxMs) - (opts.delayMinMs ?? COLLECT.delayMinMs)),
+    );
+
+  // Click the count to open the list modal — a TRUSTED mouse click at the
+  // label's center (a synthetic element.click() silently failed on the live
+  // site: its handler lives on a child anchor the synthetic event never
+  // passed through). Wait for the header to render first (see
+  // waitForListLabel); the modal probe below is the read-back that confirms
+  // the click actually opened something (spec §12.5).
+  const located = await waitForListLabel(
+    session,
+    label,
+    opts.headerTimeoutMs ?? COLLECT.headerTimeoutMs,
+    opts.headerPollMs ?? COLLECT.headerPollMs,
+  );
+  if (!located.found) {
+    return {
+      people: [],
+      ended: "error",
+      reason:
+        `The "${label}" count never appeared on the profile (waited ` +
+        `${Math.round((opts.headerTimeoutMs ?? COLLECT.headerTimeoutMs) / 1000)}s) — ` +
+        "the layout may have changed.",
+    };
+  }
+  const dialogTimeoutMs = opts.dialogTimeoutMs ?? COLLECT.dialogTimeoutMs;
+  const dialogPollMs = opts.dialogPollMs ?? COLLECT.dialogPollMs;
+  const locate = () =>
+    waitForListLabel(
+      session,
+      label,
+      opts.headerTimeoutMs ?? COLLECT.headerTimeoutMs,
+      opts.headerPollMs ?? COLLECT.headerPollMs,
+    );
+  // A trusted click at the count's center, then the probe read-back
+  // (spec §12.5). A click that landed on the not-yet-hydrated shell (see
+  // file header) opens nothing, so the click is retried ONCE at fresh
+  // coordinates — the same gesture a person makes when the list does not
+  // open — before the scan is allowed to proceed.
+  const clickAndProbe = async (point) => {
+    try {
+      await session.page.mouse.click(point.cx, point.cy);
+    } catch {
+      // The page may have navigated or the context closed mid-step: the
+      // probe then simply never sees a dialog, as if nothing happened.
+    }
+    return waitDialogOpen(session, dialogTimeoutMs, dialogPollMs);
+  };
+
+  let dialogOpen = await clickAndProbe(located);
+  if (!dialogOpen) {
+    await closeDialog(session); // Escape is a no-op if nothing is open.
+    const again = await locate();
+    if (again.found) dialogOpen = await clickAndProbe(again);
+  }
+  // An opened dialog must be the list that was asked for: the followers and
+  // following counts sit side by side, so a click that drifted a few pixels
+  // opens the OTHER list. The title is the read-back; an unreadable title
+  // (a layout without a heading) is tolerated, never treated as wrong.
+  if (dialogOpen) {
+    const title = await session.page.evaluate(DIALOG_TITLE).catch(() => null);
+    if (dialogTitleMatches(title, label) === false) {
+      await closeDialog(session);
+      const again = await locate();
+      if (again.found) dialogOpen = await clickAndProbe(again);
+    }
+  }
+  // The scan below is unchanged: it still falls back to the page body if no
+  // dialog is open (an in-place list — a dialog-less layout — is still
+  // read). What the waits above guarantee is that a click which opened
+  // NOTHING gets retried, and a click that opened the WRONG list gets
+  // closed, before that fallback is reached. If the list still never opens,
+  // the collect's own safety net applies downstream: a zero-row list
+  // surfaces as a job error, never a persisted truncated snapshot.
+  void dialogOpen;
+
+  let people = [];
+  let prev = -1;
+  let stable = 0;
+  const stopSignal = opts.stop ?? null;
+  for (let i = 0; i < COLLECT.maxScrollIterations; i++) {
+    // A challenge can appear mid-list (suspicious-activity interstitial).
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      if (stopSignal) stopSignal.kind = stopSignal.kind ?? "restricted";
+      return { people, ended: "restricted" };
+    }
+    // The other tab saw a platform-level end (a challenge, a login
+    // redirect, a closed window): break out promptly. The merge discards
+    // this tab's partial rows — a stopped list is never imported.
+    if (stopSignal && stopSignal.kind) {
+      return { people, ended: stopSignal.kind };
+    }
+    // A closed tab stops only its own list (the user closed one of the two;
+    // the other tab keeps working). A closed WINDOW is the context itself —
+    // that stops the whole run through the shared signal.
+    if (session.page.isClosed()) {
+      if (stopSignal && session.context.isClosed()) {
+        stopSignal.kind = stopSignal.kind ?? "closed";
+      }
+      return { people, ended: session.context.isClosed() ? "closed" : "tab" };
+    }
+    let count = 0;
+    try {
+      count = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: false })).count;
+    } catch {
+      // Page mid-navigation — treat as no growth.
+    }
+    if (count >= COLLECT.maxPeople) break;
+    if (count === prev) {
+      stable += 1;
+      if (stable >= COLLECT.stableStops) break;
+    } else {
+      stable = 0;
+    }
+    prev = count;
+    if (Date.now() - started > COLLECT.maxListMs) break;
+    await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
+    await delay();
+  }
+
+  try {
+    people = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: true })).people;
+  } catch {
+    // Keep whatever the last successful check saw.
+  }
+  return { people, ended: "done" };
+}
+
+/**
+ * Closes the open list modal (Escape — the same key a person presses) and
+ * waits, bounded, for it to actually close, so the next step starts from a
+ * clean page.
+ */
+async function closeDialog(session) {
+  await session.page.keyboard.press("Escape").catch(() => {});
+  const deadline = Date.now() + COLLECT.dialogTimeoutMs;
+  for (;;) {
+    const probe = await session.page.evaluate(DIALOG_PROBE).catch(() => ({ open: false }));
+    if (!probe.open) return;
+    if (Date.now() > deadline) return;
+    await sleep(COLLECT.dialogPollMs);
+  }
+}
+
+/** One tracked collection job per account (the agent is the source of truth). */
+const collectJobs = new Map();
+let jobSequence = 0;
+
+function jobStatus(accountId) {
+  const job = collectJobs.get(accountId);
+  if (!job) {
+    return {
+      state: "idle",
+      message: null,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      followers: null,
+      following: null,
+      followersTotal: null,
+      followingTotal: null,
+    };
+  }
+  return {
+    state: job.state,
+    message: job.message,
+    fresh: job.fresh,
+    startedAt: job.startedAt,
+    jobId: job.id,
+    followers: job.followers ? job.followers.count : null,
+    following: job.following ? job.following.count : null,
+    followersTotal: job.followersTotal ?? null,
+    followingTotal: job.followingTotal ?? null,
+  };
+}
+
+/**
+ * Starts a collection (or reports the existing one). `force` re-runs a
+ * completed collection; otherwise a completed job is reported as stale
+ * (`fresh: false`) so the application does not import the same data twice.
+ */
+async function collect(args) {
+  const { accountId, force = false, lists = ["followers", "following"] } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+
+  const existing = collectJobs.get(accountId);
+  if (existing && existing.state === "running") {
+    return jobStatus(accountId);
+  }
+  if (existing && existing.state === "done" && !force) {
+    existing.fresh = false; // Consumed by the first finalize; repeats are no-ops.
+    return jobStatus(accountId);
+  }
+
+  const job = {
+    id: ++jobSequence,
+    state: "running",
+    fresh: true,
+    message: null,
+    startedAt: new Date().toISOString(),
+    lists:
+      lists.includes("followers") || lists.includes("following")
+        ? lists
+        : ["followers", "following"],
+    self: null,
+    followers: null,
+    following: null,
+    followersTotal: null,
+    followingTotal: null,
+  };
+  collectJobs.set(accountId, job);
+  void runCollection(session, job, args).catch((error) => {
+    job.state = "error";
+    job.message = plainMessage(error);
+  });
+  return jobStatus(accountId);
+}
+
+/**
+ * Determines the account's own profile page. An explicit `profileUrl`
+ * override wins (fixture tests). Otherwise the logged-in identity is read
+ * from the session — the nav bar always links the viewer's own profile, and
+ * that is authoritative even if the stored username went stale after a
+ * rename — and the profile URL is derived from it.
+ */
+async function resolveProfile(session, args) {
+  if (args.profileUrl) {
+    return { self: args.username ?? null, profileUrl: args.profileUrl };
+  }
+  // From a known-safe page so the nav bar is present, read the viewer's own
+  // profile link. A failed navigation is tolerated (read the current page).
+  await session.page
+    .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+    .catch(() => {});
+  const detected = await session.page.evaluate(READ_SELF).catch(() => null);
+  const self = detected || args.username || null;
+  if (!self) return { self: null, profileUrl: null };
+  return { self, profileUrl: `${PROFILE_BASE}${self.replace(/^\//, "")}/` };
+}
+
+async function runCollection(session, job, args) {
+  const finish = () => {
+    job.followers = job.followers ?? { count: 0, people: [] };
+    job.following = job.following ?? { count: 0, people: [] };
+    job.state = "done";
+  };
+
+  const { self, profileUrl } = await resolveProfile(session, args);
+  if (!profileUrl) {
+    job.state = "error";
+    job.message =
+      "Could not determine the account's own profile page. Check the open browser window, " +
+      "then start the collection again.";
+    return;
+  }
+  if (self) job.self = self;
+
+  // Open the account's own profile.
+  try {
+    await session.page.goto(profileUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  } catch (error) {
+    job.state = "error";
+    job.message = `Could not open the profile: ${plainMessage(error)}`;
+    return;
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    job.state = "not_logged_in";
+    job.message =
+      "Instagram redirected to the login page — the browser is not logged in. " +
+      "Log in in the open browser window, then start the collection again.";
+    return;
+  }
+  if ((await describe(session)).looksRestricted) {
+    job.state = "restricted";
+    job.message = RESTRICTION_MESSAGE;
+    return;
+  }
+
+  // Read the profile header: the account's handle plus the two counts the
+  // user sees (surfaced in the status/result; also what the modals open).
+  const readHeader = async () => {
+    try {
+      const profile = await session.page.evaluate(READ_PROFILE);
+      if (profile.self) job.self = profile.self;
+      if (profile.followersTotal !== null) job.followersTotal = profile.followersTotal;
+      if (profile.followingTotal !== null) job.followingTotal = profile.followingTotal;
+    } catch {
+      // Layout may differ; the modal reads below are what matter.
+    }
+  };
+
+  const navigatedAs = job.self; // the name the profile URL was derived from
+  // The live header renders a few hundred ms after domcontentloaded (see
+  // waitForListLabel); wait for it so this read sees the real counts
+  // instead of the pre-hydration shell. Non-fatal: on timeout the totals
+  // below stay null, exactly as a failed read would.
+  await waitForListLabel(
+    session,
+    job.lists[0],
+    args.headerTimeoutMs ?? COLLECT.headerTimeoutMs,
+    args.headerPollMs ?? COLLECT.headerPollMs,
+  );
+  await readHeader();
+
+  // Cross-check the opened profile against the account's stored username,
+  // recovering at most ONCE (never a loop). The identity guess is the first
+  // nav link, and a layout that reorders the DOM could point it at a feed
+  // account instead of the viewer. If the page's handle differs from the
+  // stored username, open the stored username's profile: a renamed account
+  // redirects there to the SAME account (accepted); a different account
+  // stops the run with an explicit error instead of importing a stranger's
+  // lists. (When the URL already came from the stored username there is
+  // nothing better to check against — the user declared it — so no recovery.)
+  const stored = (args.username ?? "").toLowerCase() || null;
+  if (navigatedAs && stored && navigatedAs !== stored && job.self && job.self !== stored) {
+    const handleBefore = job.self;
+    const totalsBefore = { followersTotal: job.followersTotal, followingTotal: job.followingTotal };
+    const retryUrl = `${PROFILE_BASE}${stored.replace(/^\//, "")}/`;
+    try {
+      await session.page.goto(retryUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    } catch (error) {
+      job.state = "error";
+      job.message = `Could not open the profile: ${plainMessage(error)}`;
+      return;
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      job.state = "not_logged_in";
+      job.message =
+        "Instagram redirected to the login page — the browser is not logged in. " +
+        "Log in in the open browser window, then start the collection again.";
+      return;
+    }
+    if ((await describe(session)).looksRestricted) {
+      job.state = "restricted";
+      job.message = RESTRICTION_MESSAGE;
+      return;
+    }
+    await waitForListLabel(
+      session,
+      job.lists[0],
+      args.headerTimeoutMs ?? COLLECT.headerTimeoutMs,
+      args.headerPollMs ?? COLLECT.headerPollMs,
+    );
+    await readHeader();
+    if (job.self !== handleBefore) {
+      // The stored username resolves to a different account than the name we
+      // opened — the first nav link was not the viewer's. Do not import it.
+      job.followersTotal = totalsBefore.followersTotal;
+      job.followingTotal = totalsBefore.followingTotal;
+      job.state = "error";
+      job.message =
+        "The browser opened a profile that is not this account's, and the account's " +
+        "stored username resolves to a different one. Check the open window, then try again.";
+      return;
+    }
+  }
+
+  // -- the lists -------------------------------------------------------------
+  // Two requested lists run SIDE BY SIDE, one per tab (user direction,
+  // 2026-11-20): the lists are independent reads, so the run's wall clock is
+  // the slower list, not the sum. The second tab is a plain page in the same
+  // visible window and logged-in session — same credentials, same challenge
+  // exposure, nothing hidden. A platform-level end seen in either tab
+  // (challenge, login redirect, closed window) stops the other through the
+  // shared signal; a closed tab stops only its own list. A tab that stopped
+  // short keeps NO rows — a stopped list is never imported (spec §12.5).
+  const stop = { kind: null };
+  let second = null;
+  if (
+    (args.parallelLists ?? COLLECT.parallelLists) &&
+    job.lists.length > 1 &&
+    !session.context.isClosed() &&
+    !session.page.isClosed()
+  ) {
+    try {
+      second = await session.context.newPage();
+    } catch {
+      second = null; // The window was closing: fall back to the one-tab flow.
+    }
+  }
+  const secondScope = second ? { context: session.context, page: second } : null;
+
+  const workList = async (scope, label) => {
+    if (scope !== session) {
+      // The second tab opens its own copy of the profile (a tab cannot share
+      // the first tab's navigation); the checks mirror the first tab's.
+      try {
+        await scope.page.goto(profileUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      } catch {
+        return { people: [], ended: "error", reason: "Could not open the profile." };
+      }
+      if (LOGIN_URL_RE.test(scope.page.url())) {
+        stop.kind = stop.kind ?? "not_logged_in";
+        return { people: [], ended: "not_logged_in" };
+      }
+      if ((await describe(scope)).looksRestricted) {
+        stop.kind = stop.kind ?? "restricted";
+        return { people: [], ended: "restricted" };
+      }
+    }
+    if (scope.page.isClosed()) {
+      return { people: [], ended: session.context.isClosed() ? "closed" : "tab" };
+    }
+    if (stop.kind) {
+      return { people: [], ended: stop.kind };
+    }
+    return await collectListModal(scope, job.self, label, { ...args, stop });
+  };
+
+  let results;
+  if (secondScope) {
+    results = await Promise.all([
+      workList(session, job.lists[0]),
+      workList(secondScope, job.lists[1]),
+    ]);
+    await closeDialog(session);
+    await secondScope.page.close().catch(() => {}); // the first tab parks below
+  } else {
+    // One requested list (or the second tab could not open): the one-tab
+    // flow, exactly as before — click its header count, read the modal that
+    // opens, close it before the next.
+    results = [];
+    for (const label of job.lists) {
+      if (job.state !== "running") break; // The window was closed mid-run.
+      results.push(await workList(session, label));
+      await closeDialog(session);
+    }
+  }
+
+  // Settle each list in request order; the first abnormal end wins.
+  for (let i = 0; i < job.lists.length; i += 1) {
+    const label = job.lists[i];
+    const result = results[i] ?? { people: [], ended: "closed" };
+    if (result.ended === "restricted") {
+      job.state = "restricted";
+      job.message = RESTRICTION_MESSAGE;
+      return;
+    }
+    if (result.ended === "not_logged_in") {
+      job.state = "not_logged_in";
+      job.message =
+        "Instagram redirected to the login page — the browser is not logged in. " +
+        "Log in in the open browser window, then start the collection again.";
+      return;
+    }
+    if (result.ended === "error") {
+      job.state = "error";
+      job.message = `Could not open the ${label} list: ${result.reason}`;
+      return;
+    }
+    // A closed tab or a closed window: the window-close handler usually set
+    // the job's state first; only claim it if it has not.
+    if (result.ended === "closed" || result.ended === "tab" || job.state !== "running") {
+      if (job.state === "running") {
+        job.state = "error";
+        job.message =
+          result.ended === "tab"
+            ? "A collection tab was closed before its list finished. Start the collection again."
+            : "The browser window was closed before the collection finished.";
+      }
+      return;
+    }
+    // A zero-row result can mean an empty list or a layout change; surface
+    // it explicitly rather than persisting an empty snapshot.
+    if (result.people.length === 0) {
+      job.state = "error";
+      job.message =
+        `No profiles were recognized in the ${label} list — the list may be empty, or ` +
+        "Instagram changed its layout. The export import still works in the meantime.";
+      return;
+    }
+    job[label] = { count: result.people.length, people: result.people };
+  }
+
+  if (job.state !== "running") return;
+  // Park the window first, and only then report "done": the next job's first
+  // navigation must not race this one (an in-flight navigation aborts it).
+  await session.page
+    .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+    .catch(() => {});
+  finish();
+}
+
+function collectStatus(args) {
+  return jobStatus(args.accountId);
+}
+
+/* ------------------------------------------------------------------ */
+/* Supervised actions (spec §12.2 / §16.3, ADR 0013)                   */
+/* ------------------------------------------------------------------ */
+/*
+ * One tracked action run per account. The run performs account-changing
+ * actions (unfollow / remove follower) in the user's OWN visible browser:
+ *   - explicit per-run start (the application requires user confirmation),
+ *   - human-paced inter-item delay,
+ *   - a read-back verification per item (a click is never assumed to have
+ *     worked — spec §15.5/§12.5),
+ *   - a hard stop, never retried, on any challenge or login redirect
+ *     (spec §16.3: the user resolves it in the window, then may resume).
+ * It is the visible, user-consented path — not a stealth actor, and never
+ * left unattended as a matter of design (the app keeps the request open
+ * and the window in front of the user).
+ */
+
+const ACTIONS = {
+  /** Hard cap per run (a workflow bound, not a claimed "safe" threshold). */
+  maxItemsPerRun: 500,
+  /**
+   * Human pacing between per-item actions, randomized within this range.
+   * 2026-11-21 (user-directed): 1–3 s, the same range as the include pass
+   * below — the randomization is the safety property (spec §16.3), not the
+   * width of the range (was 3–8 s).
+   */
+  delayMinMs: 1_000,
+  delayMaxMs: 3_000,
+  navTimeoutMs: 60_000,
+  /**
+   * Bound of the adaptive settle after a click (2026-11-21 speed work): the
+   * flipped state is polled until it reads back, up to this long — a fast
+   * flip ends the wait in the first read (was a fixed sleep of this length).
+   */
+  settleMs: 1_500,
+  dialogPollMs: 500,
+  dialogTimeoutMs: 10_000,
+  /**
+   * Click-retry budget for opening a list modal (see file header: the count
+   * label hydrates a few hundred ms after the markup). Bounded — after this
+   * many fresh, re-located clicks the item fails with an honest message
+   * instead of scanning a list that was never opened.
+   */
+  dialogOpenAttempts: 3,
+  /** Bounded wait for the profile header to render (see COLLECT). */
+  headerPollMs: 300,
+  headerTimeoutMs: 15_000,
+  /**
+   * Bounded wait for the profile follow button to render (see
+   * waitForFollowState). The live button hydrates ~308ms after
+   * `domcontentloaded` (2026-11-18 probe on @soyeu.garcia) — the header's
+   * twin: the same client-rendered shell, so the read must wait, not race.
+   */
+  followPollMs: 300,
+  followTimeoutMs: 15_000,
+  /**
+   * Bounded wait for the global search results to render (see
+   * `navigateBySearch`, 2026-11-20 census): the results resolve over the
+   * network a few hundred ms after the last keystroke. Bounded, never
+   * assumed — after the deadline the item falls back to the direct profile
+   * navigation (spec §12.5).
+   */
+  searchPollMs: 300,
+  searchTimeoutMs: 12_000,
+  /**
+   * Bounded waits for the "Hide story from" settings page (see the file
+   * header): the list rows hydrate ~3.5s after `domcontentloaded` (the
+   * shell race), and both the search filter's results and the toggle's
+   * state flip arrive over the network — each is poll-waited, never
+   * assumed (spec §12.5).
+   */
+  hideStoryPollMs: 300,
+  hideStoryTimeoutMs: 15_000,
+  hideStoryFilterPollMs: 500,
+  hideStoryFilterTimeoutMs: 8_000,
+  hideStoryStatePollMs: 400,
+  hideStoryStateTimeoutMs: 8_000,
+  scrollDelayMinMs: 900,
+  scrollDelayMaxMs: 2_400,
+  maxScrollIterations: 60,
+  stableStops: 3,
+  /**
+   * Story-inclusion pass bounds (the includeStory action — the hideStory
+   * complement, file header). The reconciliation flips AT MOST this many
+   * rows in one run: the hidden list is global, so a large follower list is
+   * reconciled in several resumable passes, each capped here, each change
+   * at the include pace (includeStoryDelayMinMs/MaxMs below). The run is
+   * idempotent (a row at its target is never re-flipped), so a run stopped
+   * at the bound continues on resume rather than re-doing work.
+   */
+  includeStoryMaxToggles: 500,
+  /** The whitelist (the operation's inclusion list) is bounded at this size. */
+  includeStoryMaxWhitelist: 5_000,
+  /** Whole-pass wall-clock bound; the toggle bound normally stops it first. */
+  includeStoryMaxPassMs: 6 * 3_600_000,
+  /** Scan-loop bound (one scan per flip batch or scroll); generous — the
+   * toggle/time bounds are the real limits for a finite list. */
+  includeStoryMaxIterations: 5_000,
+  /**
+   * Pacing between the pass's row changes, randomized within this range.
+   * The "Hide story from" page is a checkbox list that commits on row click;
+   * the user directed the checks may run faster, and on 2026-11-21 directed
+   * the per-item profile actions to this same 1–3 s range. It stays
+   * VARIABLE, never a fixed cadence — a constant interval is what a script
+   * looks like (spec §16.3).
+   */
+  includeStoryDelayMinMs: 1_000,
+  includeStoryDelayMaxMs: 3_000,
+  /**
+   * Close Friends pass bounds (the closeFriends action, ADR 0015 — the
+   * includeStory pass is the template; the census 2026-11-22 records the
+   * page's differences: a hard 200-row render cap, and a panel search box
+   * that is a GLOBAL people search, not an in-list filter). The
+   * reconciliation flips AT MOST this many rows in one run; the bound is a
+   * change count (not an item count, as in includeStory) and a run stopped
+   * at it is resumable — the pass is idempotent, so a resumed run picks up
+   * where it left off.
+   */
+  closeFriendsMaxToggles: 500,
+  /** The target membership (the operation's list) is bounded at this size (the platform cap). */
+  closeFriendsMaxWhitelist: 5_000,
+  /** The known-current-members-to-remove set is bounded the same way. */
+  closeFriendsMaxRemovals: 5_000,
+  /** Whole-pass wall-clock bound; the toggle bound normally stops it first. */
+  closeFriendsMaxPassMs: 6 * 3_600_000,
+  /** Scan/search-loop bound; generous — the toggle/time bounds are the real limits. */
+  closeFriendsMaxIterations: 5_000,
+  /** Pacing between changes, randomized (the include pace: 1–3 s, never fixed). */
+  closeFriendsDelayMinMs: 1_000,
+  closeFriendsDelayMaxMs: 3_000,
+  /**
+   * Bounded wait for the panel's global search to settle (census: debounce
+   * ~0.5 s + spinner ~1–3.5 s + row render). After the deadline the query is
+   * treated as a SILENT NO-MATCH — the live behavior for a query that
+   * matches nothing (0 rows, no spinner, no "no results" text) — never
+   * assumed to have failed.
+   */
+  closeFriendsSearchPollMs: 300,
+  closeFriendsSearchTimeoutMs: 15_000,
+  /** Bounded waits for the page to hydrate (census: rows ~2 s after domcontentloaded). */
+  closeFriendsPollMs: 300,
+  closeFriendsTimeoutMs: 15_000,
+  /** Bounded post-click state-flip wait (the read-back; same shape as the story pass). */
+  closeFriendsStatePollMs: 400,
+  closeFriendsStateTimeoutMs: 8_000,
+};
+
+/**
+ * In-page follow-state reader (serialized into the browser): reports what
+ * the user can see on a profile page — the follow button's state.
+ *
+ * The live profile button's text concatenates its label with the chevron
+ * icon's accessible text ("FollowingDown chevron icon", 2026-11-18), so the
+ * match is a PREFIX, not an equality: text starting with "following" means
+ * following; starting with "follow" (but not "following") means not.
+ */
+const READ_FOLLOW_STATE = () => {
+  const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const stateOf = (b) => {
+    const text = normalize(b.textContent);
+    const label = normalize(b.getAttribute("aria-label"));
+    const pressed = b.getAttribute("aria-pressed") === "true";
+    if (text.startsWith("following") || label.includes("unfollow") || (pressed && /follow/.test(text))) {
+      return "following";
+    }
+    if (text.startsWith("follow") || label.startsWith("follow")) {
+      return "not_following";
+    }
+    return null;
+  };
+  const scopes = [
+    document.querySelector("header"),
+    document.querySelector("main"),
+    document,
+  ].filter(Boolean);
+  for (const scope of scopes) {
+    for (const b of scope.querySelectorAll("button, [role='button']")) {
+      const state = stateOf(b);
+      if (state !== null) return state;
+    }
+  }
+  return "unknown";
+};
+
+/**
+ * Clicks the follow/following toggle on a profile page (the unfollow click).
+ * The live control is a leaf `<button>` with its own handler, so a
+ * synthetic click on the button itself fires it (the wrapper-node trap that
+ * broke the header count does not apply to a leaf control).
+ */
+const CLICK_FOLLOW_TOGGLE = () => {
+  const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const states = (b) => {
+    const text = normalize(b.textContent);
+    const label = normalize(b.getAttribute("aria-label"));
+    const pressed = b.getAttribute("aria-pressed") === "true";
+    return text.startsWith("following") || label.includes("unfollow") || (pressed && /follow/.test(text));
+  };
+  const scopes = [
+    document.querySelector("header"),
+    document.querySelector("main"),
+    document,
+  ].filter(Boolean);
+  for (const scope of scopes) {
+    for (const b of scope.querySelectorAll("button, [role='button']")) {
+      if (states(b)) {
+        b.click();
+        return { clicked: true };
+      }
+    }
+  }
+  return { clicked: false };
+};
+
+/* ------------------------------------------------------------------ */
+/* Global search navigation (2026-11-20 census; the unfollow fast path) */
+/* ------------------------------------------------------------------ */
+
+/**
+ * In-page: the GLOBAL search input (2026-11-20 census). The modern
+ * feed/profile pages show only the magnifying-glass ICON; clicking it reveals
+ * a top-bar `<input placeholder="Search" aria-label="Search input">` that
+ * PERSISTS across client-side navigations. Returns its center so the trusted
+ * mouse can focus it. The top-bar box is the topmost search-like input; a
+ * lower in-list filter (the "Hide story from" page) is never chosen because we
+ * are on a profile here, but the topmost-first rule keeps it safe regardless.
+ */
+const SEARCH_INPUT = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const boxes = [...document.querySelectorAll("input")].filter(
+    (i) =>
+      isVisible(i) &&
+      (i.type === "search" ||
+        (i.placeholder || "").toLowerCase() === "search" ||
+        (i.getAttribute("aria-label") || "").toLowerCase() === "search input"),
+  );
+  if (boxes.length === 0) return { found: false, cx: null, cy: null };
+  // The top-bar box sits highest; take the topmost, then the widest.
+  const box = boxes.slice().sort((a, b) => {
+    const dy = a.getBoundingClientRect().y - b.getBoundingClientRect().y;
+    if (Math.abs(dy) > 20) return dy;
+    return b.getBoundingClientRect().width - a.getBoundingClientRect().width;
+  })[0];
+  const r = box.getBoundingClientRect();
+  return { found: true, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+};
+
+/**
+ * In-page: the search magnifying-glass ICON and its clickable unit (the
+ * entry point on the modern feed/profile pages, 2026-11-20). The icon is
+ * `svg[aria-label="Search"]`; the clickable ancestor is a button/link. Returns
+ * the unit's center. This is a read gesture (opening a search UI) — it never
+ * changes the account.
+ */
+const SEARCH_ICON = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  let icon = null;
+  for (const s of document.querySelectorAll("svg")) {
+    if ((s.getAttribute("aria-label") || "").toLowerCase() === "search" && isVisible(s)) {
+      icon = s;
+      break;
+    }
+  }
+  if (!icon) return { found: false, cx: null, cy: null };
+  let node = icon;
+  let unit = null;
+  for (let d = 0; d < 8 && node; d++) {
+    const role = node.getAttribute && node.getAttribute("role");
+    const pointer = getComputedStyle(node).cursor === "pointer";
+    if (node.tagName === "BUTTON" || node.tagName === "A" || role === "button" || pointer) {
+      unit = node;
+      break;
+    }
+    node = node.parentElement;
+  }
+  const t = unit || icon;
+  const r = t.getBoundingClientRect();
+  return { found: true, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+};
+
+/**
+ * In-page: the search results DROPDOWN, restricted to the dropdown region so
+ * the left sidebar's OWN profile link is never mistaken for a result.
+ *
+ * The 2026-11-20 live census: a query renders matching profiles (the exact
+ * match first, then lookalikes and, when nothing matches, *suggestions* —
+ * people you follow — never an empty list). A row is an anchor to a single
+ * username segment. Two defenses against the wrong person:
+ *   - The region filter drops the full-height sidebar profile link (x<250) and
+ *     the top search bar (y<90) — the failure the census caught when a loose
+ *     row-climb latched onto the sidebar and mis-navigated.
+ *   - `exact` marks the row whose username equals the query; the caller clicks
+ *     ONLY an exact row and re-verifies the landed URL (lookalikes have a
+ *     different href, so a slightly-off click is caught by the URL read-back).
+ */
+const SEARCH_RESULTS = (username) => {
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const pageHost = (location.hostname || "").toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const wanted = String(username || "").toLowerCase().replace(/^@/, "");
+  const rows = [];
+  for (const a of document.querySelectorAll("a[href]")) {
+    if (!isVisible(a)) continue;
+    let segments = [];
+    try {
+      const u = new URL(a.getAttribute("href"), location.href);
+      const h = (u.hostname || "").toLowerCase();
+      if (h === "" || h === pageHost || h === "www.instagram.com" || h === "instagram.com") {
+        segments = u.pathname.split("/").filter(Boolean);
+      }
+    } catch {
+      continue;
+    }
+    if (segments.length !== 1 || RESERVED.has(segments[0]) || !USERNAME.test(segments[0])) continue;
+    const anchor = a.getBoundingClientRect();
+    // DROPDOWN region only: right of the left sidebar (x>=250) and below the
+    // top search bar (y>=90). Excludes the sidebar's own profile link and the
+    // top bar itself (see the census — a loose climb latched onto the sidebar).
+    if (anchor.x < 250 || anchor.y < 90) continue;
+    // Climb to the row band (a real result row is wide and short); the
+    // clickable unit is the row, so its center is the click target.
+    let row = a;
+    for (let d = 0; d < 8 && row.parentElement; d++) {
+      row = row.parentElement;
+      const r = row.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 30 && r.height <= 120) break;
+    }
+    const r = row.getBoundingClientRect();
+    const user = segments[0].toLowerCase();
+    rows.push({
+      user,
+      exact: user === wanted,
+      cx: Math.round(r.x + r.width / 2),
+      cy: Math.round(r.y + r.height / 2),
+      w: Math.round(r.width),
+    });
+  }
+  // De-dup rows that share a center (the avatar link and the username link
+  // climb to the same row).
+  const seen = new Set();
+  const out = [];
+  for (const r of rows) {
+    const key = `${r.cx},${r.cy}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+};
+
+/**
+ * In-page: the current URL's first path segment, lowercased — the handle the
+ * page shows. Used to verify the search click (or the fallback navigation)
+ * landed on the INTENDED profile before any follow toggle is touched (spec
+ * §12.5: never assume we are where we think; a wrong profile is never acted on).
+ */
+const CURRENT_HANDLE = () => {
+  const segments = (location.pathname || "").split("/").filter(Boolean);
+  return segments.length ? segments[0].toLowerCase() : "";
+};
+
+/**
+ * In-page: fingerprints of the dialogs currently visible. The caller passes
+ * them to CONFIRM_DIALOG so PRE-EXISTING dialogs are never treated as
+ * confirmations — the followers list itself is a visible role=dialog whose
+ * rows carry "Remove" buttons, and none of those may be re-clicked.
+ */
+const DIALOG_FINGERPRINTS = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  return [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")]
+    .filter(isVisible)
+    .map((d) => String(d.outerHTML).slice(0, 160));
+};
+
+/**
+ * If a NEW confirmation dialog appeared after a click, clicks its
+ * affirmative button. Never clicks a dialog button blindly: the text must
+ * match, and dialogs the caller saw before the click (`known` fingerprints)
+ * are skipped entirely.
+ */
+const CONFIRM_DIALOG = (arg) => {
+  const known = new Set((arg && arg.known) || []);
+  const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
+  // Rect-based visibility on purpose: fixed-position modals report
+  // `offsetParent === null`, so the old `offsetParent` test made real
+  // Instagram confirmation dialogs invisible to this check.
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [
+    ...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']"),
+  ].filter(isVisible);
+  if (dialogs.length === 0) return { dialog: false, confirmed: false };
+  // Confirm in the newest FRESH visible dialog that has a matching button.
+  let fresh = false;
+  for (let i = dialogs.length - 1; i >= 0; i--) {
+    if (known.has(String(dialogs[i].outerHTML).slice(0, 160))) continue;
+    fresh = true;
+    const buttons = [...dialogs[i].querySelectorAll("button, [role='button']")];
+    for (const b of buttons) {
+      const text = normalize(b.textContent);
+      if (text === "") continue;
+      if (
+        /(^|\s)(confirm|yes|remove|unfollow|remove follower|stop following|block)(\s|$)/.test(
+          text,
+        )
+      ) {
+        b.click();
+        return { dialog: true, confirmed: true };
+      }
+    }
+  }
+  return { dialog: fresh, confirmed: false };
+};
+
+/**
+ * In-page list scan: does the followers list contain a row for `username`,
+ * and does that row carry a "Remove" button? `rows` is the recognized
+ * profile-row count (for lazy-load exhaustion detection).
+ */
+const ROW_SCAN = (username) => {
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const pageHost = (location.hostname || "").toLowerCase();
+  // The followers list opens as a modal over the profile; scope the scan to
+  // the last visible dialog, falling back to <main>/the document.
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [
+    ...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']"),
+  ].filter(isVisible);
+  const main = document.querySelector("main");
+  const root = dialogs.length ? dialogs[dialogs.length - 1] : main || document;
+  let rows = 0;
+  let found = false;
+  let hasRemove = false;
+  for (const a of root.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href") || "";
+    let segments = [];
+    try {
+      const u = new URL(href, location.href);
+      const h = (u.hostname || "").toLowerCase();
+      if (h === "" || h === pageHost || h === "www.instagram.com" || h === "instagram.com") {
+        segments = u.pathname.split("/").filter(Boolean);
+      }
+    } catch {
+      continue;
+    }
+    if (segments.length === 1 && !RESERVED.has(segments[0]) && USERNAME.test(segments[0])) {
+      rows += 1;
+    }
+    const target = segments.length === 1 && segments[0].toLowerCase() === username.toLowerCase();
+    if (!target) continue;
+    found = true;
+    // The row is the ancestor wide/tall enough to hold the row's columns —
+    // on the live modal the Remove button sits in a SIBLING column, not under
+    // the anchor. (The old shallow climb could reach the list body on that
+    // layout and see another user's button.) When no ancestor matches the
+    // row band, the button search is scoped to the anchor itself — a
+    // conservative "no button" rather than a guess at the wrong row.
+    let row = a;
+    let rowMatched = false;
+    for (let d = 0; d < 10 && row.parentElement; d++) {
+      row = row.parentElement;
+      const r = row.getBoundingClientRect();
+      if (r.width >= 250 && r.height >= 40 && r.height <= 160) {
+        rowMatched = true;
+        break;
+      }
+    }
+    if (!rowMatched) row = a;
+    for (const b of row.querySelectorAll("button, [role='button']")) {
+      const text = (b.textContent || "").toLowerCase();
+      const label = (b.getAttribute("aria-label") || "").toLowerCase();
+      if (text.includes("remove") || label.includes("remove")) {
+        hasRemove = true;
+        break;
+      }
+    }
+    break; // First matching row wins.
+  }
+  return { found, hasRemove, rows };
+};
+
+/** Clicks the "Remove" button in the target's list row, if present. */
+const ROW_CLICK = (username) => {
+  const RESERVED = new Set([
+    "p",
+    "reel",
+    "reels",
+    "tv",
+    "stories",
+    "story",
+    "explore",
+    "accounts",
+    "direct",
+    "web",
+    "channels",
+    "about",
+    "developer",
+    "challenge",
+    "checkpoint",
+    "two_factor",
+    "two-factor",
+  ]);
+  const USERNAME = /^[a-zA-Z0-9._]{1,30}$/;
+  const pageHost = (location.hostname || "").toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [
+    ...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']"),
+  ].filter(isVisible);
+  const main = document.querySelector("main");
+  const root = dialogs.length ? dialogs[dialogs.length - 1] : main || document;
+  for (const a of root.querySelectorAll("a[href]")) {
+    const href = a.getAttribute("href") || "";
+    let segments = [];
+    try {
+      const u = new URL(href, location.href);
+      const h = (u.hostname || "").toLowerCase();
+      if (h === "" || h === pageHost || h === "www.instagram.com" || h === "instagram.com") {
+        segments = u.pathname.split("/").filter(Boolean);
+      }
+    } catch {
+      continue;
+    }
+    if (!(segments.length === 1 && !RESERVED.has(segments[0]) && USERNAME.test(segments[0])))
+      continue;
+    if (segments[0].toLowerCase() !== username.toLowerCase()) continue;
+    // Same row rule as the scan; if no ancestor matches the row band the
+    // search is scoped to the anchor itself, so the worst case is "no button
+    // found" — never another user's button.
+    let row = a;
+    let rowMatched = false;
+    for (let d = 0; d < 10 && row.parentElement; d++) {
+      row = row.parentElement;
+      const r = row.getBoundingClientRect();
+      if (r.width >= 250 && r.height >= 40 && r.height <= 160) {
+        rowMatched = true;
+        break;
+      }
+    }
+    if (!rowMatched) row = a;
+    for (const b of row.querySelectorAll("button, [role='button']")) {
+      const text = (b.textContent || "").toLowerCase();
+      const label = (b.getAttribute("aria-label") || "").toLowerCase();
+      if (text.includes("remove") || label.includes("remove")) {
+        // Center the button in the modal's scroller, then hand its center to
+        // the Node side: the click is performed there with a trusted mouse,
+        // and the caller reads the row back afterwards — a click is never
+        // assumed to have succeeded (spec §12.5).
+        b.scrollIntoView({ block: "center" });
+        const r = b.getBoundingClientRect();
+        return { found: true, cx: Math.round(r.x + r.width / 2), cy: Math.round(r.y + r.height / 2) };
+      }
+    }
+    return { found: true, cx: null, cy: null };
+  }
+  return { found: false, cx: null, cy: null };
+};
+
+/**
+ * Waits (bounded) for the dialog(s) a click opens, and confirms each one.
+ *
+ * The live "Following" button opens an OPTIONS SHEET (role=dialog) whose
+ * "Unfollow" button IS the action (2026-11-18, v4), and confirming it can
+ * chain a second "Stop following?" confirmation — so confirming loops until
+ * no dialog remains. A dialog whose buttons match no affirmative is never
+ * touched; the bound ends the wait and the read-back decides (spec §12.5).
+ */
+async function settleForDialog(session, known) {
+  const deadline = Date.now() + ACTIONS.dialogTimeoutMs;
+  let confirmedAny = false;
+  for (;;) {
+    const result = await session.page
+      .evaluate(CONFIRM_DIALOG, { known })
+      .catch(() => ({ dialog: false, confirmed: false }));
+    if (result.confirmed) {
+      confirmedAny = true;
+      await sleep(500); // let the click resolve (the dialog closes or chains)
+      continue;
+    }
+    if (confirmedAny && !result.dialog) return; // everything resolved
+    if (Date.now() > deadline) return; // no dialogs, or one none of ours match: read-back decides
+    await sleep(ACTIONS.dialogPollMs);
+  }
+}
+
+/**
+ * Bounded wait for a follow state the profile page reports.
+ *
+ * The live profile is a client-rendered shell: the follow button hydrates
+ * ~308ms after `domcontentloaded` (2026-11-18 probe on @soyeu.garcia) —
+ * the header's twin. A single read a few ms after the navigation races the
+ * hydration and reports "unknown", which the flow misreported as a layout
+ * change. Poll until `accept(state)` holds or the deadline passes; the last
+ * observed state always returns, so the caller decides what a final
+ * "unknown" means (spec §12.5: the state is read back, never assumed).
+ */
+async function waitForFollowState(session, accept, timeoutMs, pollMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const state = await session.page
+      .evaluate(READ_FOLLOW_STATE)
+      .catch(() => "unknown");
+    if (accept(state)) return state;
+    if (Date.now() >= deadline) return state;
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Bounded poll of an in-page read: repeats `read` until `accept` holds or
+ * the deadline passes, and always returns the LAST observed value — the
+ * caller decides what a final non-accepted value means (spec §12.5: read
+ * back, never assume). The adaptive settles use this (2026-11-21 speed
+ * work): a flip that lands quickly is confirmed in the first read instead
+ * of a fixed sleep, and a flip that doesn't still costs exactly the same
+ * bound as before — the wait can only end EARLIER than the old sleep.
+ */
+async function pollPageRead(read, accept, timeoutMs, pollMs) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  for (;;) {
+    last = await read();
+    if (accept(last)) return last;
+    if (Date.now() >= deadline) return last;
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Focuses the GLOBAL search input (2026-11-20 census). The input persists
+ * across client-side navigations, so the common case (after the first item)
+ * is a single probe that finds it already open. A freshly loaded page shows
+ * only the magnifying-glass icon; click it and wait (bounded) for the input
+ * to appear. Returns {found, cx, cy}; when the page has no search UI at all
+ * (or is mid-navigation) it reports found:false, and the caller falls back to
+ * the direct profile navigation — search is an optimization, never a
+ * requirement (spec §12.5).
+ */
+async function openSearchBox(session, args) {
+  const pollMs = args.searchPollMs ?? ACTIONS.searchPollMs;
+  const timeoutMs = args.searchTimeoutMs ?? ACTIONS.searchTimeoutMs;
+  try {
+    const open = await session.page.evaluate(SEARCH_INPUT).catch(() => null);
+    if (open && open.found) return open;
+    // One-shot here on purpose: the icon is a static shell element — if it
+    // is not present the page simply has no search UI (fall back).
+    const icon = await session.page.evaluate(SEARCH_ICON).catch(() => null);
+    if (!icon || !icon.found) return { found: false, cx: null, cy: null };
+    await session.page.mouse.click(icon.cx, icon.cy);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      await sleep(pollMs);
+      const box = await session.page.evaluate(SEARCH_INPUT).catch(() => null);
+      if (box && box.found) return box;
+      if (Date.now() >= deadline) break;
+    }
+  } catch {
+    // The page is mid-navigation or closing: treat as "no box".
+  }
+  return { found: false, cx: null, cy: null };
+}
+
+/**
+ * Navigates to `username`'s profile through the GLOBAL search (the unfollow
+ * fast path, 2026-11-20 census): focus the box, clear whatever query it held,
+ * type the username, wait (bounded) for the EXACT-match row in the results
+ * dropdown, click it, and read back that the landed page is the intended
+ * profile. The result click is a client-side route — no document reload,
+ * which is the speed win over a full `page.goto` per item.
+ *
+ * Never acts on a fuzzy match: the census showed lookalikes rank right behind
+ * the exact match, and a no-match query renders *suggestions*, never an empty
+ * list — so "some rows appeared" is not a success signal; only a row whose
+ * username equals the query is. Any failure returns {ok:false, reason} and the
+ * caller falls back to the direct profile navigation (the user's chosen
+ * policy; spec §12.5: no assumed success).
+ */
+async function navigateBySearch(session, username, args) {
+  const pollMs = args.searchPollMs ?? ACTIONS.searchPollMs;
+  const timeoutMs = args.searchTimeoutMs ?? ACTIONS.searchTimeoutMs;
+  const wanted = String(username).toLowerCase().replace(/^@/, "");
+  try {
+    const box = await openSearchBox(session, args);
+    if (!box.found) return { ok: false, reason: "no_search_box" };
+    await session.page.mouse.click(box.cx, box.cy);
+    await sleep(150); // let the focus land before the first keystroke
+    await session.page.keyboard.press("ControlOrMeta+a"); // clear a stale query
+    await session.page.keyboard.type(username, { delay: 50 });
+    // The results resolve over the network (~624ms in the live census): poll
+    // for the exact row, bounded. Suggestions keep the dropdown non-empty, so
+    // only an exact row ends the wait.
+    let row = null;
+    const resultsDeadline = Date.now() + timeoutMs;
+    for (;;) {
+      await sleep(pollMs);
+      const rows = await session.page.evaluate(SEARCH_RESULTS, username).catch(() => []);
+      row = (rows || []).find((r) => r.exact) ?? null;
+      if (row) break;
+      if (Date.now() >= resultsDeadline) break;
+    }
+    if (!row) {
+      // Close the dropdown; the input keeps its text and the next item clears
+      // it again. The fallback navigation decides the item's fate.
+      await session.page.keyboard.press("Escape").catch(() => {});
+      return { ok: false, reason: "no_exact_match" };
+    }
+    await session.page.mouse.click(row.cx, row.cy);
+    // The route is client-side (the URL flipped ~22ms after the click in the
+    // census), but it is read back, never assumed: wait until the page shows
+    // the intended handle.
+    const navDeadline = Date.now() + timeoutMs;
+    for (;;) {
+      const handle = await session.page.evaluate(CURRENT_HANDLE).catch(() => "");
+      if (handle === wanted) return { ok: true };
+      if (Date.now() >= navDeadline) return { ok: false, reason: "wrong_page" };
+      await sleep(pollMs);
+    }
+  } catch {
+    return { ok: false, reason: "error" };
+  }
+}
+
+async function runUnfollowItem(session, item, args) {
+  const base = args.profileBaseUrl || PROFILE_BASE;
+  const url = `${base}${item.username.replace(/^\//, "")}/`;
+  const mk = (partial) => ({
+    profileId: item.profileId,
+    username: item.username,
+    verified: false,
+    stateBefore: null,
+    stateAfter: null,
+    message: null,
+    ...partial,
+  });
+  const wanted = item.username.toLowerCase().replace(/^@/, "");
+
+  // Navigate to the target profile. Preferred: the global search — the box
+  // persists across client-side navigations and clicking the exact result is
+  // an SPA route, so a run keeps one document alive instead of reloading it
+  // per item (2026-11-20 speed work). Any search failure falls back to the
+  // direct page navigation, which is the reliable path.
+  const nav = await navigateBySearch(session, item.username, args);
+  if (!nav.ok) {
+    try {
+      await session.page.goto(url, { waitUntil: "domcontentloaded", timeout: ACTIONS.navTimeoutMs });
+    } catch (error) {
+      return mk({ outcome: "failed", message: `Could not open the profile: ${plainMessage(error)}` });
+    }
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return mk({
+      outcome: "not_logged_in",
+      message: "The session was redirected to the login page.",
+    });
+  }
+  const snapshot = await describe(session);
+  if (snapshot.looksRestricted) {
+    return mk({ outcome: "restricted", message: RESTRICTION_MESSAGE });
+  }
+
+  // Identity before the first account-changing gesture: the page must show
+  // the intended handle (spec §12.5 — a search click that somehow lands
+  // elsewhere, or a redirected navigation, must never receive the toggle
+  // click). Covers both navigation paths; on the search path it is a second
+  // confirmation of the URL read-back done inside navigateBySearch.
+  const handle = await session.page.evaluate(CURRENT_HANDLE).catch(() => "");
+  if (handle !== wanted) {
+    return mk({
+      outcome: "failed",
+      message:
+        `The window shows /${handle || "…"} instead of /${wanted} — ` +
+        "check the open window before retrying this profile.",
+    });
+  }
+
+  // Wait for the button to render before reading its state (see
+  // waitForFollowState): the live header hydrates a few hundred ms after the
+  // navigation, and a one-shot read races it into "unknown".
+  const before = await waitForFollowState(
+    session,
+    (state) => state !== "unknown",
+    args.followTimeoutMs ?? ACTIONS.followTimeoutMs,
+    args.followPollMs ?? ACTIONS.followPollMs,
+  );
+  if (before === "not_following") {
+    return mk({
+      outcome: "already_done",
+      verified: true,
+      stateBefore: "not_following",
+      stateAfter: "not_following",
+      message: "Already not following — nothing to do.",
+    });
+  }
+  if (before !== "following") {
+    return mk({
+      outcome: "failed",
+      stateBefore: "unknown",
+      message:
+        `The follow button was not recognized after waiting ${Math.round(
+          (args.followTimeoutMs ?? ACTIONS.followTimeoutMs) / 1000,
+        )}s — the page layout may have changed. ` +
+        "Check the open window.",
+    });
+  }
+
+  // Fingerprints of dialogs already open: only dialogs that appear AFTER the
+  // click may be confirmed (never a stale popup from an earlier step).
+  const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
+  const click = await session.page.evaluate(CLICK_FOLLOW_TOGGLE).catch(() => ({ clicked: false }));
+  await settleForDialog(session, known);
+  // Confirm adaptively (2026-11-21 speed work): the fixed settle is now the
+  // BOUND of a poll for the flipped state — a fast flip is confirmed in the
+  // first read, a slow one still costs exactly the old bound, and the
+  // read-back still decides (spec §12.5).
+  const after = await pollPageRead(
+    () => session.page.evaluate(READ_FOLLOW_STATE).catch(() => "unknown"),
+    (state) => state === "not_following",
+    ACTIONS.settleMs,
+    args.followPollMs ?? ACTIONS.followPollMs,
+  );
+
+  if (after === "not_following") {
+    return mk({
+      outcome: "succeeded",
+      verified: true,
+      stateBefore: "following",
+      stateAfter: "not_following",
+      message: click.clicked
+        ? null
+        : "The button flipped without a click landing — likely a page refresh.",
+    });
+  }
+  return mk({
+    outcome: "failed",
+    stateBefore: "following",
+    stateAfter: after,
+    message:
+      "The action was performed in the window but the button still shows following — " +
+      "verify the result in the open window.",
+  });
+}
+
+async function runRemoveFollowerItem(session, item, args) {
+  const mk = (partial) => ({
+    profileId: item.profileId,
+    username: item.username,
+    verified: false,
+    stateBefore: null,
+    stateAfter: null,
+    message: null,
+    ...partial,
+  });
+
+  // Open the account's OWN profile: the followers list opens from there as a
+  // modal (click the "Followers" count). The viewer's identity comes from the
+  // session (the nav always links it); a profile-page override or base wins.
+  const self =
+    (await session.page.evaluate(READ_SELF).catch(() => null)) || args.username || null;
+  const profileUrl =
+    args.profileUrl ||
+    (self ? `${args.profileBaseUrl || PROFILE_BASE}${self.replace(/^\//, "")}/` : null);
+  if (!profileUrl) {
+    return mk({
+      outcome: "failed",
+      message:
+        "Could not open your own profile — the session may not be logged in. Check the open window.",
+    });
+  }
+  try {
+    await session.page.goto(profileUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+  } catch (error) {
+    return mk({
+      outcome: "failed",
+      message: `Could not open the profile: ${plainMessage(error)}`,
+    });
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return mk({
+      outcome: "not_logged_in",
+      message: "The session was redirected to the login page.",
+    });
+  }
+  if ((await describe(session)).looksRestricted) {
+    return mk({ outcome: "restricted", message: RESTRICTION_MESSAGE });
+  }
+
+  // Click the "Followers" count to open the list modal — a TRUSTED mouse
+  // click (see the file header) — then CONFIRM the modal actually opened
+  // (spec §12.5: a click never *assumes* success). Wait for the header to
+  // render first (see waitForListLabel).
+  //
+  // The live stats row hydrates a few hundred ms AFTER its markup appears,
+  // so a click on the not-yet-hydrated label opens nothing; and the count
+  // sits next to the "Following" count, so a click that drifted a few
+  // pixels opens the WRONG list. Both are read-back failures (file header).
+  // Recovery is exactly what a person does: close whatever is open,
+  // re-locate the count at FRESH coordinates, click again — bounded.
+  const headerTimeoutMs = args.headerTimeoutMs ?? ACTIONS.headerTimeoutMs;
+  const headerPollMs = args.headerPollMs ?? ACTIONS.headerPollMs;
+  const dialogTimeoutMs = args.dialogTimeoutMs ?? ACTIONS.dialogTimeoutMs;
+  const dialogPollMs = args.dialogPollMs ?? ACTIONS.dialogPollMs;
+  let dialogOpened = false;
+  let lastWrongList = false;
+  for (let attempt = 0; attempt < ACTIONS.dialogOpenAttempts; attempt++) {
+    if (attempt > 0) await closeDialog(session); // Escape; no-op if nothing open.
+    const open = await waitForListLabel(session, "followers", headerTimeoutMs, headerPollMs);
+    if (!open.found) {
+      await closeDialog(session);
+      return mk({
+        outcome: "failed",
+        message:
+          `The followers count never appeared on the profile (waited ${Math.round(headerTimeoutMs / 1000)}s) ` +
+          "— the layout may have changed. Check the open window.",
+      });
+    }
+    try {
+      await session.page.mouse.click(open.cx, open.cy);
+    } catch {
+      // The click could not be performed (page navigating / context closing).
+      await closeDialog(session);
+      return mk({
+        outcome: "failed",
+        message: "The followers list could not be opened in the window. Check the open window.",
+      });
+    }
+    const opened = await waitDialogOpen(session, dialogTimeoutMs, dialogPollMs);
+    if (!opened) continue; // Nothing opened: the click hit the un-hydrated shell.
+    dialogOpened = true;
+    // The modal is open — but is it the FOLLOWERS list? The title is the
+    // read-back; an unreadable title (a layout without a heading) is
+    // unknown, so it proceeds, never fails.
+    const title = await session.page.evaluate(DIALOG_TITLE).catch(() => null);
+    const matches = dialogTitleMatches(title, "followers");
+    if (matches === false) {
+      dialogOpened = false; // Wrong list: close it and re-click.
+      lastWrongList = true;
+      continue;
+    }
+    lastWrongList = false;
+    break;
+  }
+  if (!dialogOpened) {
+    // The list never opened (or only the wrong list did): the scan below
+    // would walk a page that does not contain the followers list and
+    // misreport the target as "not found". Report the failure it is.
+    await closeDialog(session);
+    return mk({
+      outcome: "failed",
+      message: lastWrongList
+        ? "The click kept opening the 'Following' list instead of 'Followers'. Check the open window and verify manually."
+        : "The followers list did not open in the window — check the open window and try again.",
+    });
+  }
+
+  // Scroll (human pace) until the target row appears or the list is exhausted.
+  let scan = null;
+  let prev = -1;
+  let stable = 0;
+  for (let i = 0; i < ACTIONS.maxScrollIterations; i++) {
+    scan = await session.page.evaluate(ROW_SCAN, item.username).catch(() => null);
+    if (!scan) continue;
+    if (scan.found) break;
+    if (scan.rows === prev) {
+      stable += 1;
+      if (stable >= ACTIONS.stableStops) break; // List exhausted: the row is not there.
+    } else {
+      stable = 0;
+    }
+    prev = scan.rows;
+    await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
+    await sleep(
+      ACTIONS.scrollDelayMinMs +
+        Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs),
+    );
+  }
+
+  if (!scan || !scan.found) {
+    await closeDialog(session);
+    return mk({
+      outcome: "not_found",
+      message:
+        "Not found in the followers list — they may already have been removed. Verify manually.",
+    });
+  }
+
+  // Click the row's Remove button with a TRUSTED mouse (see the file header)
+  // — the row read-back that follows is the verification, never an
+  // assumption (spec §12.5).
+  const click = await session.page
+    .evaluate(ROW_CLICK, item.username)
+    .catch(() => ({ found: false, cx: null, cy: null }));
+  if (!click.found || click.cx === null || click.cy === null) {
+    await closeDialog(session);
+    return mk({
+      outcome: "failed",
+      message:
+        "The row was found but no 'Remove follower' button was recognized — the layout may " +
+        "have changed. Check the open window.",
+    });
+  }
+  // Fingerprints of the dialogs already open (the followers LIST modal is
+  // one): the confirm loop must only touch dialogs that appear AFTER the
+  // click — the list's own rows carry "Remove" buttons that must never be
+  // re-clicked.
+  const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
+  try {
+    await session.page.mouse.click(click.cx, click.cy);
+  } catch {
+    await closeDialog(session);
+    return mk({
+      outcome: "failed",
+      message: "The 'Remove follower' button could not be clicked. Check the open window.",
+    });
+  }
+  await settleForDialog(session, known);
+  // Confirm adaptively (2026-11-21 speed work): the same bound as the old
+  // fixed settle, now a poll for the committed row — gone, or left without
+  // its remove button, ends the wait early; the final read-back still
+  // decides (spec §12.5).
+  const verify = await pollPageRead(
+    () => session.page.evaluate(ROW_SCAN, item.username).catch(() => null),
+    (row) => row && (!row.found || !row.hasRemove),
+    ACTIONS.settleMs,
+    args.followPollMs ?? ACTIONS.followPollMs,
+  );
+  if (verify && !verify.found) {
+    await closeDialog(session);
+    return mk({
+      outcome: "succeeded",
+      verified: true,
+      stateBefore: "follower",
+      stateAfter: "removed",
+      message: null,
+    });
+  }
+  if (verify && verify.found && !verify.hasRemove) {
+    await closeDialog(session);
+    return mk({
+      outcome: "succeeded",
+      verified: false,
+      stateBefore: "follower",
+      stateAfter: "unknown",
+      message:
+        "Removed in the window, but the row is still visible — verify the result in the open window.",
+    });
+  }
+  await closeDialog(session);
+  return mk({
+    outcome: "failed",
+    stateBefore: "follower",
+    stateAfter: "follower",
+    message:
+      "The remove action was performed but the row still shows a remove button — " +
+      "verify the result in the open window.",
+  });
+}
+
+/**
+ * Applies one account to the "Hide story from" settings list (file header:
+ * the census layout, the icon-state semantics, the shell race).
+ *
+ * Flow — every step read back, per spec §12.5:
+ *  1. Open the page (login / restriction checks as always).
+ *  2. Wait for the list to hydrate (bounded; it is a client-rendered shell).
+ *  3. Locate the row: search-filter by username (a person would) and wait
+ *     for the exact row; when there is no search box — or the filter left
+ *     rows behind — scroll the list at a human pace and scan.
+ *  4. Read the row's state from the toggle icon. Already hidden → done.
+ *  5. Otherwise click the row (trusted mouse; the row is the clickable
+ *     unit) and wait for the state to flip. The pristine page commits on
+ *     the click — a Done/Save control, if one exists at all, is the
+ *     fallback when the state never flips.
+ */
+async function runHideStoryItem(session, item, args) {
+  const mk = (partial) => ({
+    profileId: item.profileId,
+    username: item.username,
+    verified: false,
+    stateBefore: null,
+    stateAfter: null,
+    message: null,
+    ...partial,
+  });
+  const username = item.username.replace(/^@/, "");
+
+  try {
+    await session.page.goto(args.hideStoryUrl || HIDE_STORY_URL, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+  } catch (error) {
+    return mk({
+      outcome: "failed",
+      message: `Could not open the story privacy page: ${plainMessage(error)}`,
+    });
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return mk({ outcome: "not_logged_in", message: "The session was redirected to the login page." });
+  }
+  if ((await describe(session)).looksRestricted) {
+    return mk({ outcome: "restricted", message: RESTRICTION_MESSAGE });
+  }
+
+  // Wait for the list to hydrate (the shell race): the rows render ~3.5s
+  // after `domcontentloaded`, so a one-shot read would race them.
+  const readyTimeoutMs = args.hideStoryTimeoutMs ?? ACTIONS.hideStoryTimeoutMs;
+  const readyPollMs = args.hideStoryPollMs ?? ACTIONS.hideStoryPollMs;
+  let ready;
+  const readyDeadline = Date.now() + readyTimeoutMs;
+  for (;;) {
+    ready = await session.page.evaluate(HIDE_STORY_READY).catch(() => null);
+    if (ready && ready.rows > 0) break;
+    if (Date.now() >= readyDeadline) break;
+    await sleep(readyPollMs);
+  }
+  if (!ready || ready.rows === 0) {
+    return mk({
+      outcome: "failed",
+      message:
+        `The story privacy list never appeared (waited ${Math.round(readyTimeoutMs / 1000)}s) ` +
+        "— the layout may have changed. Check the open window.",
+    });
+  }
+
+  // Locate the row: search-filter first, then an exact username match.
+  let row = null;
+  if (ready.search.found && ready.search.cx !== null) {
+    try {
+      await session.page.mouse.click(ready.search.cx, ready.search.cy);
+      await session.page.keyboard.press("ControlOrMeta+a");
+      // Typed (not set) — the box is a client-controlled input, and typing
+      // is what a person does.
+      await session.page.keyboard.type(username, { delay: 60 });
+    } catch {
+      // The box was not clickable (navigating/closing): fall through to the
+      // scroll scan.
+    }
+    const filterPollMs = args.hideStoryFilterPollMs ?? ACTIONS.hideStoryFilterPollMs;
+    const filterDeadline = Date.now() + (args.hideStoryFilterTimeoutMs ?? ACTIONS.hideStoryFilterTimeoutMs);
+    for (;;) {
+      row = await session.page.evaluate(HIDE_STORY_ROW, username).catch(() => null);
+      if (row && row.found) break;
+      if (Date.now() >= filterDeadline) break;
+      await sleep(filterPollMs);
+    }
+  }
+
+  // The filter left zero rows: the list shows the account's followers, so
+  // an empty filter is a real fact — the person is not a follower.
+  if (!row || !row.found) {
+    const afterFilter = await session.page.evaluate(HIDE_STORY_READY).catch(() => null);
+    if (ready.search.found && afterFilter && afterFilter.rows === 0) {
+      return mk({
+        outcome: "not_found",
+        message:
+          "Not found on the story privacy page — they may not be a follower of the " +
+          "account. Verify manually.",
+      });
+    }
+  }
+
+  // No search box, or a filter that left rows without an exact match: scroll
+  // the (lazy-loaded) list at a human pace until the row appears or the
+  // list stops growing.
+  if (!row || !row.found) {
+    let prev = -1;
+    let stable = 0;
+    for (let i = 0; i < ACTIONS.maxScrollIterations; i++) {
+      row = await session.page.evaluate(HIDE_STORY_ROW, username).catch(() => null);
+      if (row && row.found) break;
+      const rowsNow = row ? row.rows : 0;
+      if (rowsNow === prev) {
+        stable += 1;
+        if (stable >= ACTIONS.stableStops) break; // List exhausted: the row is not there.
+      } else {
+        stable = 0;
+      }
+      prev = rowsNow;
+      await session.page.evaluate(HIDE_STORY_SCROLL).catch(() => {});
+      await sleep(
+        ACTIONS.scrollDelayMinMs +
+          Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs),
+      );
+    }
+  }
+  if (!row || !row.found) {
+    return mk({
+      outcome: "not_found",
+      message:
+        "Not found on the story privacy page — they may not be a follower of the " +
+        "account. Verify manually.",
+    });
+  }
+
+  // The row's state, read from the toggle icon (see HIDE_STORY_ROW).
+  if (row.state === "hidden") {
+    return mk({
+      outcome: "already_done",
+      verified: true,
+      stateBefore: "hidden",
+      stateAfter: "hidden",
+      message: "Already hidden — nothing to do.",
+    });
+  }
+  if (row.state === null) {
+    return mk({
+      outcome: "failed",
+      stateBefore: null,
+      message:
+        "The row was found but its hidden-state could not be read — the layout may have " +
+        "changed. Check the open window.",
+    });
+  }
+
+  // Toggle: a trusted click on the row, then the state read-back is the
+  // verification — the commit is never assumed (spec §12.5).
+  try {
+    await session.page.mouse.click(row.cx, row.cy);
+  } catch {
+    return mk({
+      outcome: "failed",
+      stateBefore: "visible",
+      message: "The row could not be clicked. Check the open window.",
+    });
+  }
+
+  // The commit re-sorts/re-renders the list (wbloks), so the row the read-back
+  // is looking for can move out of the rendered window and stop matching.
+  // Re-asserting the search filter (a read gesture: it only narrows the list)
+  // pins the row back to the top of the filtered results.
+  const reanchor = async () => {
+    try {
+      const box = await session.page.evaluate(HIDE_STORY_READY).catch(() => null);
+      if (!box || !box.search.found || box.search.cx === null) return;
+      await session.page.mouse.click(box.search.cx, box.search.cy);
+      await session.page.keyboard.press("ControlOrMeta+a");
+      await session.page.keyboard.type(username, { delay: 40 });
+    } catch {
+      // The box was gone (mid re-render); the poll loop keeps looking.
+    }
+  };
+
+  const stateTimeoutMs = args.hideStoryStateTimeoutMs ?? ACTIONS.hideStoryStateTimeoutMs;
+  const statePollMs = args.hideStoryStatePollMs ?? ACTIONS.hideStoryStatePollMs;
+  const waitFlip = async () => {
+    let after = row;
+    let reanchored = false;
+    const deadline = Date.now() + stateTimeoutMs;
+    for (;;) {
+      await sleep(statePollMs);
+      const r = await session.page.evaluate(HIDE_STORY_ROW, username).catch(() => null);
+      if (r && r.found) {
+        after = r;
+        reanchored = false;
+      } else if (!reanchored) {
+        // The row left the rendered window after the flip: pin it back.
+        reanchored = true;
+        await reanchor();
+      }
+      if (after.state === "hidden") break;
+      if (Date.now() >= deadline) break;
+    }
+    return after;
+  };
+
+  let after = await waitFlip();
+  if (after.state !== "hidden") {
+    // The state never flipped on its own: commit from a Done/Save control
+    // if the page shows one, then read back once more.
+    const commit = await session.page.evaluate(COMMIT_CONTROL).catch(() => ({ found: false }));
+    if (commit.found && commit.cx !== null) {
+      try {
+        await session.page.mouse.click(commit.cx, commit.cy);
+      } catch {
+        // The read-back below decides the outcome.
+      }
+      after = await waitFlip();
+    }
+  }
+  if (after.state === "hidden") {
+    return mk({
+      outcome: "succeeded",
+      verified: true,
+      stateBefore: "visible",
+      stateAfter: "hidden",
+      message: null,
+    });
+  }
+  return mk({
+    outcome: "failed",
+    stateBefore: "visible",
+    stateAfter: after.state === "visible" ? "visible" : null,
+    message:
+      "The row was toggled in the window but the state still shows visible — " +
+      "check the open window and verify manually.",
+  });
+}
+
+/**
+ * The includeStory pass — story inclusion as the complement of the global
+ * hidden list (file header): one reconciliation of the ENTIRE "Hide story
+ * from" list so that every follower is hidden from the account's stories
+ * EXCEPT the whitelist members, who are unhidden. The hidden list persists
+ * for all future stories, so this is how an inclusion list is applied.
+ *
+ * Mechanics (census 2026-11-19, same page as hideStory):
+ *  - each row's target is a PURE FUNCTION of whitelist membership
+ *    (member → visible, everyone else → hidden). A row already at its
+ *    target is never clicked — a click is a change, and a resumed run must
+ *    not re-flip what an earlier pass completed (idempotent by
+ *    construction, which is what makes the run resumable);
+ *  - one trusted click per change, paced (the include pass runs faster
+ *    than the profile actions — includeStoryDelayMinMs/MaxMs), with the
+ *    state read back after every flip (a click never assumes success,
+ *    spec §12.5). The
+ *    commit re-sorts the list, so a row is re-located at fresh pixels
+ *    before every click and re-read after; a row whose state cannot be
+ *    read is never clicked (a blind toggle is a guess);
+ *  - the pass ends when the lazy list is exhausted and no rendered row
+ *    needs a flip, or when a bound stops it (toggle count / time / scans):
+ *    a bound-stopped pass is reported done-with-a-resume-hint, and a
+ *    resumed run re-runs the reconciliation, picking up where it left off.
+ *
+ * Results are emitted for the whitelist MEMBERS only — they are the
+ * run's items and the only people the user asked about: a member resolves
+ * as soon as its target state is confirmed, and a member the page does not
+ * list (not a follower) resolves `not_found` once the list is exhausted.
+ * The followers who get hidden are not items; their changes are verified
+ * by the same read-backs, without individual results.
+ *
+ * The pass writes `job.results` and returns the terminal
+ * `{ state, message }`; it leaves `job.state` for the caller to set.
+ */
+async function runIncludeStoryPass(session, job, args) {
+  // Membership: the whitelist is authoritative and must be COMPLETE (the
+  // application passes every member, including ones an earlier pass
+  // completed — resuming with a slice would re-hide them).
+  const whitelist = new Set(
+    (Array.isArray(args.whitelist) ? args.whitelist : [])
+      .map((u) => String(u ?? "").replace(/^@/, "").toLowerCase())
+      .filter((u) => u !== ""),
+  );
+  const memberBy = new Map(); // normalized username → the item the result is for
+  for (const item of job.items) {
+    const key = String(item.username ?? "").replace(/^@/, "").toLowerCase();
+    if (key !== "" && !memberBy.has(key)) memberBy.set(key, item);
+  }
+  const emitted = new Set();
+  const emit = (username, partial) => {
+    const item = memberBy.get(username);
+    if (!item || emitted.has(username)) return;
+    emitted.add(username);
+    job.results.push({
+      profileId: item.profileId,
+      username: item.username,
+      verified: false,
+      stateBefore: null,
+      stateAfter: null,
+      message: null,
+      ...partial,
+    });
+  };
+
+  const park = () =>
+    session.page
+      .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+      .catch(() => {});
+
+  // -- navigation & hydration (same page, same bounded waits as hideStory) --
+  try {
+    await session.page.goto(args.hideStoryUrl || HIDE_STORY_URL, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+  } catch (error) {
+    return { state: "error", message: `Could not open the story privacy page: ${plainMessage(error)}` };
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return {
+      state: "not_logged_in",
+      message: "The session was redirected to the login page. Log in in the open window, then resume.",
+    };
+  }
+  if ((await describe(session)).looksRestricted) {
+    return { state: "restricted", message: RESTRICTION_MESSAGE };
+  }
+
+  const readyTimeoutMs = args.hideStoryTimeoutMs ?? ACTIONS.hideStoryTimeoutMs;
+  const readyPollMs = args.hideStoryPollMs ?? ACTIONS.hideStoryPollMs;
+  let ready;
+  const readyDeadline = Date.now() + readyTimeoutMs;
+  for (;;) {
+    ready = await session.page.evaluate(HIDE_STORY_READY).catch(() => null);
+    if (ready && ready.rows > 0) break;
+    if (Date.now() >= readyDeadline) break;
+    await sleep(readyPollMs);
+  }
+  if (!ready || ready.rows === 0) {
+    // The list never rendered: nothing can be reconciled or verified. Report
+    // every member honestly and end (mirrors the hideStory branch).
+    for (const [username] of memberBy) {
+      emit(username, {
+        outcome: "failed",
+        message:
+          `The story privacy list never appeared (waited ${Math.round(readyTimeoutMs / 1000)}s) ` +
+          "— the layout may have changed. Check the open window.",
+      });
+    }
+    await park();
+    return {
+      state: "done",
+      message:
+        "The story privacy list never appeared — the layout may have changed. Check the open window.",
+    };
+  }
+
+  // -- the reconciliation loop ----------------------------------------------
+  const maxToggles = args.includeStoryMaxToggles ?? ACTIONS.includeStoryMaxToggles;
+  const maxPassMs = args.includeStoryMaxPassMs ?? ACTIONS.includeStoryMaxPassMs;
+  const maxIterations = args.includeStoryMaxIterations ?? ACTIONS.includeStoryMaxIterations;
+
+  // The include pass uses its OWN pace (the checkbox list commits on row
+  // click — the user directed these checks at 1–3 s), separate from the
+  // per-item actions'. Since 2026-11-21 both ranges are 1–3 s, but the split
+  // stays: deliberately NOT args.delayMinMs/delayMaxMs — those are the
+  // per-item actions' override, and a generic override must not silently
+  // slow (or re-tune) the include pass.
+  const includePace = () =>
+    sleep(
+      (args.includeStoryDelayMinMs ?? ACTIONS.includeStoryDelayMinMs) +
+        Math.random() *
+          ((args.includeStoryDelayMaxMs ?? ACTIONS.includeStoryDelayMaxMs) -
+            (args.includeStoryDelayMinMs ?? ACTIONS.includeStoryDelayMinMs)),
+    );
+  const scrollPace = () =>
+    sleep(ACTIONS.scrollDelayMinMs + Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs));
+
+  // Re-assert the list's search filter with a term (a read gesture: it only
+  // narrows the list). The commit re-sorts the list, so a flipped row can
+  // leave the rendered window; pinning it back is how the read-back finds it
+  // (the same re-anchor hideStory's read-back uses).
+  const setFilter = async (term) => {
+    try {
+      const box = await session.page.evaluate(HIDE_STORY_READY).catch(() => null);
+      if (!box || !box.search.found || box.search.cx === null) return false;
+      await session.page.mouse.click(box.search.cx, box.search.cy);
+      await session.page.keyboard.press("ControlOrMeta+a");
+      if (term !== "") await session.page.keyboard.type(term, { delay: 40 });
+      else await session.page.keyboard.press("Delete");
+      return true;
+    } catch {
+      return false; // The box was not clickable (mid re-render/navigation).
+    }
+  };
+
+  const locateRow = (username) => session.page.evaluate(HIDE_STORY_ROW, username).catch(() => null);
+
+  // After the click, poll until the row's state reaches `target` (bounded).
+  // A row the list re-sorted out of the rendered window is pinned back with
+  // the search filter, exactly as hideStory's read-back does.
+  const waitFlip = async (username, target) => {
+    const stateTimeoutMs = args.hideStoryStateTimeoutMs ?? ACTIONS.hideStoryStateTimeoutMs;
+    const statePollMs = args.hideStoryStatePollMs ?? ACTIONS.hideStoryStatePollMs;
+    let after = { found: false, state: null, cx: null, cy: null };
+    let reanchored = false;
+    const deadline = Date.now() + stateTimeoutMs;
+    for (;;) {
+      await sleep(statePollMs);
+      const r = await locateRow(username);
+      if (r && r.found) {
+        after = r;
+        reanchored = false;
+      } else if (!reanchored) {
+        reanchored = true;
+        await setFilter(username);
+      }
+      if (after.state === target) break;
+      if (Date.now() >= deadline) break;
+    }
+    return after;
+  };
+
+  // One change: re-locate the row at fresh pixels, trusted-click it, read
+  // the state back (with the Done/Save fallback if it never flips). Returns
+  // the before/after states and whether a click was actually performed.
+  const flip = async (username, target) => {
+    let fresh = await locateRow(username);
+    if (!fresh || !fresh.found) {
+      await setFilter(username);
+      const filterPollMs = args.hideStoryFilterPollMs ?? ACTIONS.hideStoryFilterPollMs;
+      const filterDeadline = Date.now() + (args.hideStoryFilterTimeoutMs ?? ACTIONS.hideStoryFilterTimeoutMs);
+      for (;;) {
+        fresh = await locateRow(username);
+        if (fresh && fresh.found) break;
+        if (Date.now() >= filterDeadline) break;
+        await sleep(filterPollMs);
+      }
+    }
+    if (!fresh || !fresh.found || fresh.state === null) {
+      await setFilter("");
+      return { before: fresh?.state ?? null, after: fresh?.state ?? null, clicked: false };
+    }
+    if (fresh.state === target) {
+      // Settled since the scan (a re-sort, or the user's own click): no
+      // change performed.
+      await setFilter("");
+      return { before: target, after: target, clicked: false };
+    }
+    let clicked = false;
+    try {
+      await session.page.mouse.click(fresh.cx, fresh.cy);
+      clicked = true;
+    } catch {
+      // The click could not be performed (page closing/navigating).
+    }
+    let after = clicked ? await waitFlip(username, target) : { found: false, state: fresh.state };
+    if (after.state !== target) {
+      // The state never flipped on its own: commit from a Done/Save control
+      // if the page shows one, then read back once more (the pristine page
+      // commits on the row click; this is the fallback, as in hideStory).
+      const commit = await session.page.evaluate(COMMIT_CONTROL).catch(() => ({ found: false }));
+      if (commit.found && commit.cx !== null) {
+        try {
+          await session.page.mouse.click(commit.cx, commit.cy);
+        } catch {
+          // The read-back below decides the outcome.
+        }
+        after = await waitFlip(username, target);
+      }
+    }
+    // Always return to the unfiltered view before the caller re-scans: a
+    // scan must see the whole list, never a leftover filter.
+    await setFilter("");
+    return { before: fresh.state, after: after.state ?? null, clicked };
+  };
+
+  const targetOf = (username) => (whitelist.has(username) ? "visible" : "hidden");
+
+  let toggles = 0;
+  let prevCount = -1;
+  let stable = 0;
+  let listExhausted = false;
+  let end = null;
+  const started = Date.now();
+  const lastSeen = new Map(); // username → last read state (hidden|visible|null)
+  const stuck = new Map(); // username → consecutive attempts that did not stick
+  const unreadable = new Map(); // username → scans that read the row's state as null
+
+  const boundEnd = (kind) => {
+    const unresolved = [...memberBy.keys()].filter((u) => !emitted.has(u)).length;
+    const reason =
+      kind === "toggles"
+        ? `Reached the ${maxToggles}-change limit for one pass.`
+        : kind === "time"
+          ? "Reached the time limit for one pass."
+          : "Reached the scan limit for one pass.";
+    return {
+      state: "done",
+      message:
+        `${reason} The reconciliation is resumable — resume to continue. ` +
+        (unresolved > 0
+          ? `${unresolved} list member(s) are not confirmed yet.`
+          : "Every list member is confirmed."),
+    };
+  };
+
+  for (let iter = 0; iter < maxIterations && end === null; iter += 1) {
+    if (job.cancelled) {
+      end = { state: "cancelled", message: "Stopped: the user cancelled the run." };
+      break;
+    }
+    if (session.context.isClosed() || session.page.isClosed()) {
+      end = { state: "error", message: "The browser window was closed before the run finished." };
+      break;
+    }
+    // A challenge or a login redirect may have appeared mid-pass: stop
+    // before the next change (spec §16.3 — never retry restricted
+    // account-changing requests; the user reviews and may resume).
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      end = { state: "restricted", message: RESTRICTION_MESSAGE };
+      break;
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      end = {
+        state: "not_logged_in",
+        message: "The session was redirected to the login page. Log in in the open window, then resume.",
+      };
+      break;
+    }
+    if (Date.now() - started > maxPassMs) {
+      end = boundEnd("time");
+      break;
+    }
+
+    const scan = await session.page.evaluate(HIDE_STORY_ALL_ROWS).catch(() => null);
+    const rows = scan ? scan.rows : [];
+
+    // Classify every rendered row against its membership-derived target.
+    const pending = [];
+    for (const row of rows) {
+      if (!row.username) continue; // Unreadable identity: never a flip target.
+      lastSeen.set(row.username, row.state);
+      const target = targetOf(row.username);
+      if (row.state === target) {
+        if (whitelist.has(row.username) && !emitted.has(row.username)) {
+          emit(row.username, {
+            outcome: "already_done",
+            verified: true,
+            stateBefore: target,
+            stateAfter: target,
+            message:
+              target === "visible" ? "Already visible — nothing to do." : "Already hidden — nothing to do.",
+          });
+        }
+      } else if (row.state !== null) {
+        pending.push(row);
+      } else {
+        // state === null: unreadable — never clicked (a blind toggle is a
+        // guess). Count the observations: a row unreadable across scans is
+        // a layout change, and a member in that state gets an honest
+        // terminal result at the end of the run (see below) instead of
+        // staying pending forever.
+        unreadable.set(row.username, (unreadable.get(row.username) ?? 0) + 1);
+      }
+    }
+
+    // Rows that keep failing are excluded after MAX_STUCK attempts so a
+    // single wedged row cannot keep the pass scrolling forever.
+    const MAX_STUCK = 2;
+    const toFlip = pending.filter((row) => (stuck.get(row.username) ?? 0) < MAX_STUCK);
+    if (toFlip.length > 0 && toggles >= maxToggles) {
+      end = boundEnd("toggles");
+      break;
+    }
+
+    if (toFlip.length === 0) {
+      // No rendered row needs a flip. The rendered count is the only growth
+      // signal for the lazy list, so exhaustion means the count does not
+      // grow across `stableStops` consecutive scrolls (the hideStory
+      // scroll-scan rule). A count of 0 is a mid-re-render gap (the commit
+      // re-sorts: rows leave, then re-mount) — indeterminate, re-observed,
+      // never "exhausted"; a shrunken count (rows left the window after a
+      // re-sort) is the same.
+      const count = rows.length;
+      if (count === 0 || count < prevCount) stable = 0;
+      else if (count === prevCount) stable += 1;
+      else stable = 0; // grew (a lazy load): keep scrolling
+      prevCount = count;
+      if (stable >= ACTIONS.stableStops) {
+        listExhausted = true;
+        break;
+      }
+      await session.page.evaluate(HIDE_STORY_SCROLL).catch(() => {});
+      await scrollPace();
+      continue;
+    }
+
+    // One flip per iteration (include pace), then a fresh scan: the commit
+    // re-sorts the list, so everything is re-read from the page — nothing
+    // is trusted from a prior scan.
+    const row = toFlip[0];
+    const target = targetOf(row.username);
+    const result = await flip(row.username, target);
+    if (result.clicked) toggles += 1;
+    lastSeen.set(row.username, result.after);
+    if (result.after === target) {
+      stuck.delete(row.username);
+      if (whitelist.has(row.username) && !emitted.has(row.username)) {
+        emit(row.username, {
+          outcome: result.clicked ? "succeeded" : "already_done",
+          verified: true,
+          stateBefore: result.before,
+          stateAfter: target,
+          message: result.clicked ? null : "Already at its target state — nothing to do.",
+        });
+      }
+    } else {
+      stuck.set(row.username, (stuck.get(row.username) ?? 0) + 1);
+      // A member whose change does not stick is NOT failed here: the pass
+      // keeps retrying (the row stays pending) and a member that later
+      // settles at its target resolves honestly. Members that never settle
+      // are failed at the end of the run, below.
+    }
+    await includePace();
+  }
+
+  // Resolve the members that did not get a result during the pass.
+  for (const [username] of memberBy) {
+    if (emitted.has(username)) continue;
+    const seen = lastSeen.get(username);
+    if (seen === "visible") {
+      // Last read at its target (a scan race): the read verifies it.
+      emit(username, {
+        outcome: "already_done",
+        verified: true,
+        stateBefore: "visible",
+        stateAfter: "visible",
+        message: "Already visible — nothing to do.",
+      });
+    } else if (seen !== undefined && stuck.has(username)) {
+      // Attempted at least once and still off target: an honest failure
+      // (the user has the window to verify manually). Off-target WITHOUT an
+      // attempt means the bound stopped the pass before this member's turn:
+      // fall through to the pending/resume case below instead of failing it.
+      emit(username, {
+        outcome: "failed",
+        verified: false,
+        stateBefore: seen,
+        stateAfter: seen,
+        message:
+          "The change was made in the window but the row never showed the expected " +
+          "state — check the open window and verify manually.",
+      });
+    } else if (
+      seen === null &&
+      (unreadable.get(username) ?? 0) >= 2 &&
+      listExhausted
+    ) {
+      // The row renders but its hidden-state never reads (the layout may
+      // have changed): the pass cannot verify this member, so it fails
+      // honestly rather than pausing forever on resume.
+      emit(username, {
+        outcome: "failed",
+        verified: false,
+        stateBefore: null,
+        stateAfter: null,
+        message:
+          "The row was found but its hidden-state could not be read — the layout may " +
+          "have changed. Check the open window.",
+      });
+    } else if (seen === undefined && listExhausted) {
+      emit(username, {
+        outcome: "not_found",
+        verified: false,
+        message:
+          "Not found on the story privacy page — they may not be a follower of the " +
+          "account. Verify manually.",
+      });
+    }
+    // Never seen AND the list not exhausted (a bound stopped the pass):
+    // emit nothing. The member stays pending, the operation pauses, and a
+    // resumed run re-scans — the target is a pure function of membership,
+    // so resuming is idempotent.
+  }
+
+  if (end === null) {
+    if (listExhausted) {
+      await park();
+      end = { state: "done", message: null };
+    } else {
+      // The scan bound stopped a still-growing pass: resumable, like the
+      // toggle/time bounds.
+      await park();
+      end = boundEnd("scans");
+    }
+  }
+  return end;
+}
+
+/**
+ * The Close Friends pass — applying a Close Friends list as a whole-list
+ * reconciliation of the platform's single Close Friends list (file header;
+ * ADR 0015; the includeStory pass is the template, the census 2026-11-22
+ * records the page's differences):
+ *
+ *  - each rendered row's target is a PURE FUNCTION of the run's membership
+ *    (in the list → checked, not in the list → unchecked). A row already at
+ *    its target is never clicked — idempotent, which is what makes the run
+ *    resumable (a resumed run must carry the COMPLETE membership);
+ *  - the page renders AT MOST 200 rows (a hard cap — there is no lazy load
+ *    to exhaust), so the rendered scan IS the whole rendered list; the
+ *    targets the rendered 200 omits — a member to add, or a known current
+ *    member to remove (the un-rendered tail) — are reached one at a time
+ *    through the panel's search box, which is a GLOBAL people search: type
+ *    the exact username, wait out the debounce + spinner, and act only on
+ *    the EXACT-match result row (results can be arbitrary global accounts),
+ *    reading the state back after the click;
+ *  - a row lost to the post-commit re-sort is re-found by RE-SCANNING the
+ *    list, never through the search box (that box REPLACES the list, unlike
+ *    the story page's filter — the story pass's filter re-anchoring does not
+ *    transfer);
+ *  - one trusted click per change, paced 1–3 s randomized, with the state
+ *    read back after every flip (a click never assumes success, spec
+ *    §12.5); a change that does not stick is reported failed with a "verify
+ *    in the open window" message.
+ *
+ * Results are emitted for the list MEMBERS only (the run's items), as in
+ * includeStory. The people who are removed are not items: their flips are
+ * verified by the same read-backs, and the run's final message reports how
+ * many known removals were confirmed (the wider blast radius gets the
+ * honest count — ADR 0015).
+ *
+ * The pass writes `job.results` and returns the terminal
+ * `{ state, message }`; it leaves `job.state` for the caller to set.
+ */
+async function runCloseFriendsPass(session, job, args) {
+  const norm = (u) => String(u ?? "").replace(/^@/, "").toLowerCase();
+
+  // Membership: the whitelist is authoritative and must be COMPLETE (the
+  // application passes every member — a resumed run that omitted an earlier
+  // member would un-check it again; ADR 0015's correctness rule).
+  const whitelist = new Set(
+    (Array.isArray(args.whitelist) ? args.whitelist : [])
+      .map(norm)
+      .filter((u) => u !== ""),
+  );
+  const memberBy = new Map(); // normalized username → the item the result is for
+  for (const item of job.items) {
+    const key = norm(item.username);
+    if (key !== "" && !memberBy.has(key)) memberBy.set(key, item);
+  }
+  // Known current members the target does not include (best-effort from the
+  // export's point-in-time CF page — ADR 0015 point 4): the run ensures each
+  // is NOT in the list. Never a whitelist member (the application guarantees
+  // the disjoint set); the guard here is the defense against a stale one.
+  const maxRemovals = args.closeFriendsMaxRemovals ?? ACTIONS.closeFriendsMaxRemovals;
+  const removals = new Set(
+    (Array.isArray(args.removals) ? args.removals : [])
+      .slice(0, maxRemovals)
+      .map(norm)
+      .filter((u) => u !== "" && !whitelist.has(u)),
+  );
+
+  // The work queues are declared BEFORE emit: emit prunes the member queue,
+  // and the ready-gate failure path (below) emits before the pass's other
+  // state exists.
+  const memberQueue = new Set(memberBy.keys()); // members awaiting a result
+  const removalQueue = new Set(removals); // known removals not yet confirmed
+  const removalDead = new Set(); // retried to the bound: not retried again (unconfirmed)
+
+  const emitted = new Set();
+  const emit = (username, partial) => {
+    const item = memberBy.get(username);
+    if (!item || emitted.has(username)) return;
+    emitted.add(username);
+    memberQueue.delete(username);
+    job.results.push({
+      profileId: item.profileId,
+      username: item.username,
+      verified: false,
+      stateBefore: null,
+      stateAfter: null,
+      message: null,
+      ...partial,
+    });
+  };
+
+  const park = () =>
+    session.page
+      .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+      .catch(() => {});
+
+  // -- navigation & hydration (census: ~2 s after domcontentloaded) --------
+  try {
+    await session.page.goto(args.closeFriendsUrl || CLOSE_FRIENDS_URL, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+  } catch (error) {
+    return { state: "error", message: `Could not open the Close Friends page: ${plainMessage(error)}` };
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return {
+      state: "not_logged_in",
+      message: "The session was redirected to the login page. Log in in the open window, then resume.",
+    };
+  }
+  if ((await describe(session)).looksRestricted) {
+    return { state: "restricted", message: RESTRICTION_MESSAGE };
+  }
+
+  const readyTimeoutMs = args.closeFriendsTimeoutMs ?? ACTIONS.closeFriendsTimeoutMs;
+  const readyPollMs = args.closeFriendsPollMs ?? ACTIONS.closeFriendsPollMs;
+  let ready;
+  const readyDeadline = Date.now() + readyTimeoutMs;
+  for (;;) {
+    ready = await session.page.evaluate(CF_READY).catch(() => null);
+    // The "Close friends" heading is the page check (a page that lost its
+    // heading is the wrong settings surface, and its rows must not be read
+    // as CF rows). Rows are NOT required: an account that follows nobody
+    // renders an empty list, and applying an empty list (clear the list)
+    // must still run.
+    if (ready && ready.heading && (ready.rows > 0 || ready.search.found)) break;
+    if (Date.now() >= readyDeadline) break;
+    await sleep(readyPollMs);
+  }
+  if (!ready || !ready.heading || (ready.rows === 0 && !ready.search.found)) {
+    // The list never rendered (or the wrong page appeared): nothing can be
+    // reconciled or verified. Report every member honestly and end (mirrors
+    // the includeStory branch).
+    const message =
+      "The Close Friends list never appeared — the account may not follow anyone, or the " +
+      "layout may have changed. Check the open window.";
+    for (const [username] of memberBy) {
+      emit(username, { outcome: "failed", message });
+    }
+    await park();
+    return { state: "done", message };
+  }
+
+  // -- the reconciliation ---------------------------------------------------
+  const maxToggles = args.closeFriendsMaxToggles ?? ACTIONS.closeFriendsMaxToggles;
+  const maxPassMs = args.closeFriendsMaxPassMs ?? ACTIONS.closeFriendsMaxPassMs;
+  const maxIterations = args.closeFriendsMaxIterations ?? ACTIONS.closeFriendsMaxIterations;
+
+  // The pass uses its OWN pace, separate from the per-item actions' override
+  // (the same deliberate split as the includeStory pass).
+  const pace = () =>
+    sleep(
+      (args.closeFriendsDelayMinMs ?? ACTIONS.closeFriendsDelayMinMs) +
+        Math.random() *
+          ((args.closeFriendsDelayMaxMs ?? ACTIONS.closeFriendsDelayMaxMs) -
+            (args.closeFriendsDelayMinMs ?? ACTIONS.closeFriendsDelayMinMs)),
+    );
+
+  // Type a term into the panel's search box (a read gesture). The box is a
+  // GLOBAL people search: it REPLACES the list with matches — it is never a
+  // re-anchoring device here (unlike the story page's filter).
+  const setFilter = async (term) => {
+    try {
+      const box = await session.page.evaluate(CF_READY).catch(() => null);
+      if (!box || !box.search.found || box.search.cx === null) return false;
+      await session.page.mouse.click(box.search.cx, box.search.cy);
+      await session.page.keyboard.press("ControlOrMeta+a");
+      if (term !== "") await session.page.keyboard.type(term, { delay: 40 });
+      else await session.page.keyboard.press("Delete");
+      return true;
+    } catch {
+      return false; // The box was not clickable (mid re-render/navigation).
+    }
+  };
+
+  const locateRow = (username) => session.page.evaluate(CF_ROW, username).catch(() => null);
+
+  // One global search for a username the rendered list does not show.
+  // Three outcomes: the EXACT-match row (CF_ROW matches by exact normalized
+  // username, never "first row" — the results can be arbitrary global
+  // accounts), the string `"no_match"` (the query settled to a silent empty
+  // result set — the live no-match signature: the page cannot render this
+  // person, e.g. the account no longer follows them), or `null` (the box
+  // was not clickable — nothing can be said about this person). ALWAYS
+  // restores the unfiltered list before returning, so the caller's next
+  // scan sees the whole list.
+  const searchOnce = async (username) => {
+    if (!(await setFilter(username))) return null;
+    const pollMs = args.closeFriendsSearchPollMs ?? ACTIONS.closeFriendsSearchPollMs;
+    const deadline = Date.now() + (args.closeFriendsSearchTimeoutMs ?? ACTIONS.closeFriendsSearchTimeoutMs);
+    for (;;) {
+      await sleep(pollMs);
+      const r = await locateRow(username);
+      if (r && r.found) {
+        await setFilter("");
+        return r;
+      }
+      // A live match takes the full budget (debounce + spinner); a silent
+      // no-match simply exhausts it. The deadline is the bound in both.
+      if (Date.now() >= deadline) break;
+    }
+    await setFilter("");
+    return "no_match";
+  };
+
+  // The row-or-nothing view used by flip/waitFlip: no-match and
+  // box-unavailable both read as "not found" (a flip whose row cannot be
+  // located is an honest failure, never a guess).
+  const searchRow = async (username) => {
+    const res = await searchOnce(username);
+    return res && res !== "no_match" ? res : null;
+  };
+
+  // After a click, poll until the row's state reaches `target` (bounded).
+  // The commit re-sorts the list; a row that leaves the DOM is re-found by a
+  // single search (the box is global: the exact username matches it again).
+  const waitFlip = async (username, target) => {
+    const pollMs = args.closeFriendsStatePollMs ?? ACTIONS.closeFriendsStatePollMs;
+    const deadline = Date.now() + (args.closeFriendsStateTimeoutMs ?? ACTIONS.closeFriendsStateTimeoutMs);
+    let after = { found: false, state: null, cx: null, cy: null };
+    let searched = false;
+    for (;;) {
+      await sleep(pollMs);
+      const r = await locateRow(username);
+      if (r && r.found) after = r;
+      else if (!searched) {
+        searched = true;
+        const s = await searchRow(username);
+        if (s) after = s;
+      }
+      if (after.state === target) break;
+      if (Date.now() >= deadline) break;
+    }
+    return after;
+  };
+
+  // One change: locate the row at fresh pixels (rendered scan, else search),
+  // trusted-click it, read the state back (with the Done/Save fallback if it
+  // never flips — the pristine page commits on the row click, as in the
+  // includeStory pass). Returns the before/after states and whether a click
+  // was actually performed.
+  const flip = async (username, target) => {
+    let fresh = await locateRow(username);
+    let viaSearch = false;
+    if (!fresh || !fresh.found) {
+      fresh = await searchRow(username);
+      viaSearch = true;
+    }
+    if (!fresh || !fresh.found || fresh.state === null) {
+      return { before: fresh?.state ?? null, after: fresh?.state ?? null, clicked: false, viaSearch };
+    }
+    if (fresh.state === target) {
+      // Settled since the scan (a re-sort, or the user's own click): no
+      // change performed.
+      if (viaSearch) await setFilter("");
+      return { before: target, after: target, clicked: false, viaSearch };
+    }
+    let clicked = false;
+    try {
+      await session.page.mouse.click(fresh.cx, fresh.cy);
+      clicked = true;
+    } catch {
+      // The click could not be performed (page closing/navigating).
+    }
+    let after = clicked ? await waitFlip(username, target) : { found: false, state: fresh.state };
+    if (after.state !== target) {
+      const commit = await session.page.evaluate(COMMIT_CONTROL).catch(() => ({ found: false }));
+      if (commit.found && commit.cx !== null) {
+        try {
+          await session.page.mouse.click(commit.cx, commit.cy);
+        } catch {
+          // The read-back below decides the outcome.
+        }
+        after = await waitFlip(username, target);
+      }
+    }
+    // If this row was reached through the search box, the box still holds the
+    // query: clear it before the caller re-scans (a scan must see the whole
+    // list, never a leftover filter).
+    if (viaSearch) await setFilter("");
+    return { before: fresh.state, after: after.state ?? null, clicked, viaSearch };
+  };
+
+  const targetOf = (username) => (whitelist.has(username) ? "in_list" : "not_in_list");
+
+  let toggles = 0;
+  let prevCount = -1;
+  let stable = 0;
+  let renderSettled = false; // the rendered scan shows no row needing a flip
+  let end = null;
+  const started = Date.now();
+  const lastSeen = new Map(); // username → last read state (in_list|not_in_list|null)
+  const stuck = new Map(); // username → consecutive attempts that did not stick
+  const unreadable = new Map(); // username → scans that read the row's state as null
+  const removalResolved = new Set(); // removal usernames confirmed at their target (out of the list)
+  let extraRemovals = 0; // verified removals of people NOT in the known set (the live list knew more than the export)
+  let stableEmpty = 0; // consecutive empty renders (a truly empty list settles here)
+  const MAX_STUCK = 2; // attempts after which a wedged target stops being retried
+
+  const boundEnd = (kind) => {
+    const unresolvedMembers = [...memberQueue].filter((u) => !emitted.has(u)).length;
+    const unresolvedRemovals = removalQueue.size;
+    const reason =
+      kind === "toggles"
+        ? `Reached the ${maxToggles}-change limit for one pass.`
+        : kind === "time"
+          ? "Reached the time limit for one pass."
+          : "Reached the scan limit for one pass.";
+    return {
+      state: "done",
+      message:
+        `${reason} The reconciliation is resumable — resume to continue. ` +
+        [
+          unresolvedMembers > 0 ? `${unresolvedMembers} list member(s) not confirmed yet` : null,
+          unresolvedRemovals > 0 ? `${unresolvedRemovals} known removal(s) not confirmed yet` : null,
+        ]
+          .filter(Boolean)
+          .join(", "),
+    };
+  };
+
+  // The pass's final summary: what the reconciliation did, with the honest
+  // removal count (the wider blast radius — ADR 0015's consequence).
+  const finalMessage = () => {
+    const parts = [];
+    if (memberBy.size > 0) {
+      parts.push(
+        `The Close Friends list was reconciled against the selection (${memberBy.size} member(s)).`,
+      );
+    } else {
+      parts.push("The Close Friends list is now empty — everyone was removed.");
+    }
+    if (removals.size > 0) {
+      const confirmed = removals.size - removalQueue.size;
+      parts.push(
+        removalQueue.size > 0
+          ? `${confirmed} of ${removals.size} known removal(s) confirmed; the rest could not be ` +
+            "confirmed — verify them in the open window."
+          : `All ${confirmed} known removal(s) confirmed.`,
+      );
+    }
+    if (extraRemovals > 0) {
+      // Whole-list reconciliation removes EVERYONE not in the selection. The
+      // export's preview (a point-in-time read — often absent) named only
+      // some of them, so the confirmed removals beyond the known set are
+      // reported by count: the blast radius the user consented to, honestly
+      // stated (ADR 0015).
+      parts.push(
+        `${extraRemovals} person(s) not in the selection were removed from the list.`,
+      );
+    }
+    return parts.join(" ");
+  };
+
+  for (let iter = 0; iter < maxIterations && end === null; iter += 1) {
+    if (job.cancelled) {
+      end = { state: "cancelled", message: "Stopped: the user cancelled the run." };
+      break;
+    }
+    if (session.context.isClosed() || session.page.isClosed()) {
+      end = { state: "error", message: "The browser window was closed before the run finished." };
+      break;
+    }
+    // A challenge or a login redirect may have appeared mid-pass: stop
+    // before the next change (spec §16.3 — never retry restricted
+    // account-changing requests; the user reviews and may resume).
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      end = { state: "restricted", message: RESTRICTION_MESSAGE };
+      break;
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      end = {
+        state: "not_logged_in",
+        message: "The session was redirected to the login page. Log in in the open window, then resume.",
+      };
+      break;
+    }
+    if (Date.now() - started > maxPassMs) {
+      end = boundEnd("time");
+      break;
+    }
+
+    // The rendered list has settled: run the search queue. The panel's box
+    // is global, so this reaches the targets the 200-row cap omits — both
+    // members to add/confirm and known current members to remove.
+    if (renderSettled) {
+      // One target per iteration: removals first (their queue drains without
+      // touching a member), then members. A removal declared dead (retried
+      // to the bound) is skipped, so a wedged removal cannot keep the pass
+      // searching forever — it stays counted as unconfirmed in the final
+      // message instead.
+      const removalPending =
+        removalQueue.size > 0 ? [...removalQueue].find((u) => !removalDead.has(u)) : undefined;
+      const username = removalPending ?? memberQueue.values().next().value;
+      if (username !== undefined) {
+        const isRemoval = !whitelist.has(username);
+        const target = isRemoval ? "not_in_list" : "in_list";
+        const res = await searchOnce(username);
+        await pace();
+        if (res === null) {
+          // The box was not clickable (mid re-render/navigation): no claim
+          // can be made about this person — it stays queued for a later
+          // iteration; the end-of-run resolution reports what stays.
+          continue;
+        }
+        if (res === "no_match") {
+          if (isRemoval) {
+            // A silent no-match: the page cannot render this person, so it
+            // cannot be in the list — consistent with the removal target.
+            removalQueue.delete(username);
+            removalResolved.add(username);
+          } else if (!emitted.has(username)) {
+            emit(username, {
+              outcome: "not_found",
+              verified: false,
+              message:
+                "Not found on the Close Friends page — the account may no longer follow " +
+                "them, so the page cannot render them. Verify manually.",
+            });
+          }
+          continue;
+        }
+        const row = res; // the exact-match result row
+        if (row.state === target) {
+          if (isRemoval) {
+            removalQueue.delete(username);
+            removalResolved.add(username);
+          } else if (!emitted.has(username)) {
+            emit(username, {
+              outcome: "already_done",
+              verified: true,
+              stateBefore: target,
+              stateAfter: target,
+              message: "Already in the Close Friends list — nothing to do.",
+            });
+          }
+          continue;
+        }
+        if (row.state !== null) {
+          if ((stuck.get(username) ?? 0) >= MAX_STUCK) {
+            // Retried enough and it never stuck: end the retry loop. A
+            // member fails honestly (the user has the window to verify); a
+            // removal that never sticks is declared dead — reported
+            // unconfirmed in the final message, never assumed.
+            if (isRemoval) {
+              removalDead.add(username);
+            } else if (!emitted.has(username)) {
+              emit(username, {
+                outcome: "failed",
+                verified: false,
+                stateBefore: row.state,
+                stateAfter: row.state,
+                message:
+                  "The change was made in the window but the row never showed the expected " +
+                  "state — check the open window and verify manually.",
+              });
+            }
+            continue;
+          }
+          const result = await flip(username, target);
+          if (result.after === target) {
+            if (isRemoval) {
+              removalQueue.delete(username);
+              removalResolved.add(username);
+              if (!removals.has(username)) extraRemovals += 1;
+            } else {
+              emit(username, {
+                outcome: result.clicked ? "succeeded" : "already_done",
+                verified: true,
+                stateBefore: result.before,
+                stateAfter: target,
+                message: result.clicked ? null : "Already at its target state — nothing to do.",
+              });
+            }
+          } else {
+            stuck.set(username, (stuck.get(username) ?? 0) + 1);
+          }
+          continue;
+        }
+        // row.state === null: unreadable — never a blind click. It stays in
+        // its queue; the end-of-run resolution decides (a layout change
+        // reads null repeatedly).
+        unreadable.set(username, (unreadable.get(username) ?? 0) + 1);
+        continue;
+      }
+      // Both queues drained and the rendered scan settled: the
+      // reconciliation is complete.
+      await park();
+      end = { state: "done", message: finalMessage() };
+      break;
+    }
+
+    // The rendered scan. CF_ALL_ROWS scrolls the panel to its bottom first,
+    // so every rendered (≤200) row is read; there is no lazy load past the
+    // hard cap, so exhaustion is a stable scan with nothing pending.
+    const scan = await session.page.evaluate(CF_ALL_ROWS).catch(() => null);
+    const rows = scan ? scan.rows : [];
+
+    // Classify every rendered row against its membership-derived target.
+    const pending = [];
+    for (const row of rows) {
+      if (!row.username) continue; // Unreadable identity: never a flip target.
+      lastSeen.set(row.username, row.state);
+      const target = targetOf(row.username);
+      if (row.state === target) {
+        if (whitelist.has(row.username) && !emitted.has(row.username)) {
+          emit(row.username, {
+            outcome: "already_done",
+            verified: true,
+            stateBefore: target,
+            stateAfter: target,
+            message: "Already in the Close Friends list — nothing to do.",
+          });
+        }
+        if (removals.has(row.username)) {
+          removalQueue.delete(row.username);
+          removalResolved.add(row.username);
+        }
+      } else if (row.state !== null) {
+        pending.push(row);
+      } else {
+        // Unreadable — never clicked (a blind toggle is a guess).
+        unreadable.set(row.username, (unreadable.get(row.username) ?? 0) + 1);
+      }
+    }
+
+    // Rows that keep failing are excluded after MAX_STUCK attempts so a
+    // single wedged row cannot keep the pass scanning forever.
+    const toFlip = pending.filter((row) => (stuck.get(row.username) ?? 0) < MAX_STUCK);
+    if (toFlip.length > 0 && toggles >= maxToggles) {
+      end = boundEnd("toggles");
+      break;
+    }
+
+    if (toFlip.length === 0) {
+      // No rendered row needs a flip. The rendered count is the stability
+      // signal: a shrunken or grown count is mid-change noise (the commit
+      // re-sorts: rows leave, then re-mount). A count of 0 is normally a
+      // mid-re-render gap — indeterminate, re-observed, never "settled" on
+      // the usual bar; a list that is empty across many scans (the account
+      // follows nobody) never regrows, so it settles on its own, higher bar
+      // and hands the remaining work to the search queue.
+      const count = rows.length;
+      if (count > 0) {
+        if (count < prevCount) stable = 0;
+        else if (count === prevCount) stable += 1;
+        else stable = 0; // grew: content arrived
+        stableEmpty = 0;
+      } else {
+        stableEmpty += 1;
+      }
+      prevCount = count;
+      if (stable >= ACTIONS.stableStops || stableEmpty >= ACTIONS.stableStops * 3) {
+        renderSettled = true;
+      }
+      continue;
+    }
+
+    // One flip per iteration (the include pace), then a fresh scan: the
+    // commit re-sorts the list, so everything is re-read from the page —
+    // nothing is trusted from a prior scan.
+    const row = toFlip[0];
+    const target = targetOf(row.username);
+    const result = await flip(row.username, target);
+    if (result.clicked) toggles += 1;
+    lastSeen.set(row.username, result.after);
+    if (result.after === target) {
+      stuck.delete(row.username);
+      if (whitelist.has(row.username) && !emitted.has(row.username)) {
+        emit(row.username, {
+          outcome: result.clicked ? "succeeded" : "already_done",
+          verified: true,
+          stateBefore: result.before,
+          stateAfter: target,
+          message: result.clicked ? null : "Already at its target state — nothing to do.",
+        });
+      }
+      if (!whitelist.has(row.username)) {
+        // A non-member that flipped is a removal (verified by the read-back).
+        if (removals.has(row.username)) {
+          removalQueue.delete(row.username);
+          removalResolved.add(row.username);
+        } else {
+          extraRemovals += 1; // the live list knew more than the export did
+        }
+      }
+    } else {
+      stuck.set(row.username, (stuck.get(row.username) ?? 0) + 1);
+      // A member whose change does not stick is NOT failed here: the pass
+      // keeps retrying (the row stays pending) and a member that later
+      // settles at its target resolves honestly (see below).
+    }
+    await pace();
+  }
+
+  // Resolve the members that did not get a result during the pass (the same
+  // honest-terminal rules as the includeStory pass).
+  for (const [username] of memberBy) {
+    if (emitted.has(username)) continue;
+    const seen = lastSeen.get(username);
+    if (seen === "in_list") {
+      // Last read at its target (a scan race): the read verifies it.
+      emit(username, {
+        outcome: "already_done",
+        verified: true,
+        stateBefore: "in_list",
+        stateAfter: "in_list",
+        message: "Already in the Close Friends list — nothing to do.",
+      });
+    } else if (seen !== undefined && stuck.has(username)) {
+      // Attempted at least once and still off target: an honest failure
+      // (the user has the window to verify manually).
+      emit(username, {
+        outcome: "failed",
+        verified: false,
+        stateBefore: seen,
+        stateAfter: seen,
+        message:
+          "The change was made in the window but the row never showed the expected " +
+          "state — check the open window and verify manually.",
+      });
+    } else if (seen === null && (unreadable.get(username) ?? 0) >= 2 && renderSettled) {
+      // The row renders but its state never reads (the layout may have
+      // changed): the pass cannot verify this member, so it fails honestly.
+      emit(username, {
+        outcome: "failed",
+        verified: false,
+        stateBefore: null,
+        stateAfter: null,
+        message:
+          "The row was found but its state could not be read — the layout may have " +
+          "changed. Check the open window.",
+      });
+    } else if (seen === undefined && renderSettled) {
+      emit(username, {
+        outcome: "not_found",
+        verified: false,
+        message:
+          "Not found on the Close Friends page — the account may no longer follow them, " +
+          "or the pass ended before reaching them. Verify manually.",
+      });
+    }
+    // Never seen AND the pass bound-stopped before the render settled: emit
+    // nothing. The member stays pending, the operation pauses, and a
+    // resumed run re-runs the reconciliation — the target is a pure
+    // function of membership, so resuming is idempotent.
+  }
+
+  if (end === null) {
+    // The iteration bound stopped a pass that was still working: resumable,
+    // like the toggle/time bounds.
+    await park();
+    end = boundEnd("scans");
+  }
+  return end;
+}
+
+/** One tracked action run per account (the agent is the source of truth). */
+const actionJobs = new Map();
+
+function actionStatusOf(accountId) {
+  const job = actionJobs.get(accountId);
+  if (!job) {
+    return {
+      state: "idle",
+      message: null,
+      startedAt: null,
+      runId: null,
+      total: null,
+      finished: null,
+      results: [],
+    };
+  }
+  return {
+    state: job.state,
+    message: job.message,
+    startedAt: job.startedAt,
+    runId: job.id,
+    total: job.items.length,
+    finished: job.results.length,
+    results: job.results,
+  };
+}
+
+/**
+ * Starts a supervised action run, or reports the in-flight one. Completed
+ * or stopped runs may be started again (the application owns the
+ * retry/resume semantics over the operation's items).
+ */
+async function startActionRun(args) {
+  const { accountId, items = [] } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+  // The includeStory and closeFriends passes are whole-list reconciliations
+  // (every rendered row is reconciled), so their per-run bound is the
+  // WHITELIST size, not the per-item 500 — the work bound is the toggle cap,
+  // and the pass is resumable. A Close Friends run may also legitimately
+  // carry ZERO items: applying an empty list removes everyone from the
+  // platform's list (ADR 0015 point 3). The `action` marker (sent by the
+  // session layer) identifies it, because an empty items array alone cannot
+  // tell a 0-member CF apply from any other empty run.
+  const closeFriends =
+    args.action === "closeFriends" ||
+    (items.length > 0 && items.every((item) => item.action === "closeFriends"));
+  if (items.length === 0 && !closeFriends) {
+    throw new Error("startActionRun requires at least one item");
+  }
+  const includeStory = items.length > 0 && items.every((item) => item.action === "includeStory");
+  const cap = includeStory
+    ? args.includeStoryMaxWhitelist ?? ACTIONS.includeStoryMaxWhitelist
+    : closeFriends
+      ? args.closeFriendsMaxWhitelist ?? ACTIONS.closeFriendsMaxWhitelist
+      : ACTIONS.maxItemsPerRun;
+  if (items.length > cap) {
+    throw new Error(
+      includeStory
+        ? `A story-inclusion run is limited to ${cap} list members; ${items.length} were ` +
+          `requested. Split the inclusion list into smaller lists.`
+        : closeFriends
+          ? `A Close Friends run is limited to ${cap} list members; ${items.length} were ` +
+            `requested. Split the list into smaller lists.`
+          : `A supervised run is limited to ${cap} items per run; ${items.length} were ` +
+            `requested. Split the operation into smaller batches.`,
+    );
+  }
+  const existing = actionJobs.get(accountId);
+  if (existing && existing.state === "running") {
+    return actionStatusOf(accountId); // Report the live run; do not start a second.
+  }
+
+  const job = {
+    id: ++jobSequence,
+    state: "running",
+    message: null,
+    startedAt: new Date().toISOString(),
+    items,
+    results: [],
+    cancelled: false,
+  };
+  actionJobs.set(accountId, job);
+  void runActionRun(session, job, args).catch((error) => {
+    job.state = "error";
+    job.message = plainMessage(error);
+  });
+  return actionStatusOf(accountId);
+}
+
+async function runActionRun(session, job, args) {
+  // Close Friends apply is a whole-list reconciliation of the platform's
+  // single Close Friends list (file header; ADR 0015), exactly like
+  // includeStory — and it may run with ZERO items (applying an empty list
+  // removes everyone), which the `action` marker disambiguates. The pass
+  // fills job.results itself and returns the terminal state; the per-item
+  // loop below is the other actions.
+  if (
+    args.action === "closeFriends" ||
+    (job.items.length > 0 && job.items.every((item) => item.action === "closeFriends"))
+  ) {
+    const end = await runCloseFriendsPass(session, job, args);
+    job.state = end.state;
+    job.message = end.message;
+    return;
+  }
+  // A story-inclusion run is a whole-list reconciliation, not a per-item
+  // sequence (file header): one pass reconciles the entire "Hide story from"
+  // list against the run's whitelist. The per-item loop below is the other
+  // actions.
+  if (job.items.length > 0 && job.items.every((item) => item.action === "includeStory")) {
+    const end = await runIncludeStoryPass(session, job, args);
+    job.state = end.state;
+    job.message = end.message;
+    return;
+  }
+  for (const item of job.items) {
+    if (job.cancelled) {
+      job.state = "cancelled";
+      job.message = "Stopped: the user cancelled the run.";
+      return;
+    }
+    if (session.context.isClosed() || session.page.isClosed()) {
+      job.state = "error";
+      job.message = "The browser window was closed before the run finished.";
+      return;
+    }
+    // A challenge may have appeared since the previous item: stop before
+    // touching the next profile (spec §16.3 — never retry restricted
+    // account-changing requests; the user reviews and may resume).
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      job.state = "restricted";
+      job.message = RESTRICTION_MESSAGE;
+      return;
+    }
+
+    // A Close Friends apply runs as a whole-list pass (the dispatch above);
+    // a closeFriends item in this per-item loop means a mixed run the
+    // application never produces — refuse it rather than let the fallback
+    // ternary mis-route it to another action.
+    if (item.action === "closeFriends") {
+      job.state = "error";
+      job.message =
+        "A Close Friends apply must run as a whole-list pass; this run mixes actions and cannot be performed.";
+      return;
+    }
+
+    const result =
+      item.action === "unfollow"
+        ? await runUnfollowItem(session, item, args)
+        : item.action === "hideStory"
+          ? await runHideStoryItem(session, item, args)
+          : await runRemoveFollowerItem(session, item, args);
+    job.results.push(result);
+
+    if (result.outcome === "restricted") {
+      job.state = "restricted";
+      job.message = RESTRICTION_MESSAGE;
+      return;
+    }
+    if (result.outcome === "not_logged_in") {
+      job.state = "not_logged_in";
+      job.message =
+        "The session was redirected to the login page. Log in in the open window, then resume.";
+      return;
+    }
+
+    // Human pace between items (1–3 s randomized — 2026-11-21 user-directed;
+    // the randomization is the safety property, spec §16.3).
+    await sleep(
+      args.delayMinMs ??
+        ACTIONS.delayMinMs +
+          Math.random() *
+            ((args.delayMaxMs ?? ACTIONS.delayMaxMs) - (args.delayMinMs ?? ACTIONS.delayMinMs)),
+    );
+  }
+
+  // Park the window first, and only then settle the run: the next run's
+  // first navigation must not race this one (an in-flight navigation would
+  // abort it and fail an innocent item). A stop that lands in this window is
+  // reported as a cancellation — the user did ask to stop.
+  await session.page
+    .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+    .catch(() => {});
+  job.state = job.cancelled ? "cancelled" : "done";
+  job.message = job.cancelled ? "Stopped: the user cancelled the run." : null;
+}
+
+function actionStatus(args) {
+  return actionStatusOf(args.accountId);
+}
+
+function cancelActionRun(args) {
+  const job = actionJobs.get(args.accountId);
+  if (job && job.state === "running") {
+    job.cancelled = true; // The loop stops after the current item.
+  }
+  return actionStatusOf(args.accountId);
+}
+
+function collectResult(args) {
+  const job = collectJobs.get(args.accountId);
+  if (!job || job.state !== "done") return null;
+  // Consumed after the first read: a completed job is imported exactly once,
+  // even if two clients race to fetch its result (spec §15.5: never assume
+  // a duplicate side effect is harmless). A repeat `collect` reports the job
+  // as not-fresh, and `force` starts a new one.
+  job.fresh = false;
+  return {
+    jobId: job.id,
+    self: job.self,
+    followers: job.followers ?? { count: 0, people: [] },
+    following: job.following ?? { count: 0, people: [] },
+    followersTotal: job.followersTotal ?? null,
+    followingTotal: job.followingTotal ?? null,
+    capturedAt: job.startedAt,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Methods                                                             */
+/* ------------------------------------------------------------------ */
+
+async function launch(args) {
+  const {
+    accountId,
+    userDataDir,
+    url,
+    headless = false,
+    timeoutMs = DEFAULT_NAV_TIMEOUT_MS,
+  } = args;
+  if (
+    typeof accountId !== "string" ||
+    typeof userDataDir !== "string" ||
+    typeof url !== "string" ||
+    accountId === "" ||
+    userDataDir === ""
+  ) {
+    throw new Error("launch requires accountId, userDataDir, and url");
+  }
+
+  const existing = sessions.get(accountId);
+  if (existing && !existing.context.isClosed()) {
+    // Idempotent: launching an already-open session just reports its state.
+    return describe(existing);
+  }
+  if (existing) {
+    sessions.delete(accountId);
+    await teardown(existing);
+  }
+
+  // The parent adapter creates the profile dir with mode 0700; create it
+  // here too so the agent is self-contained if called directly. The parent
+  // directory's permissions bound access either way.
+  mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+
+  // Visible by default (spec §10.2). No args, no stealth, no proxy, no
+  // remote debugging port — a bare persistent context.
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    headless: headless === true,
+    viewport: VIEWPORT,
+  });
+  const page = (context.pages()[0] ?? null) || (await context.newPage());
+  const session = { context, page };
+  sessions.set(accountId, session);
+  // The user closing the window ends the session; never auto-relaunch.
+  context.on("close", () => {
+    sessions.delete(accountId);
+    const job = collectJobs.get(accountId);
+    if (job && job.state === "running") {
+      job.state = "error";
+      job.message = "The browser window was closed before the collection finished.";
+    }
+    const run = actionJobs.get(accountId);
+    if (run && run.state === "running") {
+      run.state = "error";
+      run.message = "The browser window was closed before the action run finished.";
+    }
+  });
+
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+  } catch (error) {
+    sessions.delete(accountId);
+    await teardown(session);
+    throw new Error(`Could not open ${hostOf(url)}: ${plainMessage(error)}`, { cause: error });
+  }
+  return describe(session);
+}
+
+async function close(args) {
+  const { accountId } = args;
+  const session = sessions.get(accountId);
+  if (session) {
+    sessions.delete(accountId);
+    await teardown(session);
+  }
+  return { closed: true };
+}
+
+async function inspect(args) {
+  const session = sessions.get(args.accountId);
+  if (!session || session.context.isClosed()) {
+    return { active: false };
+  }
+  return describe(session);
+}
+
+async function closeAll() {
+  const all = [...sessions.values()];
+  sessions.clear();
+  await Promise.all(all.map((session) => teardown(session)));
+  return { closed: true };
+}
+
+function probe() {
+  try {
+    const executable = chromium.executablePath();
+    return {
+      nodeVersion: process.version,
+      chromium: { executable, installed: existsSync(executable) },
+    };
+  } catch {
+    return { nodeVersion: process.version, chromium: { executable: null, installed: false } };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* stdio JSON-RPC loop                                                 */
+/* ------------------------------------------------------------------ */
+
+const HANDLERS = {
+  launch,
+  close,
+  inspect,
+  closeAll,
+  probe,
+  collect,
+  collectStatus,
+  collectResult,
+  startActionRun,
+  actionStatus,
+  cancelActionRun,
+};
+
+function send(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+const input = createInterface({ input: process.stdin });
+input.on("line", (line) => {
+  const trimmed = line.trim();
+  if (trimmed === "") return;
+  let message;
+  try {
+    message = JSON.parse(trimmed);
+  } catch {
+    return; // Not a complete message — ignore.
+  }
+  if (typeof message?.id !== "number" || typeof message?.method !== "string") return;
+  const handler = HANDLERS[message.method];
+  const respond = (result) => send({ id: message.id, result });
+  const fail = (reason) => send({ id: message.id, error: { message: reason } });
+  if (typeof handler !== "function") {
+    fail(`unknown method: ${message.method}`);
+    return;
+  }
+  Promise.resolve()
+    .then(() => handler(message.args ?? {}))
+    .then(respond, (error) => fail(error instanceof Error ? error.message : String(error)));
+});
+
+// Clean shutdown: close every browser window, then exit.
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    const deadline = setTimeout(() => process.exit(1), 5_000);
+    deadline.unref?.();
+    void closeAll().finally(() => {
+      clearTimeout(deadline);
+      process.exit(0);
+    });
+  });
+}
+
+// A stray throw must never take the browser windows down with the agent.
+process.on("uncaughtException", (error) => {
+  process.stderr.write(`agent uncaught: ${error instanceof Error ? error.message : error}\n`);
+});
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+/** The most useful non-sensitive bit of a URL for error messages. */
+function hostOf(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.host || parsed.pathname || url;
+  } catch {
+    return url.slice(0, 64);
+  }
+}
+
+function plainMessage(error) {
+  const message = String(error?.message ?? "navigation failed").slice(0, 200);
+  return message.replace(/\s+/g, " ");
+}

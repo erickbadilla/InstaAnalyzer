@@ -1,0 +1,716 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { api, call } from "./api";
+import type {
+  MovementDirection,
+  MovementKind,
+  OperationStatus,
+  OperationType,
+  PrivacyListKind,
+  ViewName,
+} from "./types";
+
+/**
+ * TanStack Query hooks for every API endpoint the dashboard uses.
+ *
+ * The Eden client gives each hook a fully typed result (from the API's
+ * Elysia app type); `call()` unwraps Eden's `{data, error, status}` tuple
+ * into `data` or a thrown `ApiError`. Query keys are stable per resource so
+ * mutations can invalidate by prefix.
+ */
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+export function useAccounts() {
+  return useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => call(api("/api/accounts", { method: "GET" })),
+  });
+}
+
+export function useAccount(id: string | null) {
+  return useQuery({
+    queryKey: ["accounts", id ?? ""],
+    queryFn: () => call(api("/api/accounts/:id", { method: "GET", params: { id: id! } })),
+    enabled: id !== null,
+  });
+}
+
+export function useCreateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      displayName: string;
+      instagramUsername?: string | null;
+      isPrivate?: boolean | null;
+    }) =>
+      call(
+        api("/api/accounts", {
+          method: "POST",
+          body: {
+            displayName: input.displayName,
+            ...(input.instagramUsername !== undefined
+              ? { instagramUsername: input.instagramUsername }
+              : {}),
+            ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+export function useUpdateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      displayName?: string;
+      instagramUsername?: string | null;
+      isPrivate?: boolean | null;
+    }) =>
+      call(
+        api("/api/accounts/:id", {
+          method: "PATCH",
+          params: { id: input.id },
+          body: {
+            ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+            ...(input.instagramUsername !== undefined
+              ? { instagramUsername: input.instagramUsername }
+              : {}),
+            ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+export function useDeleteAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; force?: boolean }) =>
+      call(
+        api("/api/accounts/:id", {
+          method: "DELETE",
+          params: { id: input.id },
+          query: { ...(input.force ? { force: true } : {}) },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["accounts"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Relationships
+// ---------------------------------------------------------------------------
+
+export function useAnalysis(accountId: string | null, snapshotId?: string | null) {
+  return useQuery({
+    queryKey: ["relationships", "analysis", accountId, snapshotId ?? ""],
+    queryFn: () =>
+      call(
+        api("/api/relationships/analysis", {
+          method: "GET",
+          query: {
+            accountId: accountId!,
+            ...(snapshotId ? { snapshotId } : {}),
+          },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+export interface RelationshipViewParams {
+  accountId: string | null;
+  view: ViewName;
+  searchTerm?: string;
+  sort?: "username" | "profileId";
+  order?: "asc" | "desc";
+  page: number;
+  pageSize?: number;
+  snapshotId?: string | null;
+}
+
+export function useRelationshipView(p: RelationshipViewParams) {
+  return useQuery({
+    queryKey: [
+      "relationships",
+      "view",
+      p.accountId,
+      p.snapshotId ?? "",
+      p.view,
+      p.searchTerm ?? "",
+      p.sort ?? "",
+      p.order ?? "",
+      p.page,
+      p.pageSize ?? 50,
+    ],
+    queryFn: () =>
+      call(
+        api("/api/relationships/:view", {
+          method: "GET",
+          params: { view: p.view },
+          query: {
+            accountId: p.accountId!,
+            ...(p.snapshotId ? { snapshotId: p.snapshotId } : {}),
+            ...(p.searchTerm ? { searchTerm: p.searchTerm } : {}),
+            ...(p.sort ? { sort: p.sort } : {}),
+            ...(p.order ? { order: p.order } : {}),
+            page: p.page,
+            ...(p.pageSize ? { pageSize: p.pageSize } : {}),
+          },
+        }),
+      ),
+    enabled: p.accountId !== null,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Server-side "select all matching the current filter" (spec §11.3). */
+export function useSelectViewSelection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      snapshotId?: string | null;
+      view: ViewName;
+      searchTerm?: string;
+    }) =>
+      call(
+        api("/api/relationships/selection", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            ...(input.snapshotId ? { snapshotId: input.snapshotId } : {}),
+            view: input.view,
+            ...(input.searchTerm ? { searchTerm: input.searchTerm } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["relationships"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots
+// ---------------------------------------------------------------------------
+
+export function useSnapshots(accountId: string | null) {
+  return useQuery({
+    queryKey: ["snapshots", accountId],
+    queryFn: () =>
+      call(
+        api("/api/snapshots", {
+          method: "GET",
+          query: { accountId: accountId!, limit: 100 },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+export function useCompareSnapshots() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; olderSnapshotId: string; newerSnapshotId: string }) =>
+      call(
+        api("/api/snapshots/compare", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            olderSnapshotId: input.olderSnapshotId,
+            newerSnapshotId: input.newerSnapshotId,
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["snapshots"] }),
+  });
+}
+
+export function useDeleteSnapshot() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; id: string }) =>
+      call(
+        api("/api/snapshots/:id", {
+          method: "DELETE",
+          params: { id: input.id },
+          query: { accountId: input.accountId },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["snapshots"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Follower movement (ADR 0016)
+// ---------------------------------------------------------------------------
+
+/**
+ * The movement view for an account: the per-kind diff of its two most recent
+ * snapshots, the actionable bridge subsets, and the growth trend.
+ */
+export function useMovement(accountId: string | null) {
+  return useQuery({
+    queryKey: ["movement", accountId],
+    queryFn: () =>
+      call(
+        api("/api/movement", {
+          method: "GET",
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+/** One paged slice of the movement list (a kind + a direction). */
+export function useMovementRows(p: {
+  accountId: string | null;
+  kind: MovementKind;
+  direction: MovementDirection;
+  page: number;
+  pageSize?: number;
+}) {
+  return useQuery({
+    queryKey: ["movement", p.accountId, p.kind, p.direction, p.page, p.pageSize ?? 50],
+    queryFn: () =>
+      call(
+        api("/api/movement/rows", {
+          method: "GET",
+          query: {
+            accountId: p.accountId!,
+            kind: p.kind,
+            direction: p.direction,
+            page: p.page,
+            ...(p.pageSize ? { pageSize: p.pageSize } : {}),
+          },
+        }),
+      ),
+    enabled: p.accountId !== null,
+    placeholderData: keepPreviousData,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Operations
+// ---------------------------------------------------------------------------
+
+export function usePrepareOperation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      type: OperationType;
+      profileIds: readonly string[];
+      title?: string;
+      privacyListId?: string;
+    }) =>
+      call(
+        api("/api/operations", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            type: input.type,
+            profileIds: [...input.profileIds],
+            ...(input.title ? { title: input.title } : {}),
+            ...(input.privacyListId ? { privacyListId: input.privacyListId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+export function useOperations(
+  accountId: string | null,
+  filters: { type?: OperationType | null; status?: OperationStatus | null } = {},
+) {
+  return useQuery({
+    queryKey: ["operations", accountId, filters.type ?? "", filters.status ?? ""],
+    queryFn: () =>
+      call(
+        api("/api/operations", {
+          method: "GET",
+          query: {
+            accountId: accountId!,
+            ...(filters.type ? { type: filters.type } : {}),
+            ...(filters.status ? { status: filters.status } : {}),
+            page: 1,
+            pageSize: 100,
+          },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+export function useOperation(
+  id: string | null,
+  activeAccountId?: string | null,
+  page = 1,
+  pageSize = 50,
+) {
+  return useQuery({
+    queryKey: ["operations", id ?? "", page, pageSize],
+    queryFn: () =>
+      call(
+        api("/api/operations/:id", {
+          method: "GET",
+          params: { id: id! },
+          query: {
+            ...(activeAccountId ? { activeAccountId: activeAccountId } : {}),
+            page,
+            pageSize,
+          },
+        }),
+      ),
+    enabled: id !== null,
+    refetchInterval: 10_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useConfirmOperation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      decision: "confirmed" | "cancelled";
+      activeAccountId?: string | null;
+    }) =>
+      call(
+        api("/api/operations/:id/confirm", {
+          method: "POST",
+          params: { id: input.id },
+          body: {
+            decision: input.decision,
+            ...(input.activeAccountId ? { activeAccountId: input.activeAccountId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+export function useCancelOperation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; activeAccountId?: string | null }) =>
+      call(
+        api("/api/operations/:id/cancel", {
+          method: "POST",
+          params: { id: input.id },
+          body: {
+            ...(input.activeAccountId ? { activeAccountId: input.activeAccountId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+export interface ItemResultInput {
+  profileId: string;
+  outcome: "succeeded" | "failed" | "unsupported" | "awaiting_user";
+  message?: string;
+  verified?: boolean;
+}
+
+/**
+ * Supervised browser execution (ADR 0013). The POST is the explicit consent
+ * step and returns immediately; the run then lives in the agent, so the
+ * dashboard tracks it with the status query instead of keeping a request open.
+ */
+export function useExecuteOperation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; activeAccountId?: string | null }) =>
+      call(
+        api("/api/operations/:id/execute", {
+          method: "POST",
+          params: { id: input.id },
+          body: { ...(input.activeAccountId ? { activeAccountId: input.activeAccountId } : {}) },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+export function useCancelOperationRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; activeAccountId?: string | null }) =>
+      call(
+        api("/api/operations/:id/execute/cancel", {
+          method: "POST",
+          params: { id: input.id },
+          body: { ...(input.activeAccountId ? { activeAccountId: input.activeAccountId } : {}) },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+/**
+ * Live progress of the operation's browser run. Enabled only while the
+ * operation is `running`/`paused` with a tracked run, so a finished or
+ * never-started operation costs no polling.
+ */
+export function useOperationExecuteStatus(
+  id: string | null,
+  activeAccountId: string | null,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: ["operations", id ?? "", "execute"],
+    queryFn: () =>
+      call(
+        api("/api/operations/:id/execute", {
+          method: "GET",
+          params: { id: id! },
+          query: { ...(activeAccountId ? { activeAccountId } : {}) },
+        }),
+      ),
+    enabled: enabled && id !== null,
+    refetchInterval: enabled ? 2_500 : false,
+    retry: false,
+  });
+}
+
+export function useReportResults() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      results: readonly ItemResultInput[];
+      activeAccountId?: string | null;
+    }) =>
+      call(
+        api("/api/operations/:id/results", {
+          method: "POST",
+          params: { id: input.id },
+          body: {
+            results: input.results.map((r) => ({
+              profileId: r.profileId,
+              outcome: r.outcome,
+              ...(r.message ? { message: r.message } : {}),
+              ...(r.verified !== undefined ? { verified: r.verified } : {}),
+            })),
+            ...(input.activeAccountId ? { activeAccountId: input.activeAccountId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["operations"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Privacy lists
+// ---------------------------------------------------------------------------
+
+export function usePrivacyLists(accountId: string | null) {
+  return useQuery({
+    queryKey: ["privacy", "lists", accountId],
+    queryFn: () =>
+      call(api("/api/privacy/lists", { method: "GET", query: { accountId: accountId! } })),
+    enabled: accountId !== null,
+  });
+}
+
+export function usePrivacyListDetail(id: string | null, accountId?: string | null) {
+  return useQuery({
+    queryKey: ["privacy", "lists", id ?? ""],
+    queryFn: () =>
+      call(
+        api("/api/privacy/lists/:id", {
+          method: "GET",
+          params: { id: id! },
+          query: { ...(accountId ? { accountId } : {}) },
+        }),
+      ),
+    enabled: id !== null,
+  });
+}
+
+export function useCreatePrivacyList() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      name: string;
+      kind: PrivacyListKind;
+      description?: string | null;
+      profileIds?: readonly string[];
+    }) =>
+      call(
+        api("/api/privacy/lists", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            name: input.name,
+            kind: input.kind,
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.profileIds ? { profileIds: [...input.profileIds] } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["privacy"] }),
+  });
+}
+
+export function useReplacePrivacyListMembers() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; accountId?: string | null; profileIds: readonly string[] }) =>
+      call(
+        api("/api/privacy/lists/:id/members", {
+          method: "PUT",
+          params: { id: input.id },
+          body: {
+            ...(input.accountId ? { accountId: input.accountId } : {}),
+            profileIds: [...input.profileIds],
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["privacy"] }),
+  });
+}
+
+export function useDeletePrivacyList() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; accountId?: string | null }) =>
+      call(
+        api("/api/privacy/lists/:id", {
+          method: "DELETE",
+          params: { id: input.id },
+          query: { ...(input.accountId ? { accountId: input.accountId } : {}) },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["privacy"] }),
+  });
+}
+
+/** Strictly local preview of a privacy selection (spec §13.2). */
+export function usePrivacySelection() {
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      source:
+        | { kind: "profiles"; profileIds: readonly string[] }
+        | { kind: "privacy_list"; privacyListId: string }
+        | { kind: "all_followers"; snapshotId?: string | null }
+        | { kind: "all_following"; snapshotId?: string | null }
+        | { kind: "close_friends"; snapshotId?: string | null };
+    }) =>
+      call(
+        api("/api/privacy/selection", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            source:
+              input.source.kind === "profiles"
+                ? { kind: "profiles" as const, profileIds: [...input.source.profileIds] }
+                : input.source.kind === "privacy_list"
+                  ? { kind: "privacy_list" as const, privacyListId: input.source.privacyListId }
+                  : {
+                      kind: input.source.kind,
+                      ...(input.source.snapshotId ? { snapshotId: input.source.snapshotId } : {}),
+                    },
+          },
+        }),
+      ),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Browser session
+// ---------------------------------------------------------------------------
+
+export function useBrowserState(accountId: string | null, polling = true) {
+  return useQuery({
+    queryKey: ["browser", "state", accountId],
+    queryFn: () =>
+      call(api("/api/browser/state", { method: "GET", query: { accountId: accountId! } })),
+    enabled: accountId !== null,
+    refetchInterval: polling ? 5_000 : false,
+  });
+}
+
+export function useLaunchBrowser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (accountId: string) =>
+      call(api("/api/browser/start", { method: "POST", body: { accountId } })),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["browser"] }),
+  });
+}
+
+export function useCloseBrowser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (accountId: string) =>
+      call(api("/api/browser/close", { method: "POST", body: { accountId } })),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["browser"] }),
+  });
+}
+
+/**
+ * Fast data path: fetch the account's relationship lists from the logged-in
+ * browser. The POST stays open for the whole collection (minutes); the
+ * status query polls for live counts while it is in flight.
+ */
+export function useCollectFromBrowser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; force?: boolean }) =>
+      call(api("/api/browser/collect", { method: "POST", body: input })),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["browser"] });
+      qc.invalidateQueries({ queryKey: ["snapshots"] });
+      qc.invalidateQueries({ queryKey: ["relationships"] });
+      qc.invalidateQueries({ queryKey: ["movement"] });
+    },
+    onError: () => qc.invalidateQueries({ queryKey: ["browser", "collect"] }),
+  });
+}
+
+export function useCollectStatus(accountId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["browser", "collect", accountId],
+    queryFn: () =>
+      call(api("/api/browser/collect", { method: "GET", query: { accountId: accountId! } })),
+    enabled: enabled && accountId !== null,
+    refetchInterval: enabled ? 3_000 : false,
+    retry: false,
+  });
+}
+
+/**
+ * What browser execution can do (spec §15.3). The descriptions are the
+ * consent wording in the operations UI — single source of truth on the server.
+ */
+export function useCapabilities() {
+  return useQuery({
+    queryKey: ["browser", "capabilities"],
+    queryFn: () => call(api("/api/browser/capabilities", { method: "GET" })),
+    retry: false,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Health / server info
+// ---------------------------------------------------------------------------
+
+export function useHealth() {
+  return useQuery({
+    queryKey: ["health"],
+    queryFn: () => call(api("/api/health", { method: "GET" })),
+    retry: false,
+  });
+}
