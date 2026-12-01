@@ -1,0 +1,576 @@
+import { mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import type {
+  BrowserActionItem,
+  BrowserActionRunOptions,
+  BrowserActionStatus,
+  BrowserCollectOptions,
+  BrowserCollectResult,
+  BrowserCollectStatus,
+  BrowserProfileStore,
+  BrowserSessionPort,
+  BrowserSessionState,
+} from "@instaanalyzer/application";
+
+import {
+  defaultAgentPath,
+  PlaywrightBroker,
+  type AgentProbe,
+  type AgentSessionReport,
+} from "./playwright-broker";
+import { UnavailableBrowserSession } from "./unavailable-session";
+
+/** Where the visible browser lands when a session is started. */
+export const DEFAULT_START_URL = "https://www.instagram.com/";
+
+/**
+ * Non-sensitive copy shown when the restriction heuristic fires (spec §10:
+ * user-controlled authentication; spec §16.3: stop and never auto-retry).
+ */
+const RESTRICTION_MESSAGE =
+  "Instagram appears to be showing a security challenge or restriction. " +
+  "Review it in the browser window — the app never acts on your behalf automatically.";
+
+export interface PlaywrightBrowserSessionOptions {
+  /** Base directory for per-account browser profiles (layout.browserProfilesDir). */
+  profilesDir: string;
+  /** URL opened at launch. Tests point this at a local fixture page. */
+  startUrl?: string;
+  /** Headless for automated tests. The real app launches visible (spec §10.2). */
+  headless?: boolean;
+  /** Node binary for the agent. Default: `node` on PATH. */
+  nodeBin?: string;
+  /** Agent script path. Default: the playwright-agent.mjs that ships beside this module. */
+  agentPath?: string;
+  /** Navigation timeout for the initial page load. Default: 60s. */
+  launchTimeoutMs?: number;
+  /**
+   * The account's own profile page, for the browser collection. Production
+   * omits this (the agent derives it from the logged-in identity); fixture
+   * tests point it at a local profile page.
+   */
+  collectionUrls?: {
+    profileUrl?: string;
+  };
+  /** Scroll pacing for tests (milliseconds); production uses the human default. */
+  collectionDelaysMs?: { min?: number; max?: number };
+  /**
+   * Bounded header-render wait for tests (milliseconds); production uses the
+   * agent's default (15s). The live profile header hydrates a few hundred ms
+   * after `domcontentloaded`; tests with a never-rendering header shrink it
+   * so the timeout branch is exercised quickly.
+   */
+  collectionHeaderWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * Bounded list-modal render wait for tests (milliseconds); production
+   * uses the agent's default (10s). Tests that model the hydration race
+   * shrink it so the click-retry branches are exercised quickly.
+   */
+  collectionDialogWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * Whether both lists are collected in parallel — one per tab, the second
+   * a plain page in the same visible window (the agent default is `true`,
+   * so a two-list run's wall clock is the slower list, not the sum). Tests
+   * that want the one-tab flow set `false`.
+   */
+  collectionParallelLists?: boolean;
+  /**
+   * Page overrides for supervised actions. Production omits this (the agent
+   * uses Instagram's own pages); fixture tests point it at local pages.
+   * `hideStoryUrl` overrides the "Hide story from" settings page, and
+   * `closeFriendsUrl` the Close Friends settings page.
+   */
+  actionUrls?: {
+    profileBaseUrl?: string;
+    hideStoryUrl?: string;
+    closeFriendsUrl?: string;
+  };
+  /** Inter-item pacing for tests (milliseconds); production uses the human default. */
+  actionDelaysMs?: { min?: number; max?: number };
+  /**
+   * Bounded follow-button render wait for tests (milliseconds); production
+   * uses the agent's default (15s). The live profile button hydrates a few
+   * hundred ms after `domcontentloaded` (see `waitForFollowState` in the
+   * agent); tests with a never-rendering button shrink it so the timeout
+   * branch is exercised quickly.
+   */
+  actionFollowWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * Bounded wait for the global-search results to render for supervised
+   * actions (see the agent's `navigateBySearch`, 2026-11-20 census): the
+   * search results resolve over the network a few hundred ms after the last
+   * keystroke. Production uses the agent's default (12s); tests shrink it so
+   * the no-exact-match → direct-page fallback branch is exercised quickly.
+   */
+  actionSearchWaitMs?: { timeout?: number; poll?: number };
+  /** Bounded profile-header render wait for supervised actions (see collectionHeaderWaitMs). */
+  actionHeaderWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * Bounded list-modal render wait for supervised actions (see
+   * collectionDialogWaitMs). The remove-follower flow retries the list
+   * click on this budget; tests shrink it so the retry branches are fast.
+   */
+  actionDialogWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * Bounded waits for the "Hide story from" settings page for tests (see
+   * `actionHeaderWaitMs`): `timeout`/`poll` bound the list-hydration wait;
+   * `stateTimeout`/`statePoll` bound the post-click state-flip wait, and
+   * `filterTimeout`/`filterPoll` bound the search-filter result wait.
+   * Production uses the agent's human defaults.
+   */
+  actionHideStoryWaitMs?: {
+    timeout?: number;
+    poll?: number;
+    filterTimeout?: number;
+    filterPoll?: number;
+    stateTimeout?: number;
+    statePoll?: number;
+  };
+  /**
+   * Bounds for the story-inclusion reconciliation pass (the includeStory
+   * action) for tests: `maxToggles` caps the changes per run (production
+   * default 500 — a run stopped at the cap is resumable), `maxPassMs` the
+   * pass wall clock, `maxWhitelist` the per-run member count, and
+   * `delayMinMs`/`delayMaxMs` the inter-change pace (production default
+   * 1–3 s randomized — the same range as the per-item actions' pace since
+   * 2026-11-21; see the agent's `includeStoryDelay*`). Production omits this;
+   * the agent's defaults apply.
+   */
+  actionIncludeStory?: {
+    maxToggles?: number;
+    maxPassMs?: number;
+    maxWhitelist?: number;
+    delayMinMs?: number;
+    delayMaxMs?: number;
+  };
+  /**
+   * Bounds for the Close Friends reconciliation pass (the closeFriends
+   * action) for tests: `maxToggles` caps the changes per run, `maxPassMs`
+   * the pass wall clock, `maxWhitelist` the per-run member count,
+   * `maxRemovals` the known-removal tail the pass searches for, and
+   * `delayMinMs`/`delayMaxMs` the inter-change pace — all mirroring the
+   * agent's `closeFriends*` defaults (which production omits). The waits:
+   * `timeout`/`poll` bound the list-hydration gate,
+   * `searchTimeout`/`searchPoll` the panel's GLOBAL people-search wait
+   * (debounce + spinner — tests shrink it so silent no-matches resolve
+   * quickly), and `stateTimeout`/`statePoll` the post-click state-flip
+   * wait.
+   */
+  actionCloseFriends?: {
+    maxToggles?: number;
+    maxPassMs?: number;
+    maxWhitelist?: number;
+    maxRemovals?: number;
+    delayMinMs?: number;
+    delayMaxMs?: number;
+    searchTimeout?: number;
+    searchPoll?: number;
+    timeout?: number;
+    poll?: number;
+    stateTimeout?: number;
+    statePoll?: number;
+  };
+}
+
+/**
+ * Visible Playwright browser session adapter (Phase 8).
+ *
+ * Each account gets a dedicated persistent profile under `profilesDir`
+ * (spec §10.2: dedicated per-account profile, stored outside SQLite, mode
+ * 0700). The user authenticates manually in the visible window; the app
+ * never sees or touches credentials (spec §10.1). Browsers are driven from
+ * a plain Node agent through {@link PlaywrightBroker}.
+ */
+export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProfileStore {
+  private broker: PlaywrightBroker | null = null;
+
+  constructor(private readonly options: PlaywrightBrowserSessionOptions) {}
+
+  async launch(accountId: string): Promise<BrowserSessionState> {
+    try {
+      const profileDir = this.ensureProfileDir(accountId);
+      const broker = this.ensureBroker();
+      const report = await broker.request<AgentSessionReport>("launch", {
+        accountId,
+        userDataDir: profileDir,
+        headless: this.options.headless ?? false,
+        url: this.options.startUrl ?? DEFAULT_START_URL,
+        timeoutMs: this.options.launchTimeoutMs ?? 60_000,
+      });
+      if (!report.active) return { phase: "closed", message: null };
+      return report.looksRestricted
+        ? { phase: "restricted", message: RESTRICTION_MESSAGE }
+        : { phase: "active", message: null };
+    } catch (error) {
+      return { phase: "error", message: safeMessage(error) };
+    }
+  }
+
+  async close(accountId: string): Promise<BrowserSessionState> {
+    const broker = this.broker;
+    if (broker && broker.isAlive) {
+      try {
+        await broker.request("close", { accountId });
+      } catch {
+        // The agent died mid-request — the session is closed either way.
+      }
+    }
+    return { phase: "closed", message: null };
+  }
+
+  async inspect(accountId: string): Promise<BrowserSessionState> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) return { phase: "closed", message: null };
+    try {
+      const report = await broker.request<AgentSessionReport>("inspect", { accountId });
+      if (!report.active) return { phase: "closed", message: null };
+      return report.looksRestricted
+        ? { phase: "restricted", message: RESTRICTION_MESSAGE }
+        : { phase: "active", message: null };
+    } catch {
+      return {
+        phase: "error",
+        message: "The browser agent stopped unexpectedly. Start the session again.",
+      };
+    }
+  }
+
+  /**
+   * Starts (or reports) the fast data collection in the account's browser.
+   * The agent runs the job in the background; this returns its status.
+   */
+  async collectRelationships(
+    accountId: string,
+    options: BrowserCollectOptions = {},
+  ): Promise<BrowserCollectStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return {
+        state: "error",
+        message: "No browser session is running for this account. Start the session first.",
+        fresh: false,
+        startedAt: null,
+        jobId: null,
+        followers: null,
+        following: null,
+        followersTotal: null,
+        followingTotal: null,
+      };
+    }
+    try {
+      return await broker.request<BrowserCollectStatus>("collect", {
+        accountId,
+        force: options.force ?? false,
+        lists: options.lists ?? ["followers", "following"],
+        profileUrl: this.options.collectionUrls?.profileUrl,
+        username: options.username,
+        homeUrl: this.options.startUrl ?? DEFAULT_START_URL,
+        delayMinMs: this.options.collectionDelaysMs?.min,
+        delayMaxMs: this.options.collectionDelaysMs?.max,
+        headerTimeoutMs: this.options.collectionHeaderWaitMs?.timeout,
+        headerPollMs: this.options.collectionHeaderWaitMs?.poll,
+        dialogTimeoutMs: this.options.collectionDialogWaitMs?.timeout,
+        dialogPollMs: this.options.collectionDialogWaitMs?.poll,
+        parallelLists: this.options.collectionParallelLists,
+      });
+    } catch (error) {
+      return collectErrorStatus(safeMessage(error));
+    }
+  }
+
+  async collectStatus(accountId: string): Promise<BrowserCollectStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return {
+        state: "idle",
+        message: "No browser session is running for this account.",
+        fresh: false,
+        startedAt: null,
+        jobId: null,
+        followers: null,
+        following: null,
+        followersTotal: null,
+        followingTotal: null,
+      };
+    }
+    try {
+      return await broker.request<BrowserCollectStatus>("collectStatus", { accountId });
+    } catch (error) {
+      return collectErrorStatus(safeMessage(error));
+    }
+  }
+
+  async collectResult(accountId: string): Promise<BrowserCollectResult | null> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) return null;
+    try {
+      return await broker.request<BrowserCollectResult | null>("collectResult", { accountId });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Starts (or reports) a supervised action run in the account's visible
+   * browser (spec §12.2/§16.3, ADR 0013). The agent performs the items in
+   * the background, one at a time, human-paced, with a read-back per item.
+   * Two exceptions — the whole-list reconciliations: `includeStory`
+   * reconciles the "Hide story from" page (the hidden list's complement),
+   * and `closeFriends` reconciles the Close Friends settings page (ADR
+   * 0015); both additionally receive the COMPLETE whitelist
+   * (`options.whitelist`) — the application passes every member, not just
+   * this run's slice — and `closeFriends` also receives the known
+   * removals (`options.removals`). The request carries the run's `action`
+   * kind so the agent can dispatch a ZERO-item Close Friends apply (an
+   * empty list removes everyone), which an empty items array alone cannot
+   * express.
+   */
+  async startActionRun(
+    accountId: string,
+    items: readonly BrowserActionItem[],
+    options: BrowserActionRunOptions = {},
+  ): Promise<BrowserActionStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return actionErrorStatus(
+        "No browser session is running for this account. Start the session first.",
+      );
+    }
+    // Runs are homogeneous (the application builds them that way); the
+    // marker is what the agent dispatches on, and for a zero-item run it
+    // falls back to the CF-only `removals` option (ADR 0015).
+    const action =
+      items.length > 0
+        ? items.every((i) => i.action === "closeFriends")
+          ? "closeFriends"
+          : items.every((i) => i.action === "includeStory")
+            ? "includeStory"
+            : items[0]!.action
+        : options.removals !== undefined
+          ? "closeFriends"
+          : "none";
+    try {
+      return await broker.request<BrowserActionStatus>("startActionRun", {
+        accountId,
+        action,
+        items,
+        whitelist: options.whitelist,
+        removals: options.removals,
+        profileBaseUrl: this.options.actionUrls?.profileBaseUrl,
+        hideStoryUrl: this.options.actionUrls?.hideStoryUrl,
+        closeFriendsUrl: this.options.actionUrls?.closeFriendsUrl,
+        homeUrl: this.options.startUrl ?? DEFAULT_START_URL,
+        delayMinMs: options.delayMinMs ?? this.options.actionDelaysMs?.min,
+        delayMaxMs: options.delayMaxMs ?? this.options.actionDelaysMs?.max,
+        followTimeoutMs: this.options.actionFollowWaitMs?.timeout,
+        followPollMs: this.options.actionFollowWaitMs?.poll,
+        searchTimeoutMs: this.options.actionSearchWaitMs?.timeout,
+        searchPollMs: this.options.actionSearchWaitMs?.poll,
+        headerTimeoutMs: this.options.actionHeaderWaitMs?.timeout,
+        headerPollMs: this.options.actionHeaderWaitMs?.poll,
+        dialogTimeoutMs: this.options.actionDialogWaitMs?.timeout,
+        dialogPollMs: this.options.actionDialogWaitMs?.poll,
+        hideStoryTimeoutMs: this.options.actionHideStoryWaitMs?.timeout,
+        hideStoryPollMs: this.options.actionHideStoryWaitMs?.poll,
+        hideStoryFilterTimeoutMs: this.options.actionHideStoryWaitMs?.filterTimeout,
+        hideStoryFilterPollMs: this.options.actionHideStoryWaitMs?.filterPoll,
+        hideStoryStateTimeoutMs: this.options.actionHideStoryWaitMs?.stateTimeout,
+        hideStoryStatePollMs: this.options.actionHideStoryWaitMs?.statePoll,
+        includeStoryMaxToggles: this.options.actionIncludeStory?.maxToggles,
+        includeStoryMaxPassMs: this.options.actionIncludeStory?.maxPassMs,
+        includeStoryMaxWhitelist: this.options.actionIncludeStory?.maxWhitelist,
+        includeStoryDelayMinMs: this.options.actionIncludeStory?.delayMinMs,
+        includeStoryDelayMaxMs: this.options.actionIncludeStory?.delayMaxMs,
+        closeFriendsMaxToggles: this.options.actionCloseFriends?.maxToggles,
+        closeFriendsMaxPassMs: this.options.actionCloseFriends?.maxPassMs,
+        closeFriendsMaxWhitelist: this.options.actionCloseFriends?.maxWhitelist,
+        closeFriendsMaxRemovals: this.options.actionCloseFriends?.maxRemovals,
+        closeFriendsDelayMinMs: this.options.actionCloseFriends?.delayMinMs,
+        closeFriendsDelayMaxMs: this.options.actionCloseFriends?.delayMaxMs,
+        closeFriendsSearchTimeoutMs: this.options.actionCloseFriends?.searchTimeout,
+        closeFriendsSearchPollMs: this.options.actionCloseFriends?.searchPoll,
+        closeFriendsTimeoutMs: this.options.actionCloseFriends?.timeout,
+        closeFriendsPollMs: this.options.actionCloseFriends?.poll,
+        closeFriendsStateTimeoutMs: this.options.actionCloseFriends?.stateTimeout,
+        closeFriendsStatePollMs: this.options.actionCloseFriends?.statePoll,
+      });
+    } catch (error) {
+      return actionErrorStatus(safeMessage(error));
+    }
+  }
+
+  async actionStatus(accountId: string): Promise<BrowserActionStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return {
+        state: "idle",
+        message: "No browser session is running for this account.",
+        startedAt: null,
+        runId: null,
+        total: null,
+        finished: null,
+        results: [],
+      };
+    }
+    try {
+      return await broker.request<BrowserActionStatus>("actionStatus", { accountId });
+    } catch (error) {
+      return actionErrorStatus(safeMessage(error));
+    }
+  }
+
+  async cancelActionRun(accountId: string): Promise<BrowserActionStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return actionErrorStatus("No browser session is running for this account.");
+    }
+    try {
+      return await broker.request<BrowserActionStatus>("cancelActionRun", { accountId });
+    } catch (error) {
+      return actionErrorStatus(safeMessage(error));
+    }
+  }
+
+  /**
+   * Explicit browser-profile deletion (spec §10.2). Invoked when the
+   * account is deleted: close the session first, then remove the profile
+   * directory, which may hold the Instagram session cookie.
+   */
+  async deleteProfile(accountId: string): Promise<void> {
+    await this.close(accountId).catch(() => {});
+    rmSync(this.profileDir(accountId), { recursive: true, force: true });
+  }
+
+  /**
+   * The profile directory for an account, resolvable by callers (the UI may
+   * show where the sensitive profile lives). Traversal-safe by construction.
+   */
+  profileDir(accountId: string): string {
+    return join(this.options.profilesDir, sanitizeProfileSegment(accountId));
+  }
+
+  /**
+   * One-shot runtime probe: asks the agent (Node) whether the Chromium
+   * executable for this Playwright version is present. Used by `start` and
+   * `doctor` to decide between the real adapter and the unavailable stub.
+   */
+  async probe(): Promise<AgentProbe> {
+    return this.ensureBroker().request<AgentProbe>("probe", {});
+  }
+
+  /** Graceful shutdown: closes all browser windows and stops the agent. */
+  async dispose(): Promise<void> {
+    const broker = this.broker;
+    this.broker = null;
+    if (broker) await broker.close().catch(() => {});
+  }
+
+  private ensureProfileDir(accountId: string): string {
+    const dir = this.profileDir(accountId);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  private ensureBroker(): PlaywrightBroker {
+    if (!this.broker || !this.broker.isAlive) {
+      this.broker = new PlaywrightBroker(this.options.agentPath ?? defaultAgentPath(), {
+        nodeBin: this.options.nodeBin,
+      });
+    }
+    return this.broker;
+  }
+}
+
+/**
+ * Composition helper (spec §10.2): builds the real Playwright adapter when
+ * the runtime is present, otherwise the unavailable stub carrying an
+ * actionable reason. The probe broker is stopped again — the agent only
+ * runs while sessions exist, never idle in the background.
+ */
+export async function createBrowserSession(
+  profilesDir: string,
+  options: Omit<PlaywrightBrowserSessionOptions, "profilesDir"> = {},
+): Promise<PlaywrightBrowserSession | UnavailableBrowserSession> {
+  const session = new PlaywrightBrowserSession({ profilesDir, ...options });
+  let probeError: string | null = null;
+  const probe = await session.probe().catch((error: unknown) => {
+    // Usually a failed spawn (Node missing/broken); keep the reason for
+    // the fallback message, redacted like any other adapter error.
+    probeError = safeMessage(error);
+    return null;
+  });
+  if (probe === null) {
+    await session.dispose();
+    return new UnavailableBrowserSession(
+      "Browser automation needs Node.js on PATH (the browser agent runs under Node). " +
+        "Install Node.js 18+ and restart." +
+        (probeError ? ` Last attempt: ${probeError}` : ""),
+    );
+  }
+  if (!probe.chromium.installed) {
+    await session.dispose();
+    return new UnavailableBrowserSession(
+      "Chromium is not installed for this Playwright version. Run `bun x playwright install chromium` " +
+        "and restart.",
+    );
+  }
+  await session.dispose(); // Do not idle the agent; it re-spawns on first session start.
+  return session;
+}
+
+/**
+ * Maps an accountId to a safe single directory name (no path separators
+ * survive). A degenerate id is a
+ * programming error and throws rather than escaping the profiles root.
+ */
+function sanitizeProfileSegment(accountId: string): string {
+  const base = accountId.split(/[\\/]/).pop() ?? "";
+  const cleaned = base
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(0, 64);
+  if (cleaned.length < 1 || cleaned === "." || cleaned === "..") {
+    throw new Error(`Invalid account id for a browser profile: "${accountId.slice(0, 40)}"`);
+  }
+  return cleaned;
+}
+
+/**
+ * The agent builds its messages non-sensitive, but anything that resembles
+ * a credential is redacted before it reaches the API response or the logs
+ * (spec §10.2: no sensitive authentication data in logs).
+ */
+function safeMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const redacted = message
+    .replace(/(password|token|cookie|sessionid)[^,.;]{0,80}/gi, "$1 [redacted]")
+    .slice(0, 300);
+  return redacted === "" ? "Browser session could not be started." : redacted;
+}
+
+function collectErrorStatus(message: string): BrowserCollectStatus {
+  return {
+    state: "error",
+    message,
+    fresh: false,
+    startedAt: null,
+    jobId: null,
+    followers: null,
+    following: null,
+    followersTotal: null,
+    followingTotal: null,
+  };
+}
+
+function actionErrorStatus(message: string): BrowserActionStatus {
+  return {
+    state: "error",
+    message,
+    startedAt: null,
+    runId: null,
+    total: null,
+    finished: null,
+    results: [],
+  };
+}

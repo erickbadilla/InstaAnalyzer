@@ -1,0 +1,35 @@
+{
+  "name": "instaanalyzer",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "start": "bun apps/cli/src/index.ts start",
+    "status": "bun apps/cli/src/index.ts status",
+    "doctor": "bun apps/cli/src/index.ts doctor",
+    "import": "bun apps/cli/src/index.ts import",
+    "data": "bun apps/cli/src/index.ts data",
+    "browser": "bun apps/cli/src/index.ts browser",
+    "version": "bun apps/cli/src/index.ts version",
+    "help": "bun apps/cli/src/index.ts help",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "bun test",
+    "build": "bun run --cwd apps/dashboard build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/bun": "1.4.4",
+    "eslint": "10.14.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2"
+  }
+}

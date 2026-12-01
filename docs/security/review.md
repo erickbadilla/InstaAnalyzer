@@ -1,0 +1,349 @@
+# Security Review (Phases 9–10 + ADR 0014 + ADR 0015)
+
+A pass over the security-critical code, per the spec's Phase 9 list: Local API, Browser session
+storage, SQLite persistence, Credential handling, File access, Logging, Cross-account isolation,
+Operation authorization, (Phase 10) Supervised browser execution, the Story inclusion pass
+(ADR 0014), and the Close Friends apply pass (ADR 0015).
+
+> **2026-12-01 note (ADR 0017):** the official-export import was removed — the upload endpoint,
+> the ZIP parser, and the 512 MiB request-body allowance are gone. Sections 4 and 5 below are
+> annotated as historical where they describe that path; the browser collection is the sole data
+> path and reads only the two lists.
+
+## Threat model
+
+The application is **local-first and single-user**. The trust boundary is the machine:
+
+- The server binds `127.0.0.1` only — never the network. There is no remote attacker to defend
+  against; the adversaries are (a) other processes on the machine, (b) web pages opened in any
+  browser (they can reach loopback), and (c) the user's own mistakes.
+- Anything that runs on the machine can read the data directory by its contents; the defense is
+  restrictive permissions (0700 directories, 0600 files), not obscurity.
+- The per-startup session token is the gate for the HTTP API. It defends against _other_ processes
+  and _other_ web pages, which is exactly the boundary the spec draws ("localhost is not trusted").
+
+There is no multi-user story: "accounts" are the one user's own Instagram accounts, all equally
+trusted.
+
+## 1. Local API (loopback hardening)
+
+`LocalSessionGuard` (`packages/infrastructure/src/security/local-auth.ts`) + `securityPlugin`
+(`apps/api/src/plugins/security.ts`), applied to every request in `onRequest`:
+
+| Layer  | Control                                                                                                                                                            |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Host   | Must be absent or a loopback name (`127.0.0.1`, `localhost`, `::1`). Defeats DNS-rebinding style Host forgery.                                                     |
+| Origin | State-changing methods must be same-origin (strict: loopback host + our protocol + exactly our port) or absent (non-browser client).                               |
+| Token  | Every `/api/*` request must present the 256-bit per-startup token (header, query, or `HttpOnly; SameSite=Strict; Secure` cookie), compared with `timingSafeEqual`. |
+
+- The token is generated with `crypto.getRandomValues`-equivalent strength (`randomBytes(32)`) on
+  each start, held in memory only, and handed to the browser once, in the URL the CLI opens. It is
+  never written to disk and never logged after the one intentional terminal print at startup.
+- CSRF is layered: a malicious page cannot read the token (the header value lives in `localStorage`
+  of another origin; the cookie is `HttpOnly` and `SameSite=Strict`), so it cannot pass the token
+  gate even if it could pass Origin. The origin rule and the token gate each fail closed
+  independently.
+- **Finding (fixed):** the origin rule accepted protocol-default ports 80/443, so another localhost
+  service (a common dev-server case) would count as same-origin for mutations. Not exploitable today
+  — the token gate still blocks it — but the rule no longer states a superset of the policy:
+  `verifyOrigin` now requires the exact bound port. Covered by new unit and integration tests.
+
+## 2. Browser session storage
+
+- Visible by default (`headless: false`); only the automated fixture tests pass `headless: true`.
+- Dedicated per-account profile: `<data>/browser-profiles/<sanitized-id>`, mode 0700, **outside the
+  database**. The account id is sanitized to a single safe path segment (`.`/`..`/separators
+  rejected) before it touches the filesystem.
+- The app never reads or writes cookies, storage, or passwords; the profile belongs to the browser
+  and is opaque to the application.
+- Explicit deletion: deleting an account closes its session and removes the profile directory;
+  `bun browser reset <account>` does the same standalone. Nothing is deleted implicitly.
+- On shutdown the app closes all windows and stops the agent, so no browser process is orphaned.
+- **Finding (fixed):** `POST /api/browser/start` accepted _any_ account id and would create a
+  profile directory plus a visible Chromium for an id that is not an account — orphan state the
+  account-deletion cleanup can never remove. The route now validates the account exists first (404
+  otherwise); `close`/`inspect` remain safe no-ops for unknown ids.
+
+## 3. SQLite persistence
+
+- All repositories use parameterized statements (`?` placeholders); the only interpolated SQL
+  fragments are static `?`-placeholder lists, enum-mapped column names, and a literal sort
+  direction. `LIKE` user input is escaped. No injection path.
+- WAL + `foreign_keys = ON` + `busy_timeout`; foreign keys and the `PRIVACY`-sensitive cascades are
+  enforced in the schema, not in code.
+- The database file is the app's most sensitive file (usernames, relationship structure, privacy
+  lists). It is created mode **0600** (new) inside the 0700 data directory — the directory is the
+  primary access boundary on POSIX; the file mode is defense in depth. Best-effort: on Windows there
+  are no POSIX permissions and the folder ACLs are the boundary.
+- The data directory is created 0700 on every start; the browser-profiles subdirectory likewise.
+
+## 4. Credential handling
+
+- The application **never** collects, enters, or touches Instagram credentials. There is no password
+  field anywhere; authentication is the user's manual act in the visible browser.
+- The export import parser consumed only `followers`/`following`, the Close Friends people file
+  when the export included it (`close_friend` entries, spec §13.5.5), and the optional `me`
+  record, from the official data export; messages, posts, and everything else were deliberately
+  ignored (minimal collection). **Historical — removed 2026-12-01 (ADR 0017):** the parser and
+  the upload endpoint are gone; the same minimal-collection principle now governs the browser
+  collection, which reads only the two lists.
+- Browser-adapter error messages are built non-sensitive and additionally redact anything resembling
+  `password`/`token`/`cookie`/`sessionid` before reaching the API or logs.
+- The session _cookie_ in the profile directory is inside the 0700 profile, owned by the browser,
+  and destroyed with the account.
+
+## 5. File access
+
+- Uploads: **historical — removed with the endpoint (2026-12-01, ADR 0017).** File names were
+  sanitized to a whitelisted single path segment; export bytes were parsed **in memory** and never
+  written to disk (only the import _record_ with the sanitized name was stored). The 512 MiB
+  request-body allowance that sized this path is gone; the cap is 16 MiB (ADR 0002, amended by
+  ADR 0017).
+- **Finding (fixed, then removed with the parser):** `unzipSync` decompresses into memory with no
+  bound on expansion, while the server's upload cap (512 MiB) limits the _compressed_ size — a
+  crafted archive could expand far beyond it and exhaust memory. The fix — extraction limits
+  (≤ 100,000 entries, ≤ 512 MiB total expanded, ≤ 64 MiB per file, a structured 400 otherwise) —
+  landed and was then removed with the parser and the upload endpoint on 2026-12-01 (ADR 0017):
+  the attack surface no longer exists.
+- Static serving: the SPA catch-all decodes, resolves, and rejects any path that escapes the build
+  directory; traversal vectors return 403. (Verified: `Bun.file` on a directory reports
+  `exists() === false`, so `/` falls through to `index.html` and directories can never be read as
+  files.)
+- CLI file commands (`data export`; the `import` command was removed with the export import,
+  ADR 0017) operate on user-supplied paths only, and `data delete` requires an explicit `--yes`.
+
+## 6. Logging
+
+- There is no request logging, no body logging, no header logging. The only server-side log line is
+  the 5xx error handler (`code + original error` to the terminal) — local diagnosis on the
+  operator's own machine.
+- Error _responses_ are generic for 5xx (no stack traces, no paths); application errors carry stable
+  codes and controlled messages.
+- The browser agent inherits the terminal's stderr; its messages are bounded (≤ 200 chars) and
+  contain at most a hostname. Nothing resembling a credential is ever logged (see §4 redaction).
+- The session token appears exactly once in output: the startup line that hands the URL to the user.
+
+## 7. Cross-account isolation
+
+- Every repository query is scoped by `account_id`; derived views (fans, mutual, not-following-back)
+  are computed per snapshot; lists, operations, imports, and snapshots all cascade from the account
+  on delete.
+- Profiles are a _global_ identity store (the same Instagram user may appear under several of the
+  user's accounts) and are referenced by foreign key `RESTRICT`, so they are never half-deleted.
+- Deleting an account cascades snapshots/operations/lists/imports in one transaction and removes the
+  browser profile (best-effort after the DB commit, which is the source of truth).
+- `assertActiveAccount` binds externally-facing operations to the account the client declares
+  active, and rejects a mismatch. It is deliberately _advisory_ (skipped when the client omits the
+  claim): with no executor wired, an operation without an active account can only move to
+  `awaiting_user_action` — no external action exists for it to mis-apply. The dashboard always sends
+  the claim. Since ADR 0013 a supervised executor exists, so an omitted claim is no longer harmless
+  in the absolute — but the run is bound to the operation's own account and is visible and stoppable
+  in that account's window, so a lying local client can at best trigger a visible, stoppable run in
+  the user's own window. Accepted for a single-user local app (see the accepted risks); revisit if
+  an authorized executor is introduced.
+
+## 8. Operation authorization
+
+- The operation state machine (`@instaanalyzer/domain`) is the only transition authority:
+  `transitionOperation` throws on illegal moves, and the HTTP layer maps that to 409
+  `OPERATION_CONFLICT`.
+- Preparation, confirmation, and result reporting are separate explicit endpoints; aggregate status
+  is _derived_ from items, never assumed, and `user_confirmed` vs `externally_verified` are never
+  conflated.
+- Preparation and confirmation **never** perform an external action: confirmation leads to
+  `awaiting_user_action`, and the only path to an action is the explicit execute step (ADR 0013, §9
+  below) or the user's own manual work plus a reported result. `getCapabilities` gates what the UI
+  offers: `user_guided` (no adapter), `supervised` (visible browser — the five account-changing
+  actions, ADR 0013/0014/0015), `unsupported` (post audience — no per-person control exists for
+  existing posts), and the reserved `authorized_api` branch for a future official API.
+- A **fifth** supervised action — the Close Friends apply (spec §13.5) — joins the four above
+  (ADR 0015, implemented; its census gate passed 2026-11-22, so the supervised mode stands, not
+  the prepare-and-guide fallback). Its security properties are §9's plus the whole-list
+  reconciliation properties of §10, with Close Friends specifics in §11.
+
+## 9. Supervised browser execution (ADR 0013, Phase 10)
+
+The execute path (`ExecuteOperationUseCase` + the agent's action methods) is the only code in the
+application that performs account-changing clicks. Its security properties:
+
+- **Consent is explicit and per-run.** A run starts only from `POST /:id/execute` — an action the
+  user takes from the operation screen after confirmation. Nothing is triggered by preparation,
+  confirmation, polling, or any other route. `assertActiveAccount` binds it to the declared account
+  (a mismatch is a 409).
+- **One visible run per account.** The agent keeps a single job per account; a second execute from a
+  sibling operation detects the foreign run, refuses (409), and rolls itself back to `paused` rather
+  than double-acting on the same account.
+- **The user can interrupt at any instant.** Closing the window stops the run (the agent watches the
+  context); "Stop run" cancels after the current item. The run is never unattended: it exists only
+  inside a window the user opened.
+- **Hard stop on challenge.** The ADR 0008 URL/text heuristic halts the run mid-list; verified work
+  is kept, the operation pauses, and the user must resolve the challenge in the window and resume
+  explicitly. There is no stealth, no CAPTCHA solving, no challenge retry, no retry of any failed
+  account-changing request, and no rate-limit evasion anywhere in the agent.
+- **Pacing and caps are safety bounds, not platform thresholds.** 1–3 s randomized per item
+  (2026-11-21, user-directed; 3–8 s before then — the randomization, not the range width, is the
+  anti-script property); 500-item hard cap per run (the use case truncates the batch and leaves
+  the rest for a resume; the inclusion pass is bounded on *changes* instead — §10). No copy in
+  the app claims these make the action "safe" for the account.
+- **No assumption of success (spec §12.5).** Every action is read back; a click whose read-back
+  still shows the old state is recorded `failed` with a "verify in the open window" message, and the
+  user may self-confirm it (`user_confirmed`). Verified read-backs are `externally_verified` — of
+  the UI state, not of an Instagram API acknowledgment.
+- **Profile navigation is identity-verified (ADR 0013 amendment, 2026-11-20).** Unfollow items
+  reach their profile through the standard global search box (type username, click the exact
+  result) when the box exists, and through the direct profile URL otherwise. Before the follow
+  toggle is ever touched, the landed page's URL handle is read back and must equal the item's
+  username — a search click that lands anywhere else (lookalike profile, sidebar link, redirect)
+  fails the item instead of acting on the wrong account. The search step itself is read-only
+  (focus, keystrokes, one result click) and its result rows are matched by exact username, never
+  by position or by the dropdown being non-empty (a no-match query renders suggestions, which are
+  never clicked).
+- **Bounded, redacted messages.** Agent error messages pass through the same redaction as the
+  collect flow (`password`/`token`/`cookie`/`sessionid` patterns, length-capped) before reaching the
+  API; per-item results carry the user's own usernames, which the local app already stores.
+- **No new trust surface.** The agent stays a stdio-only child process in the dedicated 0700 profile
+  (ADR 0008); the action methods add no ports, no credentials, no network endpoints.
+
+## 10. Story inclusion: the whole-list reconciliation (ADR 0014)
+
+The inclusion pass is the first supervised run whose side effects are **broader than its items**, so
+it gets its own pass here. The properties that make it safe are the same ones §9 enumerates
+(consent, visibility, stoppability, challenge-stop, read-back), with three inclusion-specific
+additions:
+
+- **The consent discloses the full blast radius before the run.** The target state is a pure
+  function of membership: whitelist member → visible, *every other follower → hidden*. The consent
+  text (generated from the capability descriptor — one source, ADR 0013) states that every follower
+  will be hidden, that the result applies to all future stories, and that non-followers cannot be
+  included. Nothing about the run is hidden from the user who started it.
+- **The run is bounded on both the work and the data.** At most 500 state changes per pass, 5000
+  whitelist members, and a 6-hour pass clock; a bound-stopped pass reports `done` with a resume hint
+  — it is never silently truncated into a false "completed". The per-item actions' 500-item cap does
+  not apply because the work is the rendered follower list, not the selection; the bound that
+  touches the platform is on *changes*, and that is what is capped.
+- **No click is ever blind.** A row whose state cannot be read is never clicked; a row that fails to
+  stick twice is excluded from further attempts (the list is re-read, never retried at a distance);
+  the page re-sorts on every commit, so each click re-locates its row at fresh pixels and the new
+  state is read back before the change is claimed. Per-member results are honest tiers
+  (`already_done` / `succeeded` / `failed` / `not_found`) — a member the page never shows resolves
+  `not_found` ("verify manually"), never a silent success.
+- **The pace is fast, and still variable.** Per the user's direction, the checkbox page is
+  checked at 1–3 s randomized per change; since 2026-11-21 the per-item profile actions run at
+  the same range, so the pass simply never shares a fixed cadence with anything. The
+  randomization is the pacing's safety property — a constant interval is what a script looks
+  like (spec §16.3) — so the range stays, never a fixed tick.
+
+The one correctness hazard of the complement shape — resuming with a _slice_ of the whitelist would
+silently re-hide the omitted members — is closed in the application layer: a resumed run always
+carries the complete list, and there is no code path that performs the complement on a partial
+whitelist.
+
+## 11. Close Friends apply: the whole-list reconciliation (ADR 0015)
+
+The Close Friends pass (`runCloseFriendsPass` in the agent, driven by
+`APPLY_CLOSE_FRIENDS_SELECTION`) reconciles the `accounts/close_friends/` page — a checklist of the
+people the account **follows**, with a hard 200-row render cap — to exactly the list's members.
+It carries all of §9's properties (consent, visibility, stoppability, per-iteration
+challenge/login hard-stop, redacted messages, no new trust surface) and §10's reconciliation
+properties, with these specifics:
+
+- **The consent discloses the full blast radius before the run.** The target state is a pure
+  function of membership: a rendered row in the list → keep, a rendered row not in the list →
+  remove, a member not rendered → add. The consent states that the list becomes exactly its N
+  members, that the people currently Close Friends who are not in the list will be removed —
+  named from the apply preview diff when the latest snapshot carries Close Friends data (legacy
+  export-era snapshots — browser collections have none, ADR 0015 point 4), with a
+  "current membership is unknown; the run reads the live page" note otherwise — and, the part
+  story inclusion lacked, that **existing content already shared to the Close Friends audience
+  changes audience** as a consequence. An empty list is applied only with a consent that says
+  *no one* will be a Close Friend afterwards.
+- **The run is bounded on the work and the data.** At most 500 state changes per pass, 5,000
+  whitelist members (the platform cap — refused at the three application entry points: create,
+  replace-members, and prepare — and re-checked in the agent's own start guard, so no caller can
+  bypass it), 5,000 removals, a 6-hour pass clock, and a 5,000-iteration scan guard; a
+  bound-stopped pass reports `done` with a resume hint and the unresolved counts — never a false
+  "completed". The 1–3 s randomized pace is the pass's own (the same deliberate split as the
+  inclusion pass), so it never shares a fixed cadence with the per-item actions.
+- **No click is ever blind, and the global search is identity-verified.** A row whose state cannot
+  be read is never clicked, and a row without a readable username is never a flip target. The
+  panel's search box is a *global* people search (it replaces the list with matches, unlike the
+  story page's in-list filter), and a result is clicked only on an **exact** normalized-username
+  match — never "first row", since the results can be arbitrary accounts; a silent no-match
+  (the page cannot render this person) and a box that is unavailable are distinct, and neither is
+  ever guessed at. After every change the row's state is read back (the commit re-sorts; a row
+  that left the DOM is re-found by one search), and a change that does not stick twice
+  stops being retried — a wedged member fails honestly with a "verify in the open window"
+  message, a wedged removal is reported unconfirmed, never assumed.
+- **Honest final accounting.** The pass ends by resolving every member (`succeeded` /
+  `already_done` / `failed` / `not_found`, the spec §12.5 tiers) and reports the removals in
+  three honest numbers: confirmed, unconfirmed ("verify in the open window"), and the count of
+  removals *beyond* the snapshot's point-in-time preview (legacy export-era snapshots; empty for
+  browser-only ones — ADR 0017) — the live list knew more than the preview did, and that is
+  exactly the blast radius the consent named.
+- **Empty and zero-item applies are legal and honest.** An account that follows nobody renders an
+  empty checklist (the ready gate requires the *heading*, not rows); applying an empty list
+  removes everyone and says so in the final message. Members the pass never reached because it
+  bound-stopped emit *nothing* — they stay pending until a resumed run, which carries the
+  complete whitelist, re-reconciles them (the §10 slice hazard, carried over).
+
+The page facts above are the live census of 2026-11-22 (the agent file header; feasibility
+§5.6); if the layout drifts, the pass degrades to honest `failed`/`not_found` results rather
+than acting on a misread page.
+
+## Accepted risks (documented, not fixed)
+
+| Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session token in the dashboard's `localStorage` | Required for the request header; per-startup token, single-user local app; the `HttpOnly` cookie is the refresh fallback. An XSS in our own served build would be the exposure path — the build is our own code, and the token dies with the server process.                                                                                                                                   |
+| 16 MiB request-body cap                              | Bounded self-DoS on the operator's own machine; the former 512 MiB export-upload allowance was removed with the import (ADR 0017) and no remaining endpoint needs more.                                                                                                                                                                                                                                                                                    |
+| Session cookie without `Max-Age`                | A long-lived local dashboard should not 401 on its own running server; a stale cookie after a restart simply fails verification and the gate re-captures from the URL.                                                                                                                                                                                                                         |
+| `deleteProfile` vs concurrent `launch` race     | A same-millisecond delete+start for one account from a local client can at worst surface a confusing error state; the DB row is the source of truth and the window is the user's.                                                                                                                                                                                                              |
+| Agent stderr visibility                         | Inherited by design (operator sees browser errors); messages are bounded and non-sensitive by construction.                                                                                                                                                                                                                                                                                    |
+| `assertActiveAccount` optional                  | See §7 — with the supervised executor the worst case is a visible, stoppable run in the user's own window on the user's own account; the dashboard always sends the claim.                                                                                                                                                                                                                     |
+| Account restriction during a supervised run     | The residual platform risk the user accepted in asking for action automation (ADR 0013). Mitigated, not eliminated: explicit per-run consent; every click visible in the user's own window; human pace; the first challenge halts the run and requires the user's review; stoppable at any time; the purely user-guided flow always remains available. No "safe rate" is claimed (spec §16.3). |
+| Story inclusion's global blast radius           | One inclusion run hides **every** follower of the account — a wider side effect than the per-item actions. Accepted because: the consent screen states exactly that before the run starts; the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change (member unhides and non-member hides alike) is read back before being claimed; and the outcome is reversible — the same page, or a re-run with a different list, reconciles idempotently (ADR 0014). |
+| Close Friends apply's list-wide blast radius    | One apply sets the account's **entire global** Close Friends list to exactly the list's members — and any content already shared to the Close Friends audience is re-scoped to the new membership immediately. Accepted because: the consent states exactly that before the run starts (the named removals from the export preview when available, a count otherwise); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change is read back, and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the outcome is re-reconcilable — a list seeded from the previous Close Friends snapshot state (§13.5.5) re-applied restores it (ADR 0015). |
+
+## Verification
+
+The Phase 9 fixes have automated coverage:
+
+- `local-auth.test.ts` — strict same-origin (including implicit-port and port-80 cases)
+- `app.test.ts` — integration: 403 for a foreign loopback-port origin; 404 for a browser start with
+  an unknown account
+- `database.test.ts` — file mode 0600 (POSIX-conditional)
+
+The Phase 10 supervised execution has automated coverage:
+
+- `packages/application/tests/execute-operation.test.ts` — consent, account binding, sibling-run
+  guard, 500-item cap, one-time absorption, challenge-pause, lost-job un-stick, cancel; inclusion
+  runs pass the complete (never sliced) whitelist, and resume carries it whole; Close Friends
+  runs map the whole list plus the known-removals set, a resumed run carries every member
+  (completed ones included), and an empty apply still starts a run (it clears the platform list)
+- `packages/application/tests/operations.test.ts` + `privacy.test.ts` — the 5,000 Close Friends
+  cap is refused (never truncated) at prepare and at create/replace-members, with both numbers
+  in the message
+- `packages/infrastructure/tests/supervised-management.test.ts` — capability descriptors and the
+  outcome mapping (verified success / already_done / challenge → awaiting_user / no session → failed
+  without polling)
+- `packages/infrastructure/tests/browser-session.test.ts` — real-Chromium action runs against
+  hermetic local fixtures: read-back verification, unverified → failed, 404 → failed, challenge →
+  restricted stop, login → not_logged_in, lazy-scroll search, cancel, window-closed → error,
+  500-item cap; whole-list inclusion reconciliation: complement targets, re-anchoring after the
+  page's re-sort, late hydration, bound-stop → resumable idempotent pass, whitelist cap,
+  challenge / login / cancel stops, honest never-appeared failures; whole-list Close Friends
+  reconciliation: the following-checklist ready gate, re-anchoring after the page's re-sort,
+  the global exact-match search for un-rendered targets (a silent no-match and a misread box are
+  never clicked), bound-stop → resumable idempotent pass, the 5,000 whitelist cap refused at
+  start, challenge / login / cancel stops, honest never-appeared and never-stuck failures, and
+  the removal accounting in the final message; and collect runs: own-profile navigation,
+  header-count read, count-click opening the list modal, lazy-scroll extraction, self-row
+  exclusion, header totals in the result, not-logged-in and challenge stops (self-skips when
+  Chromium is absent)
+- `apps/api/tests/app.test.ts` — the execute routes end to end (200/409/404/501, error-state relay,
+  capability reporting in all three modes, supervised inclusion descriptors, and a supervised
+  inclusion run settled from read-backs), plus the supervised Close Friends descriptors, the
+  5,000 cap as a structured 422, the `close_friend` entry kind (a legacy export fixture through
+  the ingest pipeline — ADR 0017), the current-Close-Friends seed source, and the apply preview diff
+
+Gate: `typecheck` 0, `lint` 0, `bun test` 413 pass / 0 fail, `build` OK.

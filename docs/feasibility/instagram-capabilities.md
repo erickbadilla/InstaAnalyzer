@@ -1,0 +1,527 @@
+# Instagram Platform Capabilities — Feasibility Matrix
+
+**Product:** InstaAnalyzer (local-first desktop app; Bun + Elysia + React + Playwright)
+**Prepared:** 2026-11-13 **Scope:** What Instagram officially allows a third-party application to
+read and do, and what it does not.
+
+---
+
+## ⚠️ Verification status — read first
+
+**Live verification was not possible during the preparation of this document.** The web research
+tooling (search and URL fetch) was continuously unavailable on 2026-11-13 due to a tool
+infrastructure failure (repeated timeouts; zero requests succeeded). Consequently:
+
+- Every claim below is labeled with one of:
+  - **[STABLE]** — long-standing official documentation, high confidence it has not materially
+    changed; still to be re-confirmed.
+  - **[NEEDS-VERIFICATION]** — known from prior official documentation, but the specific detail is
+    volatile (UI, export layout, API version) and must be re-confirmed against the live page before
+    implementation relies on it.
+  - **[UNVERIFIED]** — could not be confirmed from any official source available to this session; do
+    not build on it.
+- **No endpoint, selector, or field name in this document was invented.** Anything the application
+  will parse (e.g., export JSON fields) must be confirmed against a real, current Instagram export
+  produced by the user's own account before the import parser is finalized (2026-12-01, ADR 0017:
+  the import parser was removed with the official-export import — the export facts in this document
+  are retained for historical reference; the browser collection is the sole data path).
+- **Re-verification checklist:** see §8. Fetch every URL listed there when web access is restored,
+  and update the "Verified" cells accordingly.
+
+Classification semantics used in the matrix:
+
+| Classification                                | Meaning for this product                                                                                                                                          |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Officially supported                          | Available through an official API/integration with no material restriction.                                                                                       |
+| Officially supported with restrictions        | Instagram officially provides the capability, but with material constraints (account type, scope, product-level limits, or manual-only execution).                |
+| Supported through local data processing       | The app implements it locally from officially exported data or local computation; no external Instagram action is needed.                                         |
+| Available as native Instagram manual workflow | The user can do it manually in Instagram's own UI (web or app). The app may prepare, guide, and verify — but cannot execute it through any authorized automation. |
+| Unsupported                                   | Instagram provides no such capability in any form.                                                                                                                |
+| Requires additional authorization             | Requires a specific user grant or setup (e.g., developer app registration, business account) before it is available.                                              |
+
+---
+
+## 1. Feasibility matrix
+
+| #   | Feature                                                                   | Classification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Evidence (official doc)                                                                                                                                                                                                                                                                                                                                                | Verified                                                                                                                                    |
+| --- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| a   | Read follower list                                                        | **Supported through local data processing** — data source is the official "Download your information" export (an officially supported, restricted read path: point-in-time snapshot, asynchronous delivery). No official API exposes a follower _list_ (counts only, business accounts).                                                                                                                                                                                                                                                                                                                                  | Instagram Help Center: "Download your information" (`https://help.instagram.com/273933864637406` [NEEDS-VERIFICATION]); Meta for Developers: Instagram Platform (`https://developers.facebook.com/docs/instagram-platform` [STABLE]); Instagram API permissions list (`https://developers.facebook.com/docs/instagram-platform/permissions-list` [NEEDS-VERIFICATION]) | 2026-11-13 — capability absence [STABLE]; export layout/fields [NEEDS-VERIFICATION]. **2026-12-01 (ADR 0017)** — the app no longer consumes the export: browser collection is the sole data path (the export facts remain platform facts)                                                         |
+| b   | Read following list                                                       | **Supported through local data processing** — same as (a); the export's `following.json` is the only official list source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Same as (a).                                                                                                                                                                                                                                                                                                                                                           | 2026-11-13 — capability absence [STABLE]; export layout/fields [NEEDS-VERIFICATION]. **2026-12-01 (ADR 0017)** — the app no longer consumes the export: browser collection is the sole data path (the export facts remain platform facts)                                                         |
+| c   | Compute non-reciprocal relationships (not following back / fans / mutual) | **Supported through local data processing** — pure set algebra over imported snapshots; no external Instagram interaction required. No doc needed; this is application logic.                                                                                                                                                                                                                                                                                                                                                                                                                                             | n/a (local computation over data from (a)/(b)).                                                                                                                                                                                                                                                                                                                        | 2026-11-13 — [STABLE]                                                                                                                       |
+| d   | Individual unfollow                                                       | **Available as native Instagram manual workflow** — no official API performs unfollows (no such endpoint exists in any Instagram API [STABLE]). Native web flow: profile → "Unfollow" button. App may prepare/guide; automated execution is **not** authorized by any integration.                                                                                                                                                                                                                                                                                                                                        | Instagram Help Center: "How to unfollow someone" (Help Center topic [NEEDS-VERIFICATION — confirm current URL]); Instagram Terms of Use `https://help.instagram.com/581066165586110` [NEEDS-VERIFICATION]                                                                                                                                                              | 2026-11-13 — API absence [STABLE]; exact web flow details [NEEDS-VERIFICATION]                                                              |
+| e   | Batch unfollow                                                            | **Available as native Instagram manual workflow — one account at a time.** Instagram provides **no** bulk-unfollow UI and **no** bulk API. The app's batch capability is local preparation (selection, review, ordered queue) that the user then executes manually, one per action.                                                                                                                                                                                                                                                                                                                                       | Same as (d); absence of any bulk endpoint [STABLE].                                                                                                                                                                                                                                                                                                                    | 2026-11-13 — [STABLE] for API absence; web flow details [NEEDS-VERIFICATION]                                                                |
+| f   | Remove follower                                                           | **Officially supported with restrictions** — Instagram officially provides follower removal, **restricted to private accounts**, executed per-follower in the native UI; no API exists for it. App prepares/guides; automated execution not authorized.                                                                                                                                                                                                                                                                                                                                                                   | Instagram Help Center: "How to remove a follower / How to stop someone from following you" (topic [NEEDS-VERIFICATION]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]                                                                                                                                                                                        | 2026-11-13 — private-account restriction [STABLE]; exact web flow [NEEDS-VERIFICATION]                                                      |
+| g   | Hide story from selected people                                           | **Officially supported with restrictions** — official story-privacy control ("Hide story from…") exists in the product and maintains a **global** exclusion list applied to all future stories. No API. The standalone settings page (live-verified 2026-11-19, §5.1) lists **followers only** and **each row click commits immediately** (no Done bar in the pristine page); non-followers cannot be hidden this way. The story-composer audience modal is a separate, unverified flow. Because this global list is the only per-person story-privacy control, **story inclusion** is expressible as its complement — see (l).                                                                                                                                                                                                                   | Instagram Help Center: "Hide your story from specific people" (topic [NEEDS-VERIFICATION — confirm current URL]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]; live-page census 2026-11-19 (artifact in `packages/infrastructure/job-tmp/`)                                                                                                                                                                                                                      | 2026-11-13 — feature existence [STABLE]; 2026-11-19 — settings-page web UI semantics verified against the live product [STABLE until re-verified]                                          |
+| h   | Hide story from **all** followers                                         | **Unsupported** — there is no direct "hide from everyone" control (it would leave zero viewers). Closest official alternative: set the story audience to **Close Friends** (which hides stories from all non-Close-Friends followers) — that is a different, coarser operation.                                                                                                                                                                                                                                                                                                                                           | Instagram Help Center: story audience / Close Friends (topic [NEEDS-VERIFICATION]); absence of a per-story mass-exclusion control [STABLE]                                                                                                                                                                                                                             | 2026-11-13 — [STABLE]                                                                                                                       |
+| i   | Post/Reel audience restriction on **existing** content                    | **Officially supported with restrictions** — existing posts/Reels can be re-audience'd at the _level_ granularity: Public ↔ Private account ↔ Close Friends. **No per-person exclusion exists for existing posts/Reels.** Distinct mechanisms: _Restrict_ (per-person: hides their comments from others, DMs to Requests — does **not** hide your content) and _Block_ (per-person: hides **all** of your content from them).                                                                                                                                                                                             | Instagram Help Center: "How to change your audience / Close Friends" and "Restrict" articles (topics [NEEDS-VERIFICATION]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]                                                                                                                                                                                     | 2026-11-13 — audience-level switching [STABLE]; per-person exclusion absence [STABLE]; exact web Edit-UI path [NEEDS-VERIFICATION]          |
+| j   | Multi-account support                                                     | **Supported through local data processing** — application-level capability: independent per-account snapshots, privacy lists, operation history, and browser profiles. Each account's _data_ still flows through that account's official channels (data download per account).                                                                                                                                                                                                                                                                                                                                            | n/a (application capability); per-account data download as in (a).                                                                                                                                                                                                                                                                                                     | 2026-11-13 — [STABLE]                                                                                                                       |
+| k   | OAuth authentication                                                      | **Officially supported with restrictions** — user-level OAuth exists (Instagram Login / "Instagram API with Instagram Login" for any account; business accounts via Facebook/Instagram Login + Instagram Graph API). **However:** the grantable scopes cover profile info, media, and (business) engagement counts/comments/DMs/publishing only. **No scope grants follower/following lists, and no scope grants any relationship or privacy mutation.** OAuth therefore does **not** unblock this product's core features; it is at most a read channel for profile/media. App registration + review requirements apply. | Meta for Developers: Instagram Platform overview (`https://developers.facebook.com/docs/instagram-platform` [STABLE]); permissions list (`https://developers.facebook.com/docs/instagram-platform/permissions-list` [NEEDS-VERIFICATION]); Instagram Login product docs (`https://developers.facebook.com/docs/instagram-login` [NEEDS-VERIFICATION])                  | 2026-11-13 — scope coverage [NEEDS-VERIFICATION for the 2026 API generation]; no relationship-data scope [STABLE for all known generations] |
+| l   | Ensure specific people can see your stories (story **inclusion**)          | **Officially supported with restrictions — derived mechanism.** Instagram offers **no per-person "include" control**: story visibility is "all followers minus the global hidden list" of (g). Inclusion is therefore the **complement** of that list — hide every follower, then un-hide the included people. **Followers only** (non-followers cannot be included this way); the result is **global** (applies to all future stories). The app performs the complement as a supervised, human-paced, resumable whole-list reconciliation on the same settings page (ADR 0014) — the same page semantics as (g). | The mechanism is (g)'s; the absence of any include/whitelist control [STABLE — the product's story-privacy surface is the per-story audience level plus the single global hidden list]. | 2026-11-20 — complement derivation (product design, ADR 0014); underlying page semantics as (g) [STABLE until re-verified] |
+| m   | Close Friends list — read, add, remove (web page + export)                | **Officially supported with restrictions.** Instagram keeps **one global Close Friends list per account** — a whitelist defining the "Close Friends" audience level for content shared to it (membership does not affect content shared to "Followers"). It is managed in the standard web settings page (`accounts/close_friends/`), the **HTML export** contains a point-in-time Close Friends people page, and the list is capped (5,000 [NEEDS-VERIFICATION]). No API. **The web page layout is live-verified (census 2026-11-22, §5.6):** a checklist of the people the account FOLLOWS (per-row checkbox state; hard 200-row render cap — un-rendered targets are reached via the in-panel GLOBAL people search, which is not an in-list filter and can surface arbitrary accounts), immediate-commit affordance (no Done bar) — the ADR 0015 gate passes, and the app's Close Friends apply is a supervised, human-paced, resumable whole-list reconciliation on it (spec §13.5). | Instagram Help Center: "How to use Close Friends" (topic [NEEDS-VERIFICATION]); the import parser's fixtures already model the export's `connections/…/close_friends.html` (a fresh-export confirmation is on the §8 checklist). | 2026-11-21 — feature existence and audience-level semantics [STABLE]; list cap [NEEDS-VERIFICATION]; web-page layout [UNVERIFIED — census required]; export file [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-22 — web-page layout census complete [VERIFIED, §5.6]**: page composition = the following list (live followers-modal cross-check), 200-row RENDER cap [VERIFIED — the 5,000 membership cap remains [NEEDS-VERIFICATION], no on-page counter]; export file still [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-23 — the import parser now consumes the Close Friends file** (`close_friends.json` / `close_friends.html`, by basename; §4.2), so a fresh export is no longer a gate on the feature — only on the confidence of that one file's presence/shape |
+
+---
+
+## 2. Instagram Graph API — current state (Q1)
+
+### 2.1 API families
+
+| API                                    | Account requirement                                    | What a third-party app can access                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Instagram API with Instagram Login** | Any Instagram account (no business requirement)        | Read: user profile (id, username, profile picture), media list/detail, likes/comments counts on the user's **own** content. Follower/following **counts** may be exposed. **Never lists.** [STABLE for "no lists"; exact 2026 field set NEEDS-VERIFICATION]                                                                                          |
+| **Instagram Graph API** (business)     | Business/Creator account **linked to a Facebook Page** | Read: profile, `followers` (count), `follows` (count), media, comments, insights; write (scoped): publish content (`instagram_content_publish`), manage comments (`instagram_manage_comments`), Direct Messaging (`instagram_manage_messages`), ads (`ads_management`). **No relationship lists, no follow/unfollow, no privacy settings.** [STABLE] |
+| **Instagram Basic Display API**        | Any account (historically)                             | Was the old user-level read API (counts + media). **Retired/sunset** by Meta in favor of the Instagram Login-based API. Exact final shutdown date [NEEDS-VERIFICATION]. It never exposed lists either. [STABLE for "never lists"]                                                                                                                    |
+
+### 2.2 Critical answers
+
+- **Follower/following _lists_ via any official API: NO.** Across every known API generation (Basic
+  Display, Business Graph API, the newer Instagram Login-based API) the platform has exposed
+  follower/following **counts** at most — never the lists. The only official channel for the lists
+  is the **user data download** (§4). [STABLE]
+- **Unfollow / remove-follower via API: NO such endpoints exist.** [STABLE]
+- **Hide-story / audience changes via API: NO such endpoints exist.** The Content Publishing API can
+  publish/delete content (business accounts) but has no audience or privacy parameter. [STABLE]
+- **Permissions that do exist (Business Graph API):** `instagram_basic`,
+  `instagram_manage_comments`, `instagram_manage_messages`, `instagram_content_publish`,
+  `ads_management` / `ads_read`, plus Facebook Page permissions required for the linked Page.
+  [STABLE; current list NEEDS-VERIFICATION]
+- **Practical consequence for this product:** the Graph API is **not** the data backbone for
+  relationship analytics or for any write action. The official data backbone is the **data
+  download** (§4). OAuth (§3) is a secondary read channel only.
+
+---
+
+## 3. Instagram OAuth for user accounts (Q2)
+
+- **Flow:** Instagram/Facebook Login OAuth (authorization-code flow). For the current user-account
+  API generation, the documented flow uses Instagram Login; the exact authorization URL, scope
+  strings, and Graph API version for 2026 are [NEEDS-VERIFICATION]. [Historically stable:
+  `https://www.facebook.com/v{ver}/dialog/oauth` or the Instagram-native login; confirm current
+  form.]
+- **Scopes / permission coverage:**
+  - User-level (Instagram Login-based): profile, own media, engagement counts.
+  - Business-level: `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`,
+    `instagram_content_publish`, `ads_management`, plus Page permissions. [NEEDS-VERIFICATION for
+    2026]
+- **Is there ANY officially authorized path for account relationship data (followers/following
+  lists)? NO.** No OAuth scope in any known generation grants relationship data. [STABLE]
+- **Product implication:** do not design the app around OAuth as the primary integration. If
+  included at all, OAuth should be an _optional, read-only_ channel (profile + media metadata),
+  clearly documented as insufficient for the core relationship/privacy features, and it requires
+  Meta developer-app registration and review. The primary read channel is the data download.
+
+---
+
+## 4. Instagram data download — "Download your information" (Q3)
+
+### 4.1 Where it is requested
+
+- **Web (documented path):** Instagram.com → profile → **≡ (menu) → "Settings and privacy" →
+  "Download your information"** (managed through Meta's Accounts Center) → select the Instagram
+  account → **Request a download** → choose _Full copy_ or _Some of your information_ → choose date
+  range (all time / custom) → choose format (**HTML** or **JSON**) → request. [NEEDS-VERIFICATION
+  for 2026 menu labels]
+- **Official Help Center article:** "How to download a copy of your information" —
+  `https://help.instagram.com/273933864637406` [NEEDS-VERIFICATION — confirm this ID is still the
+  canonical article].
+- **Delivery:** asynchronous — a download link is sent by e-mail once the export is ready (typically
+  within hours; Meta documents that it can take up to ~2 days). The link is **time-limited**
+  (commonly ~30 days; [NEEDS-VERIFICATION]). The download is a **ZIP archive**.
+
+### 4.2 Export structure and exact JSON fields
+
+**Record-level fields** — widely documented across the classic export format [STABLE for field
+names; re-verify against a fresh 2026 export]:
+
+`followers.json` and `following.json` share the same shape:
+
+```json
+{
+  "title": "Followers",
+  "media": [
+    {
+      "username": "some_user",
+      "full_name": "Some User",
+      "profile_pic": "https://scontent.cdninstagram.com/t51.2885-19/…/s150x150.jpg",
+      "id": "15144940829",
+      "type": "profile",
+      "timestamp": 1590000000
+    }
+  ]
+}
+```
+
+| Field         | Meaning                                                                                 | Confidence                                                          |
+| ------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `username`    | Current username (lower-case as delivered)                                              | High — but **not** a stable key across renames                      |
+| `full_name`   | Display name; may be absent/empty                                                       | High                                                                |
+| `profile_pic` | CDN URL; **signed and expiring** — do not persist as identity                           | High (signed-URL nature); exact host/path format NEEDS-VERIFICATION |
+| `id`          | Numeric Instagram user ID — **stable across username changes; use as the identity key** | High                                                                |
+| `type`        | `"profile"` in follower/following files                                                 | Medium [NEEDS-VERIFICATION]                                         |
+| `timestamp`   | Capture timestamp (epoch seconds)                                                       | Medium [NEEDS-VERIFICATION]                                         |
+
+**Top-level archive layout:** historically the ZIP contained a folder (classic name:
+`your instagram/`) holding `followers.json`, `following.json`, `media.json`, `profile.json`,
+`tagged.json`, `videos.json`, a `messages/` area, etc. **Meta has reorganized export layouts before;
+the exact 2026 folder structure is [NEEDS-VERIFICATION].** The import parser must be written
+tolerant of layout changes (locate `followers.json`/`following.json` by filename recursively,
+validate shape, fail with a clear error otherwise).
+
+Other files relevant to this product: `media.json` (own posts), `profile.json` (own account),
+`videos.json`, `tagged.json` [NEEDS-VERIFICATION for presence in 2026]. Also relevant to the
+Close Friends feature (spec §13.5): the **HTML** export's connections area has historically
+included a Close Friends people page (`close_friends.html`, in `connections/followers_and_
+following/`); its presence and shape in the 2026 layout are [NEEDS-VERIFICATION] (§8, item 14).
+**The parser now consumes the file** (2026-11-23): it locates `close_friends.json` /
+`close_friends.html` (including `close_friends_N.html`) by basename anywhere in the archive and
+extracts them as `close_friend` entries — absence is a no-op, so an export whose layout no longer
+includes the file imports cleanly without a Close Friends section.
+
+### 4.3 Known limitations
+
+- **Point-in-time snapshot:** the export reflects account state at the moment the export is produced
+  — it is **current, not historical**. Time series (spec §11) require repeated downloads. [STABLE]
+- **Asynchronous + link expiry:** data may already be stale by the time the user downloads it; the
+  UI must display the snapshot timestamp and warn about staleness. [STABLE for async; expiry window
+  NEEDS-VERIFICATION]
+- **Completeness:** no known cap on the number of follower/following entries in the export
+  [NEEDS-VERIFICATION — assume complete, verify with a large account].
+- **Deleted/deactivated accounts:** expected to disappear from lists on later exports
+  [NEEDS-VERIFICATION]; the app must treat entries missing between snapshots as "deleted or no
+  longer following" (indistinguishable without further data).
+- **Identity:** use the numeric `id`, not username, as the primary key (usernames change).
+
+---
+
+## 5. Instagram Web UI behaviors (Q4)
+
+> All web-UI details below are **[NEEDS-VERIFICATION]** for 2026 (UIs change frequently). Feature
+> _existence_ is [STABLE]. These describe the documented/known behavior as of the last time these
+> flows were confirmed against official documentation; each must be re-confirmed before any
+> Playwright page-adapter depends on it. Do not hardcode selectors from memory.
+
+### 5.1 "Hide story from…" (story privacy)
+
+> The standalone **settings page** was verified against the live product on
+> **2026-11-19** (read-only census; HTML artifact:
+> `packages/infrastructure/job-tmp/hidestory.html`). The page ships in the
+> obfuscated **"wbloks"** class layout — never key selectors off `wbloks_*`
+> names; match by structure (inline styles, roles, aria-labels, icon-mask
+> tokens), the way the agent's probes do. The story-composer audience modal
+> is a **separate, unverified** flow.
+
+- **Location (web):** direct URL `https://www.instagram.com/accounts/hide_story_and_live_from/`
+  (also reachable via Settings → Privacy → Story → "Hide story from").
+- **List content:** the page lists the account's **followers** (census: 90
+  hidden + 67 visible rows). People who do **not** follow the account are
+  **absent from the list** — they cannot be hidden from stories through this
+  page. The agent reports them as `not_found`, never as a success.
+- **Row structure:** each row is a clickable `div` (inline
+  `pointer-events: auto; cursor: pointer; justify-content: space-between`).
+  The username is a **bold `<span>`** (font-weight 600) — **not** a link.
+  The row's right side is a `div[role="button"][aria-label="Toggle checkbox"]`;
+  the **row**, not the toggle, is the click target (the toggle carries
+  `pointer-events: none`).
+- **Hidden-state rendering:** the toggle paints its state icon via a CSS mask
+  whose URL encodes the state: `…circle-check__filled__24-4x…` with indigo
+  `rgb(74,93,249)` = **hidden**; `…circle__outline__24-4x…` with gray
+  `rgb(219,219,219)` = **visible**. Any other mask = unknown → treat the
+  state as unread, not as visible.
+- **Save semantics:** the pristine page has **no Done/Save control** (census:
+  zero Done/Save/Confirm buttons) — **each row click commits immediately**.
+  The agent's Done-bar probe is a fallback for layouts where a commit bar
+  appears, not the primary path.
+- **Search:** the page has `input[placeholder="Search"]` boxes (top bar and
+  in-list); the in-list box filters rows live. Filtering to **zero rows** is
+  how the agent distinguishes "not a follower" from "not scrolled into view
+  yet".
+- **Lazy loading + shell race:** rows hydrate **~3.5 s after
+  `domcontentloaded`** (0 → ~52 rows) and the list lazy-loads on scroll.
+  Every read needs a bounded wait; the agent polls instead of one-shot reads.
+- **Scope of effect:** the hidden list is **global** — it applies to **all
+  future stories**. There is no documented per-story individual-exclusion list
+  separate from the global one. [NEEDS-VERIFICATION for per-story nuance]
+
+### 5.2 Unfollowing (web)
+
+- **Flow:** open the other person's **profile** → click the **"Following"** button → it changes to
+  **"Follow"**. Alternative: own profile → **Following** count → grid → open a profile → Unfollow.
+  Since 2026-11-20 the agent reaches the profile through the **global search box** when available
+  (§5.5): type the username, click the exact result, route client-side — no document reload per
+  item. The button click and its read-back are unchanged (§5.2 below; ADR 0013).
+- **Confirmation:** the web action is immediate; no confirmation dialog is documented
+  [NEEDS-VERIFICATION]. No notification is sent to the unfollowed account. [STABLE]
+- **Limits:** Instagram enforces unpublished per-period action limits on follow/unfollow activity;
+  no official numbers are published. Do not invent thresholds. [STABLE]
+
+### 5.5 Global search box and results (web)
+
+> Verified against the live product on **2026-11-20** (read-only census in the user's own
+> session; artifacts: `packages/infrastructure/job-tmp/probe-searchbox-*.mjs` + screenshots).
+> The modern ("wbloks-era") web layout — never key selectors off obfuscated class names.
+
+- **Entry point:** feed and profile pages show **no search text box** — only the
+  magnifying-glass icon in the left sidebar (`svg[aria-label="Search"]` inside a clickable
+  ancestor). Clicking the icon reveals the real top-bar
+  `<input placeholder="Search" aria-label="Search input">` (~y=24, ~524 px wide).
+- **Persistence:** the revealed input **survives client-side (SPA) navigations** and is gone
+  again after a full document reload. The agent's fast path exploits this: after the first item
+  the box is already open, so the next item just re-focuses and types.
+- **Results:** typing fires a network search (~624 ms in the census); the dropdown appears below
+  the box (rows ~524×60; each row an avatar link + username link, both `href="/username/"`, the
+  row is the clickable unit). The **exact match ranks first**, immediately followed by
+  **lookalikes** (`erickbadilla_` → `erick__badilla`, `erick_badilla`, …) — results must be
+  matched by exact username, never by position.
+- **No match ≠ empty:** a query matching nobody renders **suggestions** (people you follow),
+  never an empty list. "The dropdown is non-empty" is therefore *not* a success signal; only an
+  exact-username row is. The agent waits (bounded) for an exact row and otherwise falls back to
+  the direct profile URL (ADR 0013 amendment).
+- **Navigation kind:** clicking a result is a **client-side route** (URL flipped ~22 ms after
+  the click; a window flag survived it — no document reload). This is the speed win over a full
+  `page.goto` per item.
+- **Region hazard:** the left sidebar's own profile link shares a result's href and is
+  full-height; a loose row-climb latched onto it and mis-navigated during the census. The agent
+  restricts result rows to the dropdown region (below the top bar, right of the sidebar) and
+  re-verifies the landed URL's first path segment against the intended handle before any
+  account-changing gesture (spec §12.5).
+
+### 5.3 Removing a follower (web)
+
+- **Requirement:** the account must be **private**. Public accounts cannot remove followers (they
+  can only block). [STABLE]
+- **Flow (web):** own profile → **Followers** count → list of followers → select a person →
+  **Remove**; a settings path (Accounts → Privacy → "Remove followers") also exists
+  [NEEDS-VERIFICATION for current layout].
+- **Effect:** the person is removed; they can only follow again if you approve their request
+  (private account). [STABLE]
+
+### 5.4 Post / Reel audience for EXISTING content
+
+- **What exists (web, edit flow):** post or Reel → **⋯ → Edit** → audience selector with **Public**,
+  **Private account**, **Close Friends** [NEEDS-VERIFICATION for exact 2026 UI]. This is the only
+  per-post audience control: it switches the whole audience level.
+- **What does NOT exist:** hiding an existing post/Reel from _specific individuals_. [STABLE]
+- **Adjacent, distinct mechanisms (do not conflate):**
+  - **Close Friends:** list-based audience level (a post/Reel/story shared to CF is visible to CF
+    members only — it is _not_ "everyone except X").
+  - **Restrict** (Settings → Privacy → Interactions): per-person; the restricted person still sees
+    your content, but their comments are visible only to them and DMs route to Requests. Does
+    **not** hide your posts.
+  - **Block:** per-person; hides **all** of your content (posts, Reels, stories) from the blocked
+    person and vice versa. The only way to make a specific person see nothing.
+- **Story audience:** Followers / Close Friends / (global) hidden list — as §5.1.
+
+### 5.6 Close Friends list page (`accounts/close_friends`)
+
+> **Live-verified by read-only census 2026-11-22** (ADR 0015, Phase 11 step 1; the account's own
+> logged-in session, no account-changing click). The agent file header carries the same census.
+> What a read-only census CANNOT verify: row-click commit semantics and the in-panel search's
+> settling behavior — the supervised flow's per-click read-backs cover the former live.
+
+- **Location (web):** `https://www.instagram.com/accounts/close_friends/` (also reachable via
+  Settings → Privacy → Close Friends). Live-verified.
+- **Semantics:** the account's **single global Close Friends list** — a whitelist defining the
+  "Close Friends" audience level for content shared to it (stories, posts, Reels). Membership
+  does not affect content shared to "Followers".
+- **Cap:** the list holds at most **5,000** people [NEEDS-VERIFICATION — the page shows NO
+  counter; the app enforces 5,000 as a local rule].
+- **What the page actually is (census 2026-11-22):** a **checklist of the people the account
+  follows** — Close Friends is the platform's whitelist over the *following* list (the
+  long-standing web model: you make Close Friends the people you follow), NOT the followers
+  list. Verified two ways the same day: the 200 rendered rows were 199 in the account's
+  following snapshot (the 1 outlier is a follow made after that snapshot; it follows back to
+  nobody — it is one-way either way), and against the account's **live followers modal** (212
+  rows, the collect's stock read) the page overlaps by 158 — 42 page rows are one-way
+  follows (press/public accounts), 54 real followers are absent from the page, and ZERO page
+  rows are followers the account does not follow. (The mobile app's Close Friends picker is
+  follower-based; the web settings page is a different surface and follows the older model —
+  a user who formed their expectation in the app can be surprised by this.)
+- **Render cap: AT MOST 200 rows (2026-11-22, verified).** The account follows 237; the page
+  renders 200 rows (634×60 each: avatar, BOLD username span — NOT a link —, gray display
+  name, a 24px `role="button"` "Toggle checkbox" circle at the row's right) and NOTHING loads
+  the remainder: the settings panel scrolls in an inner app-shell div (NOT the window — window
+  scroll APIs no-op on settings pages), and scrolling that container to the bottom (scrollTop
+  11,521 of 12,421) twice changes nothing — no spinner, no load-more affordance, count stable
+  at 200. So the 37 followed accounts beyond the cap never render as rows. The reconciliation
+  must route ANY target the rendered 200 omits — a member to add OR a current CF member to
+  remove in the un-rendered tail — through the exact-username search fallback below; on a
+  large account (thousands followed) most of the list lives there. Same wbloks layout family
+  as "Hide story from" (§5.1) — the same affordances, a DIFFERENT state.
+- **State encoding:** the circle's icon-mask token: `circle-check__filled` (indigo background)
+  = **IS** a Close Friend; `circle__outline` (gray) = is not.
+- **The "add" flow:** making someone a Close Friend is CHECKING their row. For a person whose
+  row does not render (past the 200 shown), the panel's Search box reaches them — but the box
+  is a **GLOBAL people search, not an in-list filter** (unlike the "Hide story from" page's
+  box): typing debounces ~0.5 s, the list unmounts to a spinner (~1–3 s), then matches render
+  from the whole platform — the census query for the followed top row's username returned 46
+  rows (the exact match first, then lookalikes such as mpriscilla845 / mpriscilla.ribeiro,
+  none of them followers of the account). A no-match query settles to a SILENT EMPTY list (0
+  rows, no spinner, no "no results" text); clearing (Ctrl+A, Delete) runs the same debounce →
+  spinner and restores the full list (~1.5 s). Because the results can be arbitrary global
+  accounts, a search-result row is clicked only on an EXACT username match, with the row's
+  username read back after the click; in the unfiltered list, every row is a followed
+  account, and row re-finding after a re-render is a RE-SCAN, never the search box.
+- **Remove affordance / commit semantics:** unchecking the circle; the pristine page renders NO
+  Done/Save bar, and the subtitle ("We don't send notifications when you edit your close
+  friends list") states no commit bar exists — consistent with the wbloks immediate-commit
+  pattern (§5.1). The census never clicks a row; the supervised flow's read-back confirms.
+- **No cap display** on the page (no "N of 5,000" counter found in the census).
+- **Hydration:** rows + search box rendered ~2 s after domcontentloaded on the census run (the
+  §5.1 ~3.5 s story-page figure is a typical, not a maximum — bounded poll, never one-shot).
+- **Members who no longer follow the account:** indistinguishable in the census (a CF
+  non-follower would render like any other row); the reconciliation's target function (in list →
+  keep, not in list → uncheck) covers both cases.
+- **In-panel search lifecycle (follow-up probes 2026-11-22):** the first census's final state
+  (a list-area LOADING SPINNER after a no-match query + clear) is explained: every keystroke
+  sequence — a matching query, a no-match query, or a clear — debounces ~0.5 s, swaps the list
+  for a spinner, and re-fetches. Settled states: the filtered result (the census's match query
+  settled to 46 global rows at ~3.5 s) or a silent empty list (no-match: 0 rows, no message
+  text); a clear restores the full list in ~1.5 s. Bounded polls with a ~15 s deadline cover
+  the observed range.
+
+---
+
+## 6. Platform automation restrictions (Q5)
+
+### 6.1 Terms of Service
+
+- **Instagram Terms of Use:** `https://help.instagram.com/581066165586110` [NEEDS-VERIFICATION —
+  confirm current URL/wording]. The ToS contains a **Restrictions** section prohibiting, among other
+  things, using **automated means** (bots, scrapers, automated access) to access or collect
+  information from Instagram, and accessing the service in ways not expressly authorized. [Exact
+  current wording NEEDS-VERIFICATION; the prohibition of automated collection is a long-standing,
+  stable clause.]
+- **Meta developer terms** additionally constrain Graph API usage to documented, approved purposes —
+  and since no relationship/privacy endpoints exist, there is simply no API surface to use for this
+  product's actions.
+
+### 6.2 Documented enforcement behavior
+
+- **Login verification challenges** ("suspicious login" / "unusual activity" prompts) triggered by
+  unfamiliar environments, rapid activity, or pattern anomalies. [STABLE — widely documented by
+  Meta's own Help Center in the context of security.]
+- **Temporary action restrictions** (follow/unfollow/send-message caps) and **account
+  restriction/disabling** for repeated violations. No official numeric thresholds are published —
+  **do not invent them** (spec §16.3).
+- **There is NO official statement authorizing third-party automation of a user's own browser
+  session** (e.g., Playwright). Absence of authorization + the ToS automated-access clause is the
+  governing constraint: automation of account-changing actions is at the user's own risk and is
+  **out of scope for authorized behavior** in this product.
+
+### 6.3 Safe posture for a Playwright-based visible browser
+
+The browser integration (spec §16) must implement **all** of the following:
+
+1. **Visible browser, real user login.** The user types their own credentials into Instagram's own
+   login page inside the visible window. The app never stores, types, intercepts, or harvests
+   credentials or session cookies.
+2. **Dedicated, user-owned browser profile** per Instagram account; profiles are the user's,
+   inspectable and deletable by the user; no remote debugging endpoints exposed.
+3. **No stealth, no spoofing, no evasion:** no fingerprint spoofing, no CAPTCHA solving, no
+   challenge bypass, no proxy rotation, no rate-limit circumvention, no unattended account-changing
+   loops.
+4. **User-initiated, human-paced actions only.** The app's role for external actions is: navigate
+   the user to the right page, display the prepared list, let the user perform the action (or
+   explicitly drive a single, confirmed action with the user watching and the ability to intervene —
+   and even then this is a risk the user accepts, not an authorized capability), then stop.
+5. **Hard stop on any challenge.** If Instagram shows a verification challenge, a "suspicious
+   activity" interstitial, a rate-limit notice, or an unexpected page: stop the workflow, surface
+   it, require explicit user review before continuing.
+6. **No completion claims without evidence.** A click is not a verified result. External state is
+   only re-confirmed through the next official data download or through read-only page inspection
+   explicitly shown to the user (spec §12.5 states).
+7. **Rate conservatism as a user setting, not a guarantee.** The user may set spacing between
+   actions; the app must document that this _reduces_ but cannot _eliminate_ enforcement risk, and
+   must never promise account safety.
+
+---
+
+## 7. Blockers and product implications
+
+1. **B1 — No official read path for live relationship lists.** Only the data download provides them
+   (point-in-time, async, stale-prone). Consequence: relationship analytics are snapshot-based by
+   design; the UI must make staleness explicit (spec §11.4 already requires this). "Live" list views
+   would require un-authorized automation → **do not build them as core features.**
+2. **B2 — No authorized write path for any external action** (unfollow, remove-follower, story
+   privacy, audience). All mutations are **native manual workflows**. ~~The entire feature set
+   must be built as prepare → review → guide user → record → re-verify.~~ **Superseded in part by
+   [ADR 0013](../adr/0013-supervised-visible-execution.md):** unfollow, remove-follower, story
+   hiding, and story inclusion (ADR 0014) now also run as **supervised, visible, per-run-consented**
+   actions the user starts and can stop — at the user's own platform risk, disclosed, not
+   authorized. Post audience remains the pure prepare → review → guide → record → re-verify flow.
+   The platform fact (no authorized write path) stands unchanged.
+3. **B3 — No bulk operations exist natively.** Batch unfollow / batch removal / mass story hiding
+   can only be _prepared locally_; execution is serial and manual. Set user expectations accordingly
+   (this is a core UX message, not an edge case).
+4. **B4 — "Hide story from all followers" (spec §13) is Unsupported as stated.** Closest official
+   behavior: switch the story audience to **Close Friends** (hides stories from all non-CF
+   followers). Implement that as a documented alternative with clear disclosure that it is a
+   different, coarser operation.
+5. **B5 — Existing posts/Reels cannot be excluded per person.** Disclose plainly; offer the real
+   controls (audience-level switch, Restrict, Block) with accurate semantics.
+6. **B6 — OAuth is a dead end for this product's core.** It grants no relationship data and no
+   mutations. Recommend: implement the data-download import as the primary channel; treat OAuth as
+   an optional future read-only channel (profile/media) — do not invest in app review now.
+7. **B7 — ToS automation risk is real and unmanaged by design.** Playwright is confined to
+   navigation, guidance, read-only inspection, and user-watched single actions with hard-stop on
+   challenges (§6.3). No stealth, ever.
+
+---
+
+## 8. Re-verification checklist (run when web access is restored)
+
+Fetch each URL; confirm; then update the "Verified" cells and replace [NEEDS-VERIFICATION] markers.
+Suggested search terms in parentheses.
+
+1. `https://developers.facebook.com/docs/instagram-platform` — current API families, account
+   requirements, what the Instagram-Login-based API exposes (incl. whether `followers.count`-style
+   fields apply to non-business accounts). ("Instagram API with Instagram Login")
+2. `https://developers.facebook.com/docs/developers/permissions-list?product=instagram` (or the
+   Instagram permissions page) — exact current permission names and coverage.
+3. `https://developers.facebook.com/docs/instagram-login` — current user-level OAuth flow, scopes,
+   app review requirements.
+4. Instagram Basic Display API retirement notice — exact sunset date/behavior.
+5. `https://help.instagram.com/273933864637406` — current "Download your information" procedure:
+   menu path, format options, delivery time, link expiry window.
+6. Produce a **fresh real export** from a test account and confirm: ZIP layout, `followers.json` /
+   `following.json` presence and shape, all record fields (§4.2 table), whether
+   `id`/`timestamp`/`type` are present, completeness on a large list.
+7. Instagram Help Center: story privacy ("Hide your story from specific people") — only the
+   **story-composer audience modal** remains to verify (the standalone settings page was
+   live-verified 2026-11-19, §5.1): modal path, multi-select, Done/save button, global vs
+   per-story effect.
+8. Instagram Help Center: "How to unfollow someone" — current web flow, confirmations.
+9. Instagram Help Center: removing a follower / stopping someone from following — private account
+   requirement, current web flow.
+10. Instagram Help Center: post/Reel audience editing, Close Friends, Restrict, Block — current web
+    flows and semantics for **existing** content.
+11. `https://help.instagram.com/581066165586110` (Instagram Terms of Use) — current automated-access
+    / scraping prohibition wording and any statements about third-party automation of user sessions.
+12. Search: Meta official statements on browser automation / Playwright / "automated access"
+    enforcement (login challenges, temporary locks) — to firm up §6.2.
+13. `https://www.instagram.com/accounts/close_friends/` — live census per §5.6 (row structure,
+    remove affordance, add flow, commit semantics, cap display, re-sort, hydration). This gates
+    ADR 0015's execution mode (supervised apply vs. prepare-and-guide fallback).
+14. Produce a **fresh real export** and confirm the Close Friends people file: presence, path
+    (`connections/followers_and_following/close_friends.html`?), and shape (§4.2) — before the
+    import parser consumes it (spec §13.5.5).
+
+---
+
+## 9. Source list
+
+Official documentation referenced (all URLs to be re-confirmed per §8):
+
+- Meta for Developers — Instagram Platform:
+  `https://developers.facebook.com/docs/instagram-platform`
+- Meta for Developers — Instagram permissions:
+  `https://developers.facebook.com/docs/instagram-platform/permissions-list`
+- Meta for Developers — Instagram Login: `https://developers.facebook.com/docs/instagram-login`
+- Instagram Help Center — Download your information: `https://help.instagram.com/273933864637406`
+- Instagram Help Center — Terms of Use: `https://help.instagram.com/581066165586110`
+- Instagram Help Center — story privacy / unfollow / remove-follower / audience & Close Friends /
+  Restrict / Block articles (topics; current URLs to be confirmed)
+- Instagram Web UI flows as documented in the Help Center (see §5)
+
+_No unofficial scraping guides were used as evidence. Where a detail could not be confirmed from
+official sources in this session, it is marked [NEEDS-VERIFICATION] or [UNVERIFIED] rather than
+asserted._

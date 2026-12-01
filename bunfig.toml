@@ -1,0 +1,16 @@
+# Workspace-wide test configuration.
+#
+# The dashboard's DOM globals (happy-dom) are registered from the host realm
+# via a preload script: `bun test` evaluates test files in an isolated global
+# object, while `node_modules` CommonJS packages (notably
+# `@testing-library/dom`, which decides at load time whether a global
+# `document` exists) run in the host realm. A plain `import "./setup"` inside
+# a test file is therefore not seen by those packages — the preload is what
+# makes the DOM visible to them.
+#
+# The preload is harmless to the backend packages: their tests simply never
+# touch the extra globals. (When running `bun test` from within
+# apps/dashboard, that package's own bunfig.toml provides the same preload
+# with a path relative to it.)
+[test]
+preload = ["./apps/dashboard/tests/setup.ts"]
