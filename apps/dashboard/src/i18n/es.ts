@@ -1,0 +1,355 @@
+import type { MsgKey } from "./en";
+
+/**
+ * Spanish catalog. Typed as `Record<MsgKey, string>` so the compiler
+ * enforces parity with the English catalog (every key, no extras).
+ */
+export const es: Record<MsgKey, string> = {
+  // App / navigation
+  "app.name": "InstaAnalyzer",
+  "app.tagline": "Analítica local-first de seguidores y privacidad",
+  "nav.dashboard": "Panel",
+  "nav.relationships": "Relaciones",
+  "nav.snapshots": "Instantáneas",
+  "nav.movement": "Movimiento",
+  "nav.operations": "Operaciones",
+  "nav.privacy": "Listas de privacidad",
+  "nav.accounts": "Cuentas",
+  "nav.browser": "Navegador",
+  "nav.settings": "Ajustes",
+
+  // Session gate
+  "gate.title": "Sesión requerida",
+  "gate.body":
+    "Este panel necesita un token de sesión que se genera cada vez que arranca el servidor local. Abre la aplicación desde tu terminal:",
+  "gate.hint":
+    "Tu navegador abrirá el panel con el token. Las credenciales de Instagram nunca entran en esta herramienta.",
+  "gate.tryAgain": "Lo abrí — recargar",
+
+  // Common
+  "common.loading": "Cargando…",
+  "common.retry": "Reintentar",
+  "common.cancel": "Cancelar",
+  "common.confirm": "Confirmar",
+  "common.save": "Guardar",
+  "common.delete": "Eliminar",
+  "common.close": "Cerrar",
+  "common.create": "Crear",
+  "common.edit": "Editar",
+  "common.search": "Buscar…",
+  "common.all": "Todas",
+  "common.previous": "Anterior",
+  "common.next": "Siguiente",
+  "common.pageOf": "Página {page} de {pages}",
+  "common.selected": "{count} seleccionados",
+  "common.updatedAt": "Actualizado {when}",
+  "common.capturedAt": "Capturado {when}",
+  "common.error": "Algo salió mal",
+  "common.dataStale":
+    "Este dato fue capturado {when} — puede estar desactualizado. Vuelve a obtenerlo del navegador para actualizarlo.",
+
+  // Dashboard
+  "dash.title": "Resumen",
+  "dash.latestSnapshot": "Última instantánea",
+  "dash.recentSnapshots": "Instantáneas recientes",
+  "dash.recentOperations": "Operaciones recientes",
+  "dash.noData": "Aún no hay datos",
+  "dash.noDataBody":
+    "Obtén tus listas de seguidores y seguidos desde el navegador para empezar a ver tus relaciones.",
+  "dash.quickActions": "Acciones rápidas",
+  "dash.followers": "Seguidores",
+  "dash.following": "Seguidos",
+  "dash.mutual": "Mutuos",
+  "dash.notFollowingBack": "No te siguen de vuelta",
+  "dash.fans": "Fans",
+
+  // Relationships
+  "rel.title": "Relaciones",
+  "rel.view.followers": "Seguidores",
+  "rel.view.following": "Seguidos",
+  "rel.view.notFollowingBack": "No te siguen de vuelta",
+  "rel.view.fans": "Fans",
+  "rel.view.mutual": "Mutuos",
+  "rel.searchPlaceholder": "Buscar nombre de usuario o nombre…",
+  "rel.sort.username": "Nombre de usuario",
+  "rel.sort.profileId": "ID de perfil",
+  "rel.order.asc": "Ascendente",
+  "rel.order.desc": "Descendente",
+  "rel.column.profile": "Perfil",
+  "rel.column.relationship": "Relación",
+  "rel.column.lastSeen": "Visto",
+  "rel.rel.mutual": "Mutuo",
+  "rel.rel.fan": "Fan",
+  "rel.rel.notFollowingBack": "No sigue de vuelta",
+  "rel.rel.none": "Sin relación",
+  "rel.selectAll": "Seleccionar todos ({count} en la vista)",
+  "rel.selectAllMatching": "Seleccionar los {count} que coinciden",
+  "rel.deselectAll": "Limpiar selección",
+  "rel.selectVisible": "Seleccionar visibles",
+  "rel.prepareUnfollow": "Preparar dejar de seguir",
+  "rel.prepareRemoveFollower": "Preparar eliminar seguidor",
+  "rel.saveAsList": "Guardar como lista",
+  "rel.empty": "No hay perfiles en esta vista",
+  "rel.emptyBody": "Prueba otra búsqueda o obtén datos nuevos desde el navegador.",
+  "rel.selected": "Se seleccionaron {count} perfiles que coinciden",
+  "rel.openOnInstagram": "Abrir en Instagram",
+
+  // Operations
+  "ops.title": "Operaciones",
+  "ops.column.operation": "Operación",
+  "ops.column.type": "Tipo",
+  "ops.column.status": "Estado",
+  "ops.column.verification": "Verificación",
+  "ops.column.progress": "Progreso",
+  "ops.column.updated": "Actualizado",
+  "ops.type.UNFOLLOW_ACCOUNT": "Dejar de seguir",
+  "ops.type.REMOVE_FOLLOWER": "Eliminar seguidor",
+  "ops.type.HIDE_STORY_FROM_ACCOUNT": "Ocultar historia",
+  "ops.type.HIDE_STORY_FROM_SELECTION": "Ocultar historias (selección)",
+  "ops.type.SHOW_STORY_TO_ACCOUNT": "Mostrar historia",
+  "ops.type.SHOW_STORY_TO_SELECTION": "Mostrar historias (selección)",
+  "ops.type.APPLY_CLOSE_FRIENDS_SELECTION": "Amigos cercanos (selección)",
+  "ops.type.PREPARE_POST_AUDIENCE": "Audiencia de publicación",
+  "ops.status.draft": "Borrador",
+  "ops.status.ready": "Listo",
+  "ops.status.awaiting_confirmation": "Esperando confirmación",
+  "ops.status.awaiting_user_action": "Esperando tu acción",
+  "ops.status.running": "En curso",
+  "ops.status.paused": "Pausada",
+  "ops.status.completed": "Completada",
+  "ops.status.partially_completed": "Completada parcialmente",
+  "ops.status.failed": "Fallida",
+  "ops.status.cancelled": "Cancelada",
+  "ops.status.unsupported": "No compatible",
+  "ops.ver.unverified": "Sin verificar",
+  "ops.ver.user_confirmed": "Confirmado por ti",
+  "ops.ver.externally_verified": "Verificado externamente",
+  "ops.progress": "{done} de {total} objetivos",
+  "ops.confirmPrompt":
+    "¿Confirmar la preparación de {count} acciones? Nada se automatiza: completarás cada acción en Instagram tú mismo y luego lo marcarás aquí.",
+  "ops.userGuidedNote":
+    "Completa cada acción en Instagram (dejar de seguir / eliminar seguidor) y luego márcala como hecha o fallida abajo. Solo se registra tu propia confirmación; nada se asume ni se inventa.",
+  "ops.item.done": "Hecho",
+  "ops.item.failed": "Falló",
+  "ops.item.verifiedInWindow": "Lo revisé en la ventana y funcionó",
+  "ops.execute.title": "Ejecución en el navegador",
+  "ops.execute.consent":
+    "Esto ejecuta la acción en tu propia ventana de navegador visible: una cuenta a la vez y a ritmo humano. Mantienes el control y puedes detenerla en cualquier momento. Cada acción se comprueba después de realizarse, y si Instagram muestra un desafío de seguridad la ejecución se pausa para que la revises.",
+  "ops.execute.button": "Ejecutar en el navegador",
+  "ops.execute.starting": "Iniciando…",
+  "ops.execute.resume": "Reanudar ejecución",
+  "ops.execute.stop": "Detener ejecución",
+  "ops.execute.stopping": "Deteniendo…",
+  "ops.execute.cancel": "Cancelar operación",
+  "ops.execute.stopped": "La ejecución se detuvo antes de terminar:",
+  "ops.execute.progress": "{done} de {total} acciones",
+  "ops.backToList": "Todas las operaciones",
+  "ops.empty": "Aún no hay operaciones",
+  "ops.emptyBody":
+    "Selecciona perfiles en Relaciones y luego prepara una operación de dejar de seguir o eliminar seguidor.",
+  // Aplicación de Amigos cercanos: la diferencia al confirmar (punto 4 del ADR 0015)
+  // y la consecuencia de una selección vacía (una lista vacía limpia la lista de la plataforma).
+  "ops.cfPreviewKnown": "Comparado con tu lista de Amigos cercanos de la última instantánea:",
+  "ops.cfPreviewKept": "{count} conservados",
+  "ops.cfPreviewAdded": "{count} añadidos",
+  "ops.cfPreviewRemoved": "{count} eliminados",
+  "ops.cfPreviewRemovedNames": "Serán eliminados",
+  "ops.cfPreviewRemovedMore": "…y {count} más",
+  "ops.cfPreviewUnknown":
+    "Tu última instantánea no incluía la lista de Amigos cercanos, así que la membresía actual es desconocida: la ejecución leerá la página en vivo y la reconciliará con esta selección.",
+  "ops.emptyCloseFriends":
+    "Esta selección está vacía — aplicarla elimina a todos de tu lista de Amigos cercanos.",
+  "ops.notFound": "Operación no encontrada",
+
+  // Privacy
+  "priv.title": "Listas de privacidad y audiencias",
+  "priv.newList": "Nueva lista",
+  "priv.column.name": "Lista",
+  "priv.column.kind": "Tipo",
+  "priv.column.updated": "Actualizado",
+  "priv.kind.story_exclusion": "Exclusión de historias",
+  "priv.kind.story_inclusion": "Inclusión de historias",
+  "priv.kind.post_audience": "Audiencia de publicación",
+  "priv.kind.close_friends": "Amigos cercanos",
+  "priv.name": "Nombre",
+  "priv.kind": "Tipo",
+  "priv.description": "Descripción (opcional)",
+  "priv.members": "Miembros",
+  "priv.noMembers": "Esta lista no tiene miembros",
+  "priv.removeMember": "Quitar {name} de la lista",
+  "priv.saveChanges": "Guardar cambios",
+  "priv.unsavedChanges": "Cambios sin guardar",
+  "priv.membersMore": "…y {count} más",
+  "priv.useAsMembers": "Usar estos como miembros",
+  "priv.addMembers": "Añadir personas",
+  "priv.deleteList": "Eliminar lista",
+  "priv.deleteBody": "¿Eliminar esta lista? Los perfiles en sí no se ven afectados.",
+  "priv.preview": "Previsualizar selección",
+  "priv.previewResult": "{count} perfiles en esta selección",
+  "priv.source": "Origen",
+  "priv.source.privacy_list": "Otra lista",
+  "priv.source.all_followers": "Todos los seguidores (última instantánea)",
+  "priv.source.all_following": "Todas las personas que sigues (última instantánea)",
+  "priv.source.close_friends": "Close Friends actuales (última instantánea)",
+  "priv.sourceList": "Lista",
+  "priv.picker.view": "Elegir de",
+  "priv.picker.empty": "Ningún perfil coincide — prueba otra búsqueda o vista.",
+  "priv.picker.oneWay": "No te sigue de vuelta",
+  "priv.picker.selectAll": "Seleccionar todos ({count} en la vista)",
+  "priv.picker.hint": "Opcional — elige los miembros a incluir, o añádelos después desde la lista.",
+  "priv.picker.editHint":
+    "Marca una fila para añadir a esa persona y desmárcala para quitarla — se guarda con Guardar cambios.",
+  "priv.apply": "Aplicar",
+  "priv.applying": "Aplicando…",
+  "priv.applyStarted": "Iniciada — observa la ventana del navegador",
+  "priv.applyNoMembers": "Esta lista aún no tiene miembros — añade algunos antes de aplicarla.",
+  "priv.applyOpTitle": "Ocultar historias a “{name}”",
+  "priv.applyNote":
+    "Aplicar oculta tus historias a cada miembro en la página de ajustes de Instagram 'Ocultar historia a', en tu navegador visible: una persona a la vez, a ritmo humano. Tú la inicias y puedes detenerla cuando quieras; no se puede ocultar a quien no te sigue.",
+  "priv.applyInclusionOpTitle": "Mostrar historias a «{name}»",
+  "priv.applyInclusionNote":
+    "Al aplicar, el navegador reconcilia la página 'Hide story from' de Instagram: se ocultan TODAS tus historias a todos los seguidores y se desmarcan los de esta lista, un cambio a la vez y a ritmo humano. El resultado se aplica a todas tus futuras historias, y no se puede incluir a quien no te sigue. Tú la inicias y puedes detenerla cuando quieras; las listas grandes de seguidores se completan en pasadas reanudables.",
+  "priv.applyCfOpTitle": "Hacer de «{name}» tus Amigos cercanos",
+  "priv.applyCfClearOpTitle": "Vaciar tu lista de Amigos cercanos",
+  "priv.applyCfNote":
+    "Al aplicar, el navegador reconcilia la página de ajustes de Amigos cercanos de Instagram en tu navegador visible: la página es una lista de casillas con las personas que sigues, y cada entrada se marca o desmarca hasta coincidir con esta lista, un cambio a la vez y a ritmo humano. Al terminar, tu lista de Amigos cercanos será exactamente estas personas — el resto se elimina, y eso cambia quién puede ver el contenido que compartiste con la audiencia de Amigos cercanos. Tú la inicias y puedes detenerla cuando quieras; las listas grandes se completan en pasadas reanudables.",
+  "priv.applyCfEmptyNote":
+    "Esta lista está vacía — aplicarla elimina a todos de tu lista de Amigos cercanos.",
+  "priv.cfPoolNote":
+    "La página de Amigos cercanos solo ofrece las personas que sigues: no se puede añadir a quien solo te sigue a ti, así que no se puede elegir. La plataforma limita la lista a 5.000 personas.",
+  "priv.cfLimit":
+    "Amigos cercanos se limita a {max} personas en Instagram y esta lista tiene {count} — quita {over} antes de aplicarla.",
+  "priv.guidedNote":
+    "Las listas de exclusión de historias se aplican automáticamente en tu navegador visible — tú inicias y puedes detenerlas en cualquier momento, nunca actúan solas. Las listas de inclusión se aplican reconciliando la página 'Hide story from' (ocultar a todos los seguidores y desmarcar a los incluidos). Las listas de Amigos cercanos se aplican reconciliando la página de Amigos cercanos hasta que coincida exactamente con la lista (una lista vacía la vacía). Las listas de audiencia de publicaciones siguen siendo solo planificables.",
+  "priv.empty": "Aún no hay listas",
+  "priv.emptyBody":
+    "Crea listas de personas a las que excluir — o incluir — de tus historias, gestiona tus Amigos cercanos o planear la audiencia de una publicación.",
+
+  // Accounts
+  "acc.title": "Cuentas",
+  "acc.new": "Añadir cuenta",
+  "acc.displayName": "Nombre para mostrar",
+  "acc.username": "Usuario de Instagram (opcional)",
+  "acc.usernameHint":
+    "Mantiene las colecciones asociadas a la cuenta correcta. Déjalo vacío si no lo conoces.",
+  "acc.column.name": "Nombre",
+  "acc.column.username": "Instagram",
+  "acc.column.created": "Creada",
+  "acc.deleteConfirm": "¿Eliminar esta cuenta?",
+  "acc.deleteBody":
+    "Se eliminarán todas las instantáneas, listas y operaciones de esta cuenta. No se puede deshacer.",
+  "acc.inUse":
+    "Esta cuenta aún tiene datos ({details}). Confirma para eliminarla junto con todo lo asociado.",
+  "acc.active": "Activa",
+  "acc.empty": "Aún no hay cuentas",
+  "acc.emptyBody": "Añade primero la cuenta de Instagram que quieres gestionar.",
+
+  // Browser
+  "brw.title": "Sesión del navegador",
+  "brw.intro":
+    "Un navegador visible con tu propio acceso a Instagram, en un perfil dedicado por cuenta. La aplicación nunca ve tu contraseña.",
+  "brw.phase.closed": "Cerrado",
+  "brw.phase.starting": "Iniciando",
+  "brw.phase.active": "Activo",
+  "brw.phase.restricted": "Restringido",
+  "brw.phase.error": "Error",
+  "brw.start": "Abrir sesión del navegador",
+  "brw.close": "Cerrar sesión del navegador",
+  "brw.note":
+    "Tú mantienes el control: cada acción es visible en la ventana. Nada se oculta, se automatiza a tus espaldas ni se finge.",
+
+  // Recolección desde el navegador (ruta rápida de datos)
+  "brw.collect.title": "Actualización rápida de datos",
+  "brw.collect.intro":
+    "La aplicación lee tus listas de seguidores y seguidos directamente de este navegador: en minutos. La ventana permanece visible todo el tiempo; nada se oculta.",
+  "brw.collect.button": "Obtener seguidores y seguidos",
+  "brw.collect.refetch": "Volver a obtener (nueva instantánea)",
+  "brw.collect.requiresLogin":
+    "Primero inicia la sesión e inicia sesión en la ventana abierta, y luego obtén los datos.",
+  "brw.collect.progress": "Obteniendo datos del navegador…",
+  "brw.collect.done": "Instantánea creada: {followers} seguidores, {following} seguidos.",
+  "brw.collect.doneOf":
+    "Instantánea creada: {followers} de {followersTotal} seguidores, {following} de {followingTotal} seguidos.",
+  "brw.collect.upToDate":
+    "La última colección es reciente: no se creó una instantánea nueva. Vuelve a obtener si quieres datos frescos.",
+  "brw.collect.state.running": "Leyendo listas…",
+  "brw.collect.state.done": "Completado",
+  "brw.collect.state.not_logged_in": "Sin sesión iniciada",
+  "brw.collect.state.restricted": "Desafío de Instagram",
+  "brw.collect.state.error": "Fallido",
+  "brw.collect.counts": "{followers} seguidores · {following} seguidos",
+  "brw.collect.countsOf":
+    "{followers} de {followersTotal} seguidores · {following} de {followingTotal} seguidos",
+
+  // Snapshots
+  "snap.title": "Instantáneas",
+  "snap.compare": "Comparar",
+  "snap.column.source": "Origen",
+  "snap.column.label": "Etiqueta",
+  "snap.column.captured": "Capturada",
+  "snap.column.followers": "Seguidores",
+  "snap.column.following": "Seguidos",
+  "snap.source.instagram_export": "Exportación de Instagram",
+  "snap.source.browser": "Navegador",
+  "snap.source.manual": "Manual",
+  "snap.pickOlder": "Instantánea antigua",
+  "snap.pickNewer": "Instantánea nueva",
+  "snap.gained": "Ganados",
+  "snap.lost": "Perdidos",
+  "snap.unchanged": "{count} sin cambios",
+  "snap.deleteSnapshot": "Eliminar instantánea",
+  "snap.deleteBody":
+    "Las instantáneas son la fuente de tus análisis. Eliminar no se puede deshacer.",
+  "snap.empty": "Aún no hay instantáneas",
+  "snap.emptyBody":
+    "Obtén tus listas desde el navegador para crear la primera instantánea.",
+
+  // Movement (ADR 0016)
+  "movement.title": "Movimiento de seguidores",
+  "movement.headlineBoth":
+    "Desde la última revisión ({when}): −{lost} seguidores, +{gained} nuevos",
+  "movement.headlineLost": "Desde la última revisión ({when}): −{lost} seguidores",
+  "movement.headlineGained":
+    "Desde la última revisión ({when}): +{gained} nuevos seguidores",
+  "movement.headlineNeutral":
+    "Desde la última revisión ({when}): sin cambios en seguidores",
+  "movement.noPrevious": "Aún no hay una instantánea anterior",
+  "movement.noPreviousBody":
+    "El movimiento es la diferencia entre tus dos instantáneas más recientes. Vuelve a obtenerla del navegador para crear una.",
+  "movement.olderSnapshot": "Anterior: {source} · {when}",
+  "movement.newerSnapshot": "Más reciente: {source} · {when}",
+  "movement.newFollowers": "Nuevos seguidores",
+  "movement.lostFollowers": "Seguidores perdidos",
+  "movement.newFollows": "Seguidos nuevos",
+  "movement.unfollows": "Dejados de seguir",
+  "movement.viewAll": "Ver todo",
+  "movement.bridgeUnfollow": "Dejar de seguir a los {count} que dejaron de seguirte",
+  "movement.bridgeRemove":
+    "Quitar a los {count} nuevos seguidores que no te siguen de vuelta",
+  "movement.trendTitle": "Evolución de seguidores",
+  "movement.trend.followers": "Seguidores",
+  "movement.trend.following": "Siguiendo",
+  "movement.tab.follower": "Seguidores",
+  "movement.tab.following": "Siguiendo",
+  "movement.emptyGained.follower": "Sin nuevos seguidores desde la última revisión",
+  "movement.emptyGained.following": "Sin nuevos seguidos desde la última revisión",
+  "movement.emptyLost.follower": "Sin seguidores perdidos desde la última revisión",
+  "movement.emptyLost.following": "Sin seguidos perdidos desde la última revisión",
+  "movement.empty": "Sin movimiento desde la última revisión",
+
+  // Settings
+  "set.title": "Ajustes",
+  "set.appearance": "Apariencia",
+  "set.theme": "Tema",
+  "set.theme.light": "Claro",
+  "set.theme.dark": "Oscuro",
+  "set.theme.system": "Del sistema",
+  "set.language": "Idioma",
+  "set.lang.en": "English",
+  "set.lang.es": "Español",
+  "set.about": "Acerca de",
+  "set.version": "Versión",
+  "set.schema": "Esquema de base de datos",
+  "set.localNote":
+    "Todo se ejecuta y almacena en esta máquina. Ningún dato de cuenta se envía a ningún sitio, y nunca se introducen credenciales de Instagram en esta aplicación.",
+};

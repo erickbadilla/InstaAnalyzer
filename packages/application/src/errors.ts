@@ -1,0 +1,119 @@
+/**
+ * Typed application errors (spec §21).
+ *
+ * These carry a stable machine-readable code so the HTTP adapter can map
+ * them to consistent responses without inspecting messages. No HTTP
+ * concerns (status codes, headers) live here — that mapping belongs to the
+ * Elysia error plugin.
+ */
+
+export type ApplicationErrorCode =
+  | "ACCOUNT_NOT_FOUND"
+  | "ACCOUNT_IN_USE"
+  | "PROFILE_NOT_FOUND"
+  | "INVALID_USERNAME"
+  | "INVALID_IMPORT_DATA"
+  | "RELATIONSHIP_SNAPSHOT_NOT_FOUND"
+  | "UNSUPPORTED_INSTAGRAM_CAPABILITY"
+  | "BROWSER_SESSION_UNAVAILABLE"
+  | "BROWSER_NOT_LOGGED_IN"
+  | "BROWSER_RESTRICTED"
+  | "BROWSER_COLLECT_FAILED"
+  | "PRIVACY_SELECTION_INCOMPLETE"
+  | "PRIVACY_LIST_LIMIT_EXCEEDED"
+  | "PRIVACY_LIST_NOT_FOUND"
+  | "OPERATION_NOT_FOUND"
+  | "OPERATION_INTERRUPTED"
+  | "OPERATION_CONFLICT"
+  | "DATABASE_ERROR"
+  | "EXTERNAL_VERIFICATION_UNAVAILABLE";
+
+export class ApplicationError extends Error {
+  constructor(
+    readonly code: ApplicationErrorCode,
+    message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = new.target.name;
+  }
+
+  static accountNotFound(id: string): ApplicationError {
+    return new ApplicationError("ACCOUNT_NOT_FOUND", `Account not found: ${id}`, { id });
+  }
+
+  static accountInUse(id: string, blockers: Record<string, number>): ApplicationError {
+    return new ApplicationError(
+      "ACCOUNT_IN_USE",
+      "Account has related data and cannot be deleted without force",
+      { id, blockers },
+    );
+  }
+
+  static profileNotFound(id: string): ApplicationError {
+    return new ApplicationError("PROFILE_NOT_FOUND", `Profile not found: ${id}`, { id });
+  }
+
+  static invalidUsername(input: string, reason: string): ApplicationError {
+    return new ApplicationError("INVALID_USERNAME", `Invalid Instagram username: ${reason}`, {
+      input: input.slice(0, 64),
+      reason,
+    });
+  }
+
+  static invalidImportData(reason: string, details: Record<string, unknown> = {}): ApplicationError {
+    return new ApplicationError(
+      "INVALID_IMPORT_DATA",
+      `Invalid import data: ${reason}`,
+      details,
+    );
+  }
+
+  static snapshotNotFound(id: string): ApplicationError {
+    return new ApplicationError(
+      "RELATIONSHIP_SNAPSHOT_NOT_FOUND",
+      `Relationship snapshot not found: ${id}`,
+      { id },
+    );
+  }
+
+  static listLimitExceeded(kind: string, limit: number, actual: number): ApplicationError {
+    return new ApplicationError(
+      "PRIVACY_LIST_LIMIT_EXCEEDED",
+      `This kind of list is limited to ${limit} members; ${actual} were given. ` +
+        `Remove ${actual - limit} — the limit is a platform bound, not silently truncated.`,
+      { kind, limit, actual },
+    );
+  }
+
+  static privacyListNotFound(id: string): ApplicationError {
+    return new ApplicationError("PRIVACY_LIST_NOT_FOUND", `Privacy list not found: ${id}`, { id });
+  }
+
+  static operationNotFound(id: string): ApplicationError {
+    return new ApplicationError("OPERATION_NOT_FOUND", `Operation not found: ${id}`, { id });
+  }
+
+  static operationConflict(
+    message: string,
+    details: Record<string, unknown> = {},
+  ): ApplicationError {
+    return new ApplicationError("OPERATION_CONFLICT", message, details);
+  }
+
+  static database(message: string, details: Record<string, unknown> = {}): ApplicationError {
+    return new ApplicationError("DATABASE_ERROR", message, details);
+  }
+
+  static browserNotLoggedIn(message: string): ApplicationError {
+    return new ApplicationError("BROWSER_NOT_LOGGED_IN", message);
+  }
+
+  static browserRestricted(message: string): ApplicationError {
+    return new ApplicationError("BROWSER_RESTRICTED", message);
+  }
+
+  static browserCollectFailed(message: string): ApplicationError {
+    return new ApplicationError("BROWSER_COLLECT_FAILED", message);
+  }
+}

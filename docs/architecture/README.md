@@ -1,0 +1,261 @@
+# Architecture
+
+How the pieces fit together. For the _why_ behind each choice, see the [ADR index](../adr/); for the
+security analysis, see the [security review](../security/review.md).
+
+## System overview
+
+Three cooperating processes, one user, one machine:
+
+```mermaid
+flowchart LR
+  subgraph machine["The user's machine"]
+    subgraph bun["Bun process — `bun start`"]
+      CLI["CLI<br/>(bootstrap, doctor, data)"]
+      API["Elysia API<br/>bound to 127.0.0.1 only"]
+      DB[("SQLite<br/>bun:sqlite, WAL")]
+    end
+    subgraph node["Node process — browser agent (spawned on demand)"]
+      AGENT["playwright-agent.mjs"]
+      CHROME["Visible Chromium<br/>one 0700 profile per account"]
+    end
+    BROWSER["User's browser tab<br/>(the dashboard)"]
+  end
+
+  CLI -->|starts, session token in URL| BROWSER
+  BROWSER <-->|HTTP + session token| API
+  API <--> DB
+  API <-->|line-delimited JSON-RPC over stdio| AGENT
+  AGENT <--> CHROME
+  CHROME -.->|the user logs in manually| INSTAGRAM["Instagram"]
+```
+
+- The Bun process hosts the CLI, the loopback-only Elysia API, and the database.
+- The **Node agent** exists only while browser sessions are requested: it is spawned by the
+  Playwright broker on first use, closed with its windows on shutdown, and never listens on any port
+  (ADR 0008).
+- Instagram is reached **only** by the user's own browser; the application never talks to Instagram
+  directly.
+
+## Package dependency graph
+
+Dependencies flow strictly inward (ADR 0003):
+
+```mermaid
+flowchart TD
+  cli["@instaanalyzer/cli<br/>(composition root)"]
+  api["@instaanalyzer/api<br/>(Elysia HTTP adapter)"]
+  dash["@instaanalyzer/dashboard<br/>(React 19 + Eden)"]
+  infra["@instaanalyzer/infrastructure<br/>(SQLite, Playwright, session guard)"]
+  app["@instaanalyzer/application<br/>(use cases + ports)"]
+  domain["@instaanalyzer/domain<br/>(entities, state machine)"]
+  shared["@instaanalyzer/shared<br/>(ids, time)"]
+
+  cli --> api
+  cli --> infra
+  cli --> app
+  api --> app
+  api --> infra
+  dash --> api |"types only (App)"|
+  dash --> domain
+  infra --> app
+  app --> domain
+  domain --> shared
+```
+
+The only packages that touch the outside world are `@instaanalyzer/infrastructure` (filesystem, database, the
+browser, the web) and the two edge apps. `domain` and `application` are framework-free by
+construction.
+
+## Request flow (a dashboard action)
+
+```mermaid
+sequenceDiagram
+  participant UI as Dashboard (React + Eden)
+  participant Sec as securityPlugin (onRequest)
+  participant Route as Elysia route (module)
+  participant UC as Use case (application)
+  participant Repo as Repository (infrastructure)
+  participant DB as SQLite
+
+  UI->>Sec: request + x-igpm-session token
+  Sec->>Sec: Host allowlist, Origin check, token verify
+  Sec->>Route: (all /api requests must carry the token)
+  Route->>UC: command (validated by TypeBox codec)
+  UC->>Repo: port calls
+  Repo->>DB: parameterized SQL (unit of work)
+  DB-->>Repo: rows
+  Repo-->>UC: domain entities
+  UC-->>Route: domain result
+  Route-->>UI: response (TypeBox response schema → Eden types)
+```
+
+Every non-2xx response passes through the single error mapper: application errors keep their stable
+codes, 5xx responses are generic, and the full set of error statuses is part of the Eden contract
+(ADR 0006).
+
+## Hexagonal layers and ports
+
+```mermaid
+flowchart LR
+  subgraph edge["Driving side (adapters that call in)"]
+    HTTP["Elysia routes"]
+    CLICMD["CLI commands"]
+  end
+  subgraph applayer["Application (ports + use cases)"]
+    UC2["Use cases"]
+    P1["AccountRepository"]
+    P2["SnapshotRepository / ProfileRepository"]
+    P3["OperationRepository"]
+    P4["BrowserSessionPort + BrowserProfileStore"]
+    P5["RelationshipManagementPort (null today)"]
+    P6["UnitOfWork"]
+  end
+  subgraph infra2["Driven side (adapters that implement ports)"]
+    SQL["bun:sqlite repositories"]
+    PW["Playwright session (Node agent)"]
+    STUB["UnavailableBrowserSession"]
+    UOW["SqliteUnitOfWork"]
+  end
+
+  HTTP --> UC2
+  CLICMD --> UC2
+  UC2 --> P1 & P2 & P3 & P4 & P5 & P6
+  SQL -.implements.-> P1 & P2 & P3
+  PW -.implements.-> P4
+  STUB -.implements.-> P4
+  UOW -.implements.-> P6
+  SQL --> DB2[("SQLite")]
+  PW --> AGENT2["Node agent → Chromium"]
+```
+
+The composition root (`@instaanalyzer/cli`) is the only code that knows both sides; it injects the real
+adapters, and tests inject fakes or the unavailable stub through the same seams.
+
+## Browser session lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> closed
+  closed --> starting: POST /api/browser/start
+  starting --> active: navigation ok
+  starting --> restricted: challenge/checkpoint heuristic
+  starting --> error: navigation failed
+  active --> restricted: inspect() sees a challenge
+  restricted --> active: user resolves it in the window
+  active --> closed: POST /api/browser/close<br/>or the user closes the window
+  error --> closed
+  restricted --> closed
+```
+
+The five phases are the adapter's report; _what happens next_ is always the user's decision in the
+visible window. The app never retries a restricted state (ADR 0010).
+
+## Data model
+
+```mermaid
+erDiagram
+  accounts ||--o{ relationship_snapshots : has
+  accounts ||--o{ operations : has
+  accounts ||--o{ privacy_lists : has
+  accounts ||--o{ import_history : has
+  instagram_profiles ||--o{ relationship_entries : "referenced by"
+  relationship_snapshots ||--o{ relationship_entries : contains
+  instagram_profiles ||--o{ privacy_list_members : "member of"
+  privacy_lists ||--o{ privacy_list_members : contains
+  operations ||--o{ operation_items : contains
+  instagram_profiles ||--o{ operation_items : "target of"
+
+  accounts {
+    text id PK
+    text display_name
+    text instagram_username
+    int is_private
+  }
+  instagram_profiles {
+    text id PK "ig:<pk> or username-derived"
+    text username UK
+    text display_name
+    text profile_pic_url
+    int is_private
+  }
+  relationship_snapshots {
+    text id PK
+    text account_id FK
+    text source "instagram_export | browser | manual"
+    text source_label
+    text captured_at
+    int follower_count
+    int following_count
+  }
+  relationship_entries {
+    text snapshot_id FK
+    text profile_id FK
+    text username
+    text kind "follower | following | close_friend"
+  }
+  privacy_lists {
+    text id PK
+    text account_id FK
+    text name
+    text kind "story_exclusion | story_inclusion | post_audience | close_friends"
+  }
+  operations {
+    text id PK
+    text account_id FK
+    text type
+    text status
+    text verification_status
+    text title
+    text payload
+  }
+  operation_items {
+    text id PK
+    text operation_id FK
+    text profile_id FK
+    text status
+    text verification_status
+    int attempts
+  }
+```
+
+Notes:
+
+- `instagram_profiles` is a **global** identity store (one row per Instagram user, keyed by `pk`
+  when known) referenced `RESTRICT` from the per-snapshot and per-operation rows, so it is never
+  half-deleted.
+- Snapshots are immutable captures; entries carry the username _as captured_.
+- `import_history` is the audit trail of ingested data sets — browser session collections today,
+  official exports historically (ADR 0017); the `GET /api/imports` endpoint reads it.
+- Deleting an account cascades snapshots, operations, lists, and import history in one transaction,
+  then removes the browser profile (ADR 0009).
+
+## Operation state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft
+  draft --> ready
+  ready --> awaiting_confirmation
+  awaiting_confirmation --> awaiting_user_action: confirmed, no executor
+  awaiting_confirmation --> running: confirmed, authorized executor
+  awaiting_user_action --> paused
+  paused --> awaiting_user_action
+  awaiting_user_action --> completed
+  awaiting_user_action --> partially_completed
+  awaiting_user_action --> failed
+  running --> completed
+  running --> partially_completed
+  running --> failed
+  awaiting_confirmation --> cancelled
+  ready --> unsupported: capability probe says no
+  draft --> cancelled
+  completed --> [*]
+  failed --> [*]
+  cancelled --> [*]
+  unsupported --> [*]
+```
+
+Transitions are enforced by `transitionOperation` in `@instaanalyzer/domain`; the operation's aggregate
+status is **derived from its items** after each result report, and `user_confirmed` vs.
+`externally_verified` are never conflated (ADR 0011).

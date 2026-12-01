@@ -1,0 +1,73 @@
+import type { Database } from "bun:sqlite";
+
+import type {
+  AccountRepository,
+  ImportRecordRepository,
+  OperationRepository,
+  PrivacyListRepository,
+  ProfileRepository,
+  SettingsRepository,
+  SnapshotRepository,
+  UnitOfWork,
+} from "@instaanalyzer/application";
+
+import { closeDatabase, openDatabase } from "./database";
+import { currentSchemaVersion, migrate } from "./migrations";
+import { SqliteAccountRepository } from "./account-repo";
+import { SqliteImportRecordRepository } from "./import-record-repo";
+import { SqliteOperationRepository } from "./operation-repo";
+import { SqlitePrivacyListRepository } from "./privacy-list-repo";
+import { SqliteProfileRepository } from "./profile-repo";
+import { SqliteSettingsRepository } from "./settings-repo";
+import { SqliteSnapshotRepository } from "./snapshot-repo";
+import { SqliteUnitOfWork } from "./unit-of-work";
+
+export interface DatabaseContext {
+  readonly db: Database;
+  readonly unitOfWork: UnitOfWork;
+  readonly accounts: AccountRepository;
+  readonly profiles: ProfileRepository;
+  readonly snapshots: SnapshotRepository;
+  readonly privacyLists: PrivacyListRepository;
+  readonly operations: OperationRepository;
+  readonly importRecords: ImportRecordRepository;
+  readonly settings: SettingsRepository;
+  /** Applies all pending migrations; idempotent. */
+  migrate(): { applied: number };
+  schemaVersion(): number;
+  close(): void;
+}
+
+/**
+ * Opens the application database at `path` and returns a context with all
+ * repository implementations wired to it. This is the only place that
+ * knows about bun:sqlite — everything upstream depends on ports only.
+ */
+export function createDatabaseContext(path: string): DatabaseContext {
+  const db = openDatabase(path);
+  migrate(db);
+  return {
+    db,
+    unitOfWork: new SqliteUnitOfWork(db),
+    accounts: new SqliteAccountRepository(db),
+    profiles: new SqliteProfileRepository(db),
+    snapshots: new SqliteSnapshotRepository(db),
+    privacyLists: new SqlitePrivacyListRepository(db),
+    operations: new SqliteOperationRepository(db),
+    importRecords: new SqliteImportRecordRepository(db),
+    settings: new SqliteSettingsRepository(db),
+    migrate: () => migrate(db),
+    schemaVersion: () => currentSchemaVersion(db),
+    close: () => closeDatabase(db),
+  };
+}
+
+export { openDatabase, closeDatabase, migrate, currentSchemaVersion };
+export { SqliteAccountRepository } from "./account-repo";
+export { SqliteImportRecordRepository } from "./import-record-repo";
+export { SqliteOperationRepository } from "./operation-repo";
+export { SqlitePrivacyListRepository } from "./privacy-list-repo";
+export { SqliteProfileRepository } from "./profile-repo";
+export { SqliteSettingsRepository } from "./settings-repo";
+export { SqliteSnapshotRepository } from "./snapshot-repo";
+export { SqliteUnitOfWork } from "./unit-of-work";

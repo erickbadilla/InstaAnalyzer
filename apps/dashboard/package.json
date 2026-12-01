@@ -1,0 +1,37 @@
+{
+  "name": "@instaanalyzer/dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@elysiajs/eden": "1.4.9",
+    "@instaanalyzer/api": "0.1.0",
+    "@instaanalyzer/domain": "0.1.0",
+    "@instaanalyzer/shared": "0.1.0",
+    "@tanstack/react-query": "5.107.1",
+    "@tanstack/react-virtual": "3.14.26",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@rolldown/plugin-babel": "^0.1.0",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "16.3.3",
+    "@types/bun": "1.4.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "babel-plugin-react-compiler": "1.0.0",
+    "elysia": "1.4.32",
+    "happy-dom": "21.0.4",
+    "typescript": "5.9.3",
+    "vite": "8.3.8"
+  }
+}

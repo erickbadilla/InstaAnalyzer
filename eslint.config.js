@@ -1,0 +1,49 @@
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+import reactHooks from "eslint-plugin-react-hooks";
+
+export default tseslint.config(
+  {
+    ignores: [
+      "**/dist/**",
+      "**/node_modules/**",
+      "**/*.d.ts",
+      "**/coverage/**",
+      // Scratch dir for live-page census probes and their artifacts (kept for
+      // reference; one-off scripts, not product code).
+      "**/job-tmp/**",
+    ],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ["apps/dashboard/src/**/*.{ts,tsx}"],
+    plugins: { "react-hooks": reactHooks },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
+    },
+  },
+  {
+    // Plain-JS files (the Playwright agent) run under Node, not the browser:
+    // declare the Node globals `no-undef` needs (types files are exempt from
+    // `no-undef` by the typescript-eslint overrides above, .mjs files are not).
+    // `document`/`location`/`window`/`getComputedStyle` additionally appear
+    // inside the agent's page functions, which Playwright serializes into the
+    // browser — they never execute in the Node process, but the linter cannot
+    // tell.
+    files: ["**/*.mjs", "**/*.js"],
+    languageOptions: {
+      globals: {
+        process: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        URL: "readonly",
+        Buffer: "readonly",
+        document: "readonly",
+        location: "readonly",
+        window: "readonly",
+        getComputedStyle: "readonly",
+      },
+    },
+  },
+);
