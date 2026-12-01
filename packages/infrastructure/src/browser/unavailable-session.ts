@@ -1,0 +1,136 @@
+import type {
+  BrowserActionItem,
+  BrowserActionRunOptions,
+  BrowserActionStatus,
+  BrowserCollectOptions,
+  BrowserCollectResult,
+  BrowserCollectStatus,
+  BrowserProfileStore,
+  BrowserSessionPort,
+  BrowserSessionState,
+} from "@instaanalyzer/application";
+
+const DEFAULT_MESSAGE =
+  "Browser sessions are not enabled in this build yet; import-based workflows work without one";
+
+/**
+ * Fallback adapter used when the Playwright runtime (Node + Chromium) is
+ * not available on this machine. The API contract stays stable: every
+ * method reports a clear, non-sensitive state, and the UI offers the
+ * import-based workflow instead of pretending a session exists.
+ */
+export class UnavailableBrowserSession implements BrowserSessionPort, BrowserProfileStore {
+  constructor(private readonly reason: string = DEFAULT_MESSAGE) {}
+
+  /** Why the real adapter could not be created (surfaced by `start`/`doctor`). */
+  get message(): string {
+    return this.reason;
+  }
+
+  async launch(accountId: string): Promise<BrowserSessionState> {
+    void accountId; // Accepted for interface conformance; the stub holds no session.
+    return { phase: "error", message: this.reason };
+  }
+
+  async close(accountId: string): Promise<BrowserSessionState> {
+    void accountId;
+    return { phase: "closed", message: this.reason };
+  }
+
+  async inspect(accountId: string): Promise<BrowserSessionState> {
+    void accountId;
+    return { phase: "closed", message: this.reason };
+  }
+
+  async collectRelationships(
+    accountId: string,
+    _options: BrowserCollectOptions = {},
+  ): Promise<BrowserCollectStatus> {
+    void accountId;
+    void _options;
+    return {
+      state: "error",
+      message: this.reason,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      followers: null,
+      following: null,
+      followersTotal: null,
+      followingTotal: null,
+    };
+  }
+
+  async collectStatus(accountId: string): Promise<BrowserCollectStatus> {
+    void accountId;
+    return {
+      state: "error",
+      message: this.reason,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      followers: null,
+      following: null,
+      followersTotal: null,
+      followingTotal: null,
+    };
+  }
+
+  async collectResult(accountId: string): Promise<BrowserCollectResult | null> {
+    void accountId;
+    return null;
+  }
+
+  async startActionRun(
+    accountId: string,
+    items: readonly BrowserActionItem[],
+    options: BrowserActionRunOptions = {},
+  ): Promise<BrowserActionStatus> {
+    void accountId;
+    void items;
+    void options;
+    return {
+      state: "error",
+      message: this.reason,
+      startedAt: null,
+      runId: null,
+      total: null,
+      finished: null,
+      results: [],
+    };
+  }
+
+  async actionStatus(accountId: string): Promise<BrowserActionStatus> {
+    void accountId;
+    return {
+      state: "error",
+      message: this.reason,
+      startedAt: null,
+      runId: null,
+      total: null,
+      finished: null,
+      results: [],
+    };
+  }
+
+  async cancelActionRun(accountId: string): Promise<BrowserActionStatus> {
+    void accountId;
+    return {
+      state: "error",
+      message: this.reason,
+      startedAt: null,
+      runId: null,
+      total: null,
+      finished: null,
+      results: [],
+    };
+  }
+
+  /** No profile was ever created, so there is nothing to delete. */
+  async deleteProfile(accountId: string): Promise<void> {
+    void accountId;
+  }
+
+  /** Nothing was ever spawned, so there is nothing to release. */
+  async dispose(): Promise<void> {}
+}

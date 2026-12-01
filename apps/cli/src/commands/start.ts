@@ -1,0 +1,120 @@
+import {
+  createBrowserSession,
+  ensureAppDataLayout,
+  pathExists,
+  PlaywrightBrowserSession,
+  resolveAppDataDir,
+} from "@instaanalyzer/infrastructure";
+
+import { createDatabaseContext } from "../compose";
+import { createServerApp } from "../server-factory";
+import { dim, info, ok, section, warn } from "../ui";
+
+export interface StartOptions {
+  /** Port to bind (127.0.0.1 only, always). Default: 4321 or IGPM_PORT. */
+  port?: number;
+  /** Do not open the browser automatically (headless machines, tests). */
+  noBrowser?: boolean;
+}
+
+/**
+ * `start` (spec §3.1): environment check → data directory → database +
+ * migrations → composition → local server → open the dashboard in the
+ * user's own browser.
+ *
+ * The server binds 127.0.0.1 only; the per-run session token is carried in
+ * the URL the CLI hands to the browser (never written to disk).
+ */
+export async function startCommand(options: StartOptions = {}): Promise<number> {
+  const requested = options.port ?? process.env.IGPM_PORT;
+  const port = Number(requested ?? 4321);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`start: invalid port "${String(requested)}" (expected 1-65535)`);
+    return 1;
+  }
+
+  section("Starting InstaAnalyzer");
+  ok("Runtime", `Bun ${Bun.version} on ${process.platform}/${process.arch}`);
+
+  // 1. Data directory (0700, platform-conventional location).
+  const root = resolveAppDataDir();
+  const layout = await ensureAppDataLayout(root);
+  ok("Data directory", root);
+
+  // 2. Database + migrations.
+  const db = createDatabaseContext(layout.databasePath);
+  const { applied } = db.migrate();
+  ok(
+    "Database",
+    `schema v${db.schemaVersion()}${applied > 0 ? ` (${applied} migration(s) applied)` : ""}`,
+  );
+
+  // 3. Browser automation (Phase 8): a visible Chromium per account, driven
+  // through a local Node agent. The probe decides between the real adapter
+  // and an unavailable stub with an actionable message.
+  const browser = await createBrowserSession(layout.browserProfilesDir);
+  if (browser instanceof PlaywrightBrowserSession) {
+    ok("Browser automation", "ready — start sessions from the dashboard (visible Chromium)");
+  } else {
+    warn("Browser automation", browser.message);
+  }
+
+  // 4. Composition + server.
+  const staticDir = await resolveStaticDir();
+  if (!staticDir) {
+    warn("Dashboard not built yet", "run `bun run build` — the API works without it");
+  }
+  const { handle } = await createServerApp(db, { port, staticDir, browser });
+
+  ok("Server", `http://127.0.0.1:${handle.port} ${dim("(loopback only — never on your network)")}`);
+  ok("Open", handle.openUrl);
+
+  if (!options.noBrowser) {
+    openBrowser(handle.openUrl);
+    info("Log in to Instagram in the browser window that opens — the app never sees your password");
+  }
+
+  // 5. Graceful shutdown (spec §20): close the browser session, then the DB.
+  let closing = false;
+  const shutdown = (signal: string): void => {
+    if (closing) return;
+    closing = true;
+    console.log(`\n${dim(`${signal} received — shutting down…`)}`);
+    void (async () => {
+      await handle.close();
+      // Closes any open browser windows and stops the Node agent, so nothing
+      // is orphaned (the agent is a child process, not daemonized).
+      await browser.dispose().catch(() => {});
+      db.close();
+      console.log(`  ${ok("bye")}`.trimStart());
+      process.exit(0);
+    })();
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
+  // Run until signalled.
+  await new Promise<void>(() => {});
+  return 0;
+}
+
+async function resolveStaticDir(): Promise<string | undefined> {
+  const candidate = new URL("../../../dashboard/dist", import.meta.url).pathname;
+  return (await pathExists(candidate)) ? candidate : undefined;
+}
+
+function openBrowser(url: string): void {
+  let shell: ReturnType<typeof Bun.$>;
+  if (process.platform === "darwin") {
+    shell = Bun.$`open ${url}`;
+  } else if (process.platform === "win32") {
+    shell = Bun.$`cmd /c start "" ${url}`;
+  } else {
+    shell = Bun.$`xdg-open ${url}`;
+  }
+  // `quiet()` swallows output; awaiting a failing shell rejects, which the
+  // catch turns into a warning — opening the browser is best-effort.
+  void shell
+    .quiet()
+    .catch((error: unknown) => warn("Could not open the browser automatically", String(error)));
+}

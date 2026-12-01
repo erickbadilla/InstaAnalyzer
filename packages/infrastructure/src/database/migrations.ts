@@ -1,0 +1,376 @@
+import { nowIso } from "@instaanalyzer/shared";
+import type { Database } from "bun:sqlite";
+
+interface Migration {
+  readonly version: number;
+  readonly name: string;
+  readonly up: string;
+}
+
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "initial_schema",
+    up: `
+      CREATE TABLE accounts (
+        id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        instagram_username TEXT,
+        is_private INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE instagram_profiles (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        display_name TEXT,
+        profile_pic_url TEXT,
+        is_private INTEGER,
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_profiles_username ON instagram_profiles (username);
+
+      CREATE TABLE relationship_snapshots (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        source TEXT NOT NULL CHECK (source IN ('instagram_export', 'browser', 'manual')),
+        source_label TEXT NOT NULL,
+        captured_at TEXT NOT NULL,
+        follower_count INTEGER NOT NULL,
+        following_count INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_snapshots_account ON relationship_snapshots (account_id, captured_at DESC);
+
+      CREATE TABLE relationship_entries (
+        snapshot_id TEXT NOT NULL REFERENCES relationship_snapshots (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('follower', 'following')),
+        PRIMARY KEY (snapshot_id, profile_id, kind),
+        -- Instagram usernames are globally unique, so within one snapshot a
+        -- username appears at most once per kind. This invariant lets the
+        -- derived-view queries join on username safely.
+        UNIQUE (snapshot_id, kind, username)
+      );
+      CREATE INDEX idx_entries_snapshot_kind ON relationship_entries (snapshot_id, kind);
+      CREATE INDEX idx_entries_username ON relationship_entries (snapshot_id, username);
+
+      CREATE TABLE privacy_lists (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('story_exclusion', 'story_inclusion', 'post_audience')),
+        description TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_privacy_lists_account ON privacy_lists (account_id);
+
+      CREATE TABLE privacy_list_members (
+        list_id TEXT NOT NULL REFERENCES privacy_lists (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (list_id, profile_id)
+      );
+
+      CREATE TABLE operations (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN (
+          'UNFOLLOW_ACCOUNT',
+          'REMOVE_FOLLOWER',
+          'HIDE_STORY_FROM_ACCOUNT',
+          'HIDE_STORY_FROM_SELECTION',
+          'PREPARE_POST_AUDIENCE'
+        )),
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT
+      );
+      CREATE INDEX idx_operations_account ON operations (account_id, created_at DESC);
+
+      CREATE TABLE operation_items (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL REFERENCES operations (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (operation_id, profile_id)
+      );
+      CREATE INDEX idx_items_operation ON operation_items (operation_id);
+
+      CREATE TABLE import_history (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        source_file_name TEXT NOT NULL,
+        source_format TEXT NOT NULL,
+        snapshot_id TEXT REFERENCES relationship_snapshots (id) ON DELETE SET NULL,
+        record_count INTEGER NOT NULL,
+        valid_count INTEGER NOT NULL,
+        invalid_count INTEGER NOT NULL,
+        duplicate_count INTEGER NOT NULL DEFAULT 0,
+        imported_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_imports_account ON import_history (account_id, imported_at DESC);
+
+      CREATE TABLE application_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // Story inclusion (SHOW_STORY_TO_*) joins the operations table. SQLite
+    // cannot change a column's CHECK constraint in place, so the table is
+    // rebuilt: the operation_items data is staged in a plain table first
+    // (its FK is the only one pointing at operations), the operations table
+    // is replaced with the wider type list, and the items table is
+    // recreated and refilled. Everything runs in the runner's transaction.
+    version: 2,
+    name: "operations_add_show_story_types",
+    up: `
+      CREATE TABLE operation_items_data (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO operation_items_data
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items;
+      DROP TABLE operation_items;
+
+      CREATE TABLE operations_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN (
+          'UNFOLLOW_ACCOUNT',
+          'REMOVE_FOLLOWER',
+          'HIDE_STORY_FROM_ACCOUNT',
+          'HIDE_STORY_FROM_SELECTION',
+          'SHOW_STORY_TO_ACCOUNT',
+          'SHOW_STORY_TO_SELECTION',
+          'PREPARE_POST_AUDIENCE'
+        )),
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT
+      );
+      INSERT INTO operations_new
+        SELECT id, account_id, type, status, verification_status, title, payload, created_at, updated_at, started_at, completed_at
+        FROM operations;
+      DROP TABLE operations;
+      ALTER TABLE operations_new RENAME TO operations;
+      CREATE INDEX idx_operations_account ON operations (account_id, created_at DESC);
+
+      CREATE TABLE operation_items (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL REFERENCES operations (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (operation_id, profile_id)
+      );
+      INSERT INTO operation_items
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items_data;
+      DROP TABLE operation_items_data;
+      CREATE INDEX idx_items_operation ON operation_items (operation_id);
+    `,
+  },
+  {
+    // Close Friends lists (ADR 0015): three CHECK lists grow by one value
+    // each. SQLite cannot widen a CHECK in place, so each affected table is
+    // rebuilt (the migration-2 pattern): data staged, table replaced, data
+    // refilled. Table dependencies drive the order — operation_items FKs to
+    // operations, privacy_list_members FKs to privacy_lists, and
+    // relationship_entries is leaf (nothing FKs into it):
+    //   1. relationship_entries: kind + 'close_friend' (legacy export
+    //      snapshots' CF people page, snapshot-scoped like follower/following);
+    //   2. privacy_lists: kind + 'close_friends' (multiple local lists per
+    //      account; the platform list is the target, these are definitions);
+    //   3. operations: type + 'APPLY_CLOSE_FRIENDS_SELECTION' (the supervised
+    //      whole-list reconciliation).
+    // The 5,000 platform cap is enforced in the application layer, not in
+    // the schema (a row-level bound makes no sense on a membership table).
+    version: 3,
+    name: "close_friends_schema",
+    up: `
+      CREATE TABLE relationship_entries_new (
+        snapshot_id TEXT NOT NULL REFERENCES relationship_snapshots (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('follower', 'following', 'close_friend')),
+        PRIMARY KEY (snapshot_id, profile_id, kind),
+        UNIQUE (snapshot_id, kind, username)
+      );
+      INSERT INTO relationship_entries_new
+        SELECT snapshot_id, profile_id, username, kind FROM relationship_entries;
+      DROP TABLE relationship_entries;
+      ALTER TABLE relationship_entries_new RENAME TO relationship_entries;
+      CREATE INDEX idx_entries_snapshot_kind ON relationship_entries (snapshot_id, kind);
+      CREATE INDEX idx_entries_username ON relationship_entries (snapshot_id, username);
+
+      CREATE TABLE privacy_list_members_data (
+        list_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        added_at TEXT NOT NULL
+      );
+      INSERT INTO privacy_list_members_data
+        SELECT list_id, profile_id, added_at FROM privacy_list_members;
+      DROP TABLE privacy_list_members;
+
+      CREATE TABLE privacy_lists_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('story_exclusion', 'story_inclusion', 'post_audience', 'close_friends')),
+        description TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO privacy_lists_new
+        SELECT id, account_id, name, kind, description, created_at, updated_at FROM privacy_lists;
+      DROP TABLE privacy_lists;
+      ALTER TABLE privacy_lists_new RENAME TO privacy_lists;
+      CREATE INDEX idx_privacy_lists_account ON privacy_lists (account_id);
+
+      CREATE TABLE privacy_list_members (
+        list_id TEXT NOT NULL REFERENCES privacy_lists (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (list_id, profile_id)
+      );
+      INSERT INTO privacy_list_members
+        SELECT list_id, profile_id, added_at FROM privacy_list_members_data;
+      DROP TABLE privacy_list_members_data;
+
+      CREATE TABLE operation_items_data (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO operation_items_data
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items;
+      DROP TABLE operation_items;
+
+      CREATE TABLE operations_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN (
+          'UNFOLLOW_ACCOUNT',
+          'REMOVE_FOLLOWER',
+          'HIDE_STORY_FROM_ACCOUNT',
+          'HIDE_STORY_FROM_SELECTION',
+          'SHOW_STORY_TO_ACCOUNT',
+          'SHOW_STORY_TO_SELECTION',
+          'APPLY_CLOSE_FRIENDS_SELECTION',
+          'PREPARE_POST_AUDIENCE'
+        )),
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT
+      );
+      INSERT INTO operations_new
+        SELECT id, account_id, type, status, verification_status, title, payload, created_at, updated_at, started_at, completed_at
+        FROM operations;
+      DROP TABLE operations;
+      ALTER TABLE operations_new RENAME TO operations;
+      CREATE INDEX idx_operations_account ON operations (account_id, created_at DESC);
+
+      CREATE TABLE operation_items (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL REFERENCES operations (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (operation_id, profile_id)
+      );
+      INSERT INTO operation_items
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items_data;
+      DROP TABLE operation_items_data;
+      CREATE INDEX idx_items_operation ON operation_items (operation_id);
+    `,
+  },
+];
+
+/**
+ * Applies all pending migrations in order, each in its own transaction.
+ * Idempotent: already-applied migrations are skipped.
+ */
+export function migrate(db: Database): { applied: number } {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const appliedVersions = new Set<number>(
+    (db.query("SELECT version FROM migrations").all() as Array<{ version: number }>).map(
+      (row) => row.version,
+    ),
+  );
+
+  let applied = 0;
+  const run = db.transaction(() => {
+    for (const migration of MIGRATIONS) {
+      if (appliedVersions.has(migration.version)) continue;
+      db.exec(migration.up);
+      db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+        migration.version,
+        migration.name,
+        nowIso(),
+      );
+      applied++;
+    }
+  });
+  run();
+  return { applied };
+}
+
+export function currentSchemaVersion(db: Database): number {
+  const row = db.query("SELECT MAX(version) AS version FROM migrations").get() as
+    { version: number | null } | undefined;
+  return row?.version ?? 0;
+}

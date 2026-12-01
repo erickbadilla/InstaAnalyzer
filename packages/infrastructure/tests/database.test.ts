@@ -1,0 +1,543 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { closeDatabase, createDatabaseContext, openDatabase } from "../src/database";
+import type { DatabaseContext } from "../src/database";
+import { MIGRATIONS } from "../src/database/migrations";
+import { generateId, nowIso } from "@instaanalyzer/shared";
+import {
+  createAccount,
+  createOperation,
+  createOperationItem,
+  createPrivacyList,
+  createRelationshipSnapshot,
+  mergeProfileObservation,
+} from "@instaanalyzer/domain";
+let context: DatabaseContext;
+
+beforeAll(() => {
+  context = createDatabaseContext(":memory:");
+});
+
+afterAll(() => {
+  context.close();
+});
+
+function makeAccount(displayName: string, username: string | null = null) {
+  return createAccount(generateId(), { displayName, instagramUsername: username });
+}
+
+function makeProfile(id: string, username: string) {
+  return mergeProfileObservation(null, { id, username });
+}
+
+describe("migrations", () => {
+  test("applies the schema and is idempotent", () => {
+    // 3 migrations: base schema, story operation types, close friends (ADR 0015).
+    expect(context.schemaVersion()).toBe(3);
+    expect(context.migrate().applied).toBe(0);
+    const tables = (
+      context.db
+        .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .all() as unknown as Array<{ name: string }>
+    ).map((r) => r.name);
+    expect(tables).toEqual(
+      expect.arrayContaining([
+        "accounts",
+        "instagram_profiles",
+        "relationship_snapshots",
+        "relationship_entries",
+        "privacy_lists",
+        "privacy_list_members",
+        "operations",
+        "operation_items",
+        "import_history",
+        "application_settings",
+        "migrations",
+      ]),
+    );
+  });
+
+  // The v2 migration rebuilds `operations` to widen the type CHECK. Replay
+  // a v1-only database: seed an operation with items under the old schema,
+  // apply v2, and verify the data survived the rebuild, the new type is
+  // accepted, and the items foreign key still cascades.
+  test("v1 → v2 upgrade preserves operations and items", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-upgrade-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1 only, as an existing installation would have: the
+      // v1-era `migrate()` created the bookkeeping table, applied the v1
+      // up-SQL, and recorded it — `openDatabase` itself never migrates.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      db.exec(MIGRATIONS[0]!.up);
+      db.query("INSERT INTO migrations (version, name, applied_at) VALUES (1, 'initial_schema', ?)").run(
+        nowIso(),
+      );
+
+      const account = makeAccount("Upgrade", "up_user");
+      const profile = makeProfile("un:up", "up_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO instagram_profiles (id, username, display_name, profile_pic_url, is_private, last_seen_at, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+      ).run(profile.id, profile.username, nowIso(), nowIso());
+      const op = createOperation(generateId(), {
+        accountId: account.id,
+        type: "HIDE_STORY_FROM_SELECTION",
+        title: "Hide stories from 1",
+      });
+      db.query(
+        "INSERT INTO operations (id, account_id, type, status, verification_status, title, payload, created_at, updated_at) VALUES (?, ?, ?, 'ready', 'unverified', ?, '{}', ?, ?)",
+      ).run(op.id, account.id, op.type, op.title, nowIso(), nowIso());
+      const item = createOperationItem(generateId(), op.id, profile.id);
+      db.query(
+        "INSERT INTO operation_items (id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at) VALUES (?, ?, ?, 'pending', 'unverified', 0, NULL, ?)",
+      ).run(item.id, op.id, profile.id, nowIso());
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v2 + v3 (everything unapplied)
+      try {
+        expect(upgraded.schemaVersion()).toBe(3);
+        const loaded = await upgraded.operations.getById(op.id);
+        expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
+        const items = await upgraded.operations.getItems(op.id);
+        expect(items.map((i) => i.id)).toEqual([item.id]);
+
+        // The widened CHECK accepts the new story-inclusion types.
+        const show = createOperation(generateId(), {
+          accountId: account.id,
+          type: "SHOW_STORY_TO_SELECTION",
+          title: "Show stories to 1",
+        });
+        await upgraded.operations.create(show, [createOperationItem(generateId(), show.id, profile.id)]);
+        expect((await upgraded.operations.getById(show.id))!.type).toBe("SHOW_STORY_TO_SELECTION");
+
+        // The rebuilt items table still cascades with the account.
+        await upgraded.accounts.delete(account.id);
+        expect(await upgraded.operations.getById(op.id)).toBeNull();
+        expect(await upgraded.operations.getItems(op.id)).toEqual([]);
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v3 migration widens two CHECK constraints: `privacy_lists.kind`
+  // accepts `close_friends`, and `relationship_entries.kind` accepts
+  // `close_friend`. A round-trip exercises both against the real schema.
+  test("v3 schema accepts close_friends lists and close_friend entries", async () => {
+    const account = makeAccount("CF schema", "cf_owner");
+    await context.accounts.create(account);
+    await context.profiles.upsertMany([makeProfile("un:cf", "cf_user")]);
+
+    const list = createPrivacyList(generateId(), {
+      accountId: account.id,
+      name: "CF",
+      kind: "close_friends",
+    });
+    await context.privacyLists.create(list);
+    await context.privacyLists.addMembers(list.id, ["un:cf"]);
+    expect(await context.privacyLists.listMembers(list.id)).toEqual(["un:cf"]);
+
+    const snapshot = createRelationshipSnapshot(generateId(), {
+      accountId: account.id,
+      source: "instagram_export",
+      sourceLabel: "cf.zip",
+      followerCount: 0,
+      followingCount: 0,
+    });
+    await context.snapshots.create(snapshot);
+    await context.snapshots.insertEntries(snapshot.id, [
+      { snapshotId: snapshot.id, profileId: "un:cf", username: "cf_user", kind: "close_friend" },
+    ]);
+    const entries = await context.snapshots.listEntries(snapshot.id, "close_friend");
+    expect(entries.map((e) => e.username)).toEqual(["cf_user"]);
+  });
+});
+
+describe("accounts repository", () => {
+  test("CRUD round-trip", async () => {
+    const account = makeAccount("Test", "test_user");
+    await context.accounts.create(account);
+    const loaded = await context.accounts.getById(account.id);
+    expect(loaded).not.toBeNull();
+    expect(loaded!.displayName).toBe("Test");
+    expect(loaded!.instagramUsername).toBe("test_user");
+    expect(loaded!.isPrivate).toBeNull();
+
+    const updated = { ...account, isPrivate: true, updatedAt: nowIso() };
+    await context.accounts.update(updated);
+    expect((await context.accounts.getById(account.id))!.isPrivate).toBe(true);
+
+    await context.accounts.delete(account.id);
+    expect(await context.accounts.getById(account.id)).toBeNull();
+  });
+});
+
+describe("profiles repository", () => {
+  test("upsert merges without wiping richer data", async () => {
+    const first = makeProfile("ig:1", "alice");
+    // "Zoe Q" is deliberate: the substring search test below uses "al", and
+    // SQLite LIKE is case-insensitive for ASCII, so any "Alice" display name
+    // in this shared database would leak into that result.
+    const rich = {
+      ...first,
+      displayName: "Zoe Q",
+      profilePicUrl: "https://x/p.jpg",
+      isPrivate: true,
+    };
+    await context.profiles.upsertMany([rich]);
+    // Sparse re-observation: username renamed, no metadata. (The new name
+    // deliberately avoids "al" so the shared database does not leak into the
+    // substring-search test below.)
+    const renamed = {
+      ...first,
+      username: "renamed_zoe",
+      displayName: null,
+      profilePicUrl: null,
+      isPrivate: null,
+    };
+    await context.profiles.upsertMany([renamed]);
+    const loaded = await context.profiles.getById("ig:1");
+    expect(loaded!.username).toBe("renamed_zoe");
+    expect(loaded!.displayName).toBe("Zoe Q"); // preserved
+    expect(loaded!.isPrivate).toBe(true); // preserved
+  });
+
+  test("search filters and paginates", async () => {
+    await context.profiles.upsertMany([
+      makeProfile("un:a", "alice"),
+      makeProfile("un:b", "bob"),
+      makeProfile("un:c", "carol"),
+    ]);
+    const result = await context.profiles.search({
+      searchTerm: "al",
+      limit: 10,
+      offset: 0,
+    });
+    expect(result.total).toBe(1);
+    expect(result.profiles[0]!.username).toBe("alice");
+
+    const all = await context.profiles.search({
+      limit: 2,
+      offset: 0,
+      sort: "username",
+      order: "asc",
+    });
+    expect(all.total).toBeGreaterThanOrEqual(3);
+    expect(all.profiles).toHaveLength(2);
+  });
+});
+
+describe("snapshot repository (derived views)", () => {
+  async function seedSnapshot() {
+    const account = makeAccount("View test");
+    await context.accounts.create(account);
+    const profiles = [
+      makeProfile("ig:10", "alice"),
+      makeProfile("ig:11", "bob"),
+      makeProfile("ig:12", "carol"),
+      makeProfile("ig:13", "dave"),
+    ];
+    await context.profiles.upsertMany(profiles);
+    const snapshot = createRelationshipSnapshot(generateId(), {
+      accountId: account.id,
+      source: "manual",
+      sourceLabel: "seed",
+      followerCount: 3,
+      followingCount: 3,
+    });
+    await context.snapshots.create(snapshot);
+    await context.snapshots.insertEntries(snapshot.id, [
+      // followers: alice, bob, carol | following: bob, carol, dave
+      { snapshotId: snapshot.id, profileId: "ig:10", username: "alice", kind: "follower" },
+      { snapshotId: snapshot.id, profileId: "ig:11", username: "bob", kind: "follower" },
+      { snapshotId: snapshot.id, profileId: "ig:12", username: "carol", kind: "follower" },
+      { snapshotId: snapshot.id, profileId: "ig:11", username: "bob", kind: "following" },
+      { snapshotId: snapshot.id, profileId: "ig:12", username: "carol", kind: "following" },
+      { snapshotId: snapshot.id, profileId: "ig:13", username: "dave", kind: "following" },
+    ]);
+    return { account, snapshot };
+  }
+
+  test("mutual = followers ∩ following", async () => {
+    const { snapshot } = await seedSnapshot();
+    const { entries, total } = await context.snapshots.listRelationshipView(snapshot.id, "mutual", {
+      limit: 10,
+      offset: 0,
+    });
+    expect(total).toBe(2);
+    expect(entries.map((e) => e.username).sort()).toEqual(["bob", "carol"]);
+  });
+
+  test("fans = followers − following", async () => {
+    const { snapshot } = await seedSnapshot();
+    const { entries, total } = await context.snapshots.listRelationshipView(snapshot.id, "fans", {
+      limit: 10,
+      offset: 0,
+    });
+    expect(total).toBe(1);
+    expect(entries[0]!.username).toBe("alice");
+  });
+
+  test("notFollowingBack = following − followers", async () => {
+    const { snapshot } = await seedSnapshot();
+    const { entries, total } = await context.snapshots.listRelationshipView(
+      snapshot.id,
+      "notFollowingBack",
+      { limit: 10, offset: 0 },
+    );
+    expect(total).toBe(1);
+    expect(entries[0]!.username).toBe("dave");
+  });
+
+  test("raw views and search + pagination", async () => {
+    const { snapshot } = await seedSnapshot();
+    const followers = await context.snapshots.listRelationshipView(snapshot.id, "followers", {
+      limit: 10,
+      offset: 0,
+    });
+    expect(followers.total).toBe(3);
+
+    const searched = await context.snapshots.listRelationshipView(snapshot.id, "following", {
+      searchTerm: "car",
+      limit: 10,
+      offset: 0,
+    });
+    expect(searched.total).toBe(1);
+    expect(searched.entries[0]!.username).toBe("carol");
+
+    const page = await context.snapshots.listRelationshipView(snapshot.id, "following", {
+      limit: 2,
+      offset: 1,
+      sort: "username",
+      order: "asc",
+    });
+    expect(page.entries.map((e) => e.username)).toEqual(["carol", "dave"]);
+  });
+
+  test("deleting a snapshot cascades to entries", async () => {
+    const { snapshot } = await seedSnapshot();
+    await context.snapshots.delete(snapshot.id);
+    expect(await context.snapshots.getById(snapshot.id)).toBeNull();
+    expect(await context.snapshots.listEntries(snapshot.id)).toEqual([]);
+  });
+
+  test("entries of one snapshot are isolated from another", async () => {
+    const { account } = await seedSnapshot();
+    const other = createRelationshipSnapshot(generateId(), {
+      accountId: account.id,
+      source: "manual",
+      sourceLabel: "other",
+      followerCount: 1,
+      followingCount: 0,
+    });
+    await context.snapshots.create(other);
+    await context.snapshots.insertEntries(other.id, [
+      { snapshotId: other.id, profileId: "ig:10", username: "alice", kind: "follower" },
+    ]);
+    const otherView = await context.snapshots.listRelationshipView(other.id, "followers", {
+      limit: 10,
+      offset: 0,
+    });
+    expect(otherView.total).toBe(1);
+  });
+});
+
+describe("operations repository", () => {
+  test("creates operation with items and updates atomically", async () => {
+    const account = makeAccount("Op test");
+    await context.accounts.create(account);
+    await context.profiles.upsertMany([makeProfile("un:x", "x")]);
+    const op = createOperation(generateId(), {
+      accountId: account.id,
+      type: "UNFOLLOW_ACCOUNT",
+      title: "Unfollow 1",
+    });
+    const item = createOperationItem(generateId(), op.id, "un:x");
+    await context.operations.create(op, [item]);
+
+    const loaded = await context.operations.getById(op.id);
+    expect(loaded!.title).toBe("Unfollow 1");
+    const items = await context.operations.getItems(op.id);
+    expect(items).toHaveLength(1);
+
+    await context.operations.updateItems([{ ...item, status: "completed" }]);
+    expect((await context.operations.getItems(op.id))[0]!.status).toBe("completed");
+  });
+
+  test("listByAccount filters and paginates", async () => {
+    const account = makeAccount("List test");
+    await context.accounts.create(account);
+    await context.profiles.upsertMany([makeProfile("un:p", "p"), makeProfile("un:q", "q")]);
+    const op1 = createOperation(generateId(), {
+      accountId: account.id,
+      type: "UNFOLLOW_ACCOUNT",
+      title: "a",
+    });
+    await context.operations.create(op1, [createOperationItem(generateId(), op1.id, "un:p")]);
+    const op2 = createOperation(generateId(), {
+      accountId: account.id,
+      type: "REMOVE_FOLLOWER",
+      title: "b",
+    });
+    await context.operations.create(op2, [createOperationItem(generateId(), op2.id, "un:q")]);
+    const result = await context.operations.listByAccount(account.id, {
+      limit: 10,
+      offset: 0,
+    });
+    expect(result.total).toBe(2);
+
+    const filtered = await context.operations.listByAccount(account.id, {
+      type: "REMOVE_FOLLOWER",
+      limit: 10,
+      offset: 0,
+    });
+    expect(filtered.total).toBe(1);
+  });
+});
+
+describe("privacy lists repository", () => {
+  test("member replacement and addition", async () => {
+    const account = makeAccount("List test");
+    await context.accounts.create(account);
+    await context.profiles.upsertMany([
+      makeProfile("un:a", "a"),
+      makeProfile("un:b", "b"),
+      makeProfile("un:c", "c"),
+    ]);
+    const list = createPrivacyList(generateId(), {
+      accountId: account.id,
+      name: "L",
+      kind: "story_exclusion",
+    });
+    await context.privacyLists.create(list);
+
+    await context.privacyLists.addMembers(list.id, ["un:a", "un:b"]);
+    expect(await context.privacyLists.listMembers(list.id)).toEqual(["un:a", "un:b"]);
+
+    await context.privacyLists.replaceMembers(list.id, ["un:c"]);
+    expect(await context.privacyLists.listMembers(list.id)).toEqual(["un:c"]);
+
+    // addMembers is idempotent
+    await context.privacyLists.addMembers(list.id, ["un:c"]);
+    expect(await context.privacyLists.listMembers(list.id)).toEqual(["un:c"]);
+  });
+});
+
+describe("unit of work (transactions)", () => {
+  test("commits on success", async () => {
+    const account = makeAccount("Tx ok");
+    await context.unitOfWork.run(async () => {
+      await context.accounts.create(account);
+    });
+    expect(await context.accounts.getById(account.id)).not.toBeNull();
+  });
+
+  test("rolls back on error", async () => {
+    const account = makeAccount("Tx fail");
+    const profile = makeProfile("un:tx", "tx");
+    expect(() =>
+      context.unitOfWork.run(async () => {
+        await context.accounts.create(account);
+        await context.profiles.upsertMany([profile]);
+        // Force a failure: insert an entry for a nonexistent snapshot
+        context.db
+          .query(
+            "INSERT INTO relationship_entries (snapshot_id, profile_id, username, kind) VALUES ('missing', ?, ?, 'follower')",
+          )
+          .run("un:tx", "tx");
+      }),
+    ).toThrow();
+    expect(await context.accounts.getById(account.id)).toBeNull();
+    expect(await context.profiles.getById("un:tx")).toBeNull();
+  });
+});
+
+describe("account isolation", () => {
+  test("deleting an account cascades all related data", async () => {
+    const account = makeAccount("Cascade me");
+    await context.accounts.create(account);
+    const profile = makeProfile("ig:99", "cascade_user");
+    await context.profiles.upsertMany([profile]);
+    const snapshot = createRelationshipSnapshot(generateId(), {
+      accountId: account.id,
+      source: "manual",
+      sourceLabel: "s",
+      followerCount: 1,
+      followingCount: 1,
+    });
+    await context.snapshots.create(snapshot);
+    await context.snapshots.insertEntries(snapshot.id, [
+      { snapshotId: snapshot.id, profileId: "ig:99", username: "cascade_user", kind: "follower" },
+      { snapshotId: snapshot.id, profileId: "ig:99", username: "cascade_user", kind: "following" },
+    ]);
+    const op = createOperation(generateId(), {
+      accountId: account.id,
+      type: "UNFOLLOW_ACCOUNT",
+      title: "t",
+    });
+    await context.operations.create(op, [createOperationItem(generateId(), op.id, "ig:99")]);
+    const list = createPrivacyList(generateId(), {
+      accountId: account.id,
+      name: "P",
+      kind: "story_exclusion",
+    });
+    await context.privacyLists.create(list);
+    await context.privacyLists.addMembers(list.id, ["ig:99"]);
+
+    // FK RESTRICT: the profile is referenced by entries/items — entries and
+    // items cascade away first when the account goes, so deletion succeeds.
+    await context.accounts.delete(account.id);
+
+    expect(await context.snapshots.getById(snapshot.id)).toBeNull();
+    expect(await context.operations.getById(op.id)).toBeNull();
+    expect(await context.privacyLists.getById(list.id)).toBeNull();
+    // The profile itself is global and survives (other accounts may know it)
+    expect(await context.profiles.getById("ig:99")).not.toBeNull();
+  });
+});
+
+describe("settings repository", () => {
+  test("get/set/getAll round-trip", async () => {
+    await context.settings.set("theme", "dark");
+    expect(await context.settings.get("theme")).toBe("dark");
+    await context.settings.set("theme", "light");
+    expect(await context.settings.get("theme")).toBe("light");
+    expect(await context.settings.get("missing")).toBeNull();
+    const all = await context.settings.getAll();
+    expect(all.theme).toBe("light");
+  });
+});
+
+// File modes only exist on POSIX; on Windows the data-directory ACLs are
+// the access boundary instead, so this suite is registered conditionally.
+if (process.platform !== "win32") {
+  describe("database file permissions", () => {
+    test("a file database is created owner read/write only (0600)", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "igpm-db-perms-"));
+      try {
+        const path = join(dir, "igpm.db");
+        const fileContext = createDatabaseContext(path);
+        fileContext.close();
+        const mode = (await stat(path)).mode & 0o777;
+        expect(mode).toBe(0o600);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+}
