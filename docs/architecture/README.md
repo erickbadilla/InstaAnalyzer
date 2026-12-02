@@ -15,7 +15,7 @@ flowchart LR
       API["Elysia API<br/>bound to 127.0.0.1 only"]
       DB[("SQLite<br/>bun:sqlite, WAL")]
     end
-    subgraph node["Node process — browser agent (spawned on demand)"]
+    subgraph node["Bun process — browser agent (spawned on demand)"]
       AGENT["playwright-agent.mjs"]
       CHROME["Visible Chromium<br/>one 0700 profile per account"]
     end
@@ -31,7 +31,7 @@ flowchart LR
 ```
 
 - The Bun process hosts the CLI, the loopback-only Elysia API, and the database.
-- The **Node agent** exists only while browser sessions are requested: it is spawned by the
+- The **Bun agent** exists only while browser sessions are requested: it is spawned by the
   Playwright broker on first use, closed with its windows on shutdown, and never listens on any port
   (ADR 0008).
 - Instagram is reached **only** by the user's own browser; the application never talks to Instagram
@@ -113,7 +113,7 @@ flowchart LR
   end
   subgraph infra2["Driven side (adapters that implement ports)"]
     SQL["bun:sqlite repositories"]
-    PW["Playwright session (Node agent)"]
+    PW["Playwright session (Bun agent)"]
     STUB["UnavailableBrowserSession"]
     UOW["SqliteUnitOfWork"]
   end
@@ -126,7 +126,7 @@ flowchart LR
   STUB -.implements.-> P4
   UOW -.implements.-> P6
   SQL --> DB2[("SQLite")]
-  PW --> AGENT2["Node agent → Chromium"]
+  PW --> AGENT2["Bun agent → Chromium"]
 ```
 
 The composition root (`@instaanalyzer/cli`) is the only code that knows both sides; it injects the real

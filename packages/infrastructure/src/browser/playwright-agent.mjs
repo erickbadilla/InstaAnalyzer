@@ -1,12 +1,14 @@
 /**
- * Playwright agent — a plain Node.js co-process (never Bun).
+ * Playwright agent — a Bun co-process.
  *
- * Why a separate process: Playwright spawns its own browser driver through
- * `process.execPath`. Under `bun run` that would be the Bun binary, which the
- * driver does not support, so the entire Playwright stack runs in a Node
- * child process instead. The parent (the Bun application) talks to us over
+ * Why a separate process: the app (the Bun application) talks to us over
  * line-delimited JSON-RPC on stdio — the only channel. There is no remote
- * debugging interface and no network port of any kind (spec §10.2).
+ * debugging interface and no network port of any kind (spec §10.2). The
+ * agent runs under the ordinary Bun runtime in a source checkout, and under
+ * the compiled executable re-invoked as the Bun CLI (`BUN_BE_BUN=1`) in
+ * production — either way it executes this file from its absolute filesystem
+ * path and never touches `$bunfs`. Playwright spawns its own browser process
+ * directly (no Node driver subprocess), so the Bun runtime is sufficient.
  *
  * Protocol (one JSON object per line):
  *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun", "args": {...} }
@@ -191,7 +193,7 @@
 /*
  * Browser globals (`document`, `location`) appear only inside the extracted
  * page functions, which Playwright serializes and executes in the browser —
- * they never run in this Node process (declared for `no-undef` in
+ * they never run in this Bun process (declared for `no-undef` in
  * eslint.config.js, where the .mjs globals are listed).
  */
 
@@ -4620,14 +4622,20 @@ async function closeAll() {
 }
 
 function probe() {
+  // Identify the interpreter by its own version map, never process.version —
+  // under Bun that is an emulated Node version and would misreport the runtime.
+  const versions = process.versions ?? {};
+  const runtime = typeof versions.bun === "string" ? "bun" : "node";
+  const runtimeVersion = typeof versions.bun === "string" ? versions.bun : (typeof versions.node === "string" ? versions.node : null);
   try {
     const executable = chromium.executablePath();
     return {
-      nodeVersion: process.version,
+      runtime,
+      runtimeVersion,
       chromium: { executable, installed: existsSync(executable) },
     };
   } catch {
-    return { nodeVersion: process.version, chromium: { executable: null, installed: false } };
+    return { runtime, runtimeVersion, chromium: { executable: null, installed: false } };
   }
 }
 

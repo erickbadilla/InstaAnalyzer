@@ -1,10 +1,78 @@
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
 
-import { ensureAppDataLayout, pathExists, resolveAppDataDir } from "@instaanalyzer/infrastructure";
+import { ensureAppDataLayout, pathExists, resolveAgentRuntime, resolveAppDataDir } from "@instaanalyzer/infrastructure";
 
 import { createDatabaseContext } from "../compose";
+import { cliName } from "../cli-name";
 import { fail, ok, section, warn } from "../ui";
+
+/**
+ * `browser install`: downloads the Chromium browser Playwright needs.
+ *
+ * The agent payload is resolved parent-side (the compiled executable extracts
+ * the embedded tarball to its cache directory first), then the Playwright CLI
+ * is executed by the same runtime — the compiled executable re-invoked with
+ * BUN_BE_BUN=1 in production, the ordinary Bun runtime in a source checkout —
+ * so no external Node.js or Bun installation is required.
+ */
+async function installChromium(): Promise<number> {
+  section("Browser install");
+  let runtime;
+  try {
+    runtime = await resolveAgentRuntime();
+  } catch (error) {
+    fail("Could not resolve the browser agent runtime", error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+
+  // cli.js is not in playwright's exports map — resolve the package root and
+  // join cli.js beside it (require.resolve("playwright/cli.js") would throw
+  // ERR_PACKAGE_PATH_NOT_EXPORTED). createRequire walks up from the agent
+  // path, so this resolves both beside the extracted payload and in a source
+  // checkout.
+  const require = createRequire(runtime.agentPath);
+  let cliJs: string;
+  try {
+    const packageJson = require.resolve("playwright/package.json");
+    cliJs = join(dirname(packageJson), "cli.js");
+  } catch (error) {
+    fail("Could not resolve the Playwright CLI", error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+
+  // Compiled mode: the same executable runs the CLI with BUN_BE_BUN=1 — set
+  // only on this child, never inherited by application-mode subprocesses.
+  // Dev mode: the ordinary Bun runtime runs it; BUN_BE_BUN is dropped so a
+  // stray value in the parent's environment cannot turn the CLI into the Bun
+  // CLI.
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && key !== "BUN_BE_BUN") env[key] = value;
+  }
+  if (runtime.compiled) {
+    env.BUN_BE_BUN = "1";
+  }
+
+  let proc;
+  try {
+    proc = Bun.spawn([process.execPath, cliJs, "install", "chromium"], {
+      stdio: ["inherit", "inherit", "inherit"],
+      env,
+    });
+  } catch (error) {
+    fail("Could not start the Playwright CLI", error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+  const code = await proc.exited;
+  if (code !== 0) {
+    fail("Chromium install failed", `playwright cli exited with code ${code}`);
+    return code ?? 1;
+  }
+  ok("Chromium installed");
+  return 0;
+}
 
 /**
  * `browser reset <account>`: deletes the dedicated browser profile for an
@@ -18,13 +86,17 @@ export async function browserCommand(
   args: string[],
   flags: Record<string, string | undefined>,
 ): Promise<number> {
+  if (sub === "install") {
+    return installChromium();
+  }
+  const name = await cliName();
   if (sub !== "reset") {
-    console.error("usage: bun browser reset <account> [--yes]");
+    console.error(`usage: ${name} browser install | reset <account> [--yes]`);
     return 1;
   }
   const accountSelector = args[0];
   if (!accountSelector) {
-    console.error("usage: bun browser reset <account> [--yes]");
+    console.error(`usage: ${name} browser reset <account> [--yes]`);
     return 1;
   }
 

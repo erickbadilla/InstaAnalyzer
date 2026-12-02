@@ -1939,6 +1939,26 @@ Investigate Bun executable compilation and Playwright browser distribution.
 
 Document platform-specific requirements.
 
+Amendment (2026-12-01): Bun executable compilation is implemented — single-file
+executables for Windows, macOS (arm64 + x64) and Linux are built by
+`scripts/build-executable.mjs` (`bun run build:executable`) and published to repo
+releases on `v*` tag push (ADR 0019). The dashboard is embedded in the binary
+(`--asset`, bytecode mode — AOT rejected: it breaks embedded assets and cannot
+cross-compile); the Playwright agent + pure-JS `playwright`/`playwright-core`
+ship beside the binary as a zip sidecar; Chromium remains a user-level download.
+Source distribution (`bun install && bun start`) remains the development path.
+Platform-specific requirements are documented in the README (Requirements,
+Production build) and ADR 0012/0019.
+
+Amendment (2026-12-01): the agent payload now ships **inside** the binary —
+`scripts/build-executable.mjs` packs the Playwright agent + pure-JS
+`playwright`/`playwright-core` packages (dereferenced copies) into a single
+`agent-payload.tar.gz` embedded via `--asset` (ADR 0020); the zips contain the
+binary only. On first use the executable extracts the tarball to a platform cache
+directory (keyed on a SHA-256 stamp of the embedded bytes) and spawns the agent
+from there — the child never accesses `$bunfs` (not mounted under `BUN_BE_BUN=1`). Chromium
+remains a user-level download; no external Node.js or Bun is required.
+
 ## Phase 11 — Close Friends Lists
 
 Implement (spec §13.5, ADR 0015):

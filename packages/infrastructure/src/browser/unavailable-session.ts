@@ -14,7 +14,7 @@ const DEFAULT_MESSAGE =
   "Browser sessions are not enabled in this build yet; import-based workflows work without one";
 
 /**
- * Fallback adapter used when the Playwright runtime (Node + Chromium) is
+ * Fallback adapter used when the Playwright runtime (Bun + Chromium) is
  * not available on this machine. The API contract stays stable: every
  * method reports a clear, non-sensitive state, and the UI offers the
  * import-based workflow instead of pretending a session exists.

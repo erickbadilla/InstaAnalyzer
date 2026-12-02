@@ -60,7 +60,7 @@ export uploads (`serve.maxRequestBodySize` is now 16 MiB). The application error
 
 ## Consequences
 
-- **Without Node/Chromium the app has no data path at all.** Before this ADR the import
+- **Without Chromium the app has no data path at all.** Before this ADR the import
   workflow was the offline fallback (Bun alone); now the app runs but the Browser screen
   reports a clear unavailable state with the install steps, and no new snapshots can be
   created until the browser runtime exists. The `bun doctor` message says so plainly.

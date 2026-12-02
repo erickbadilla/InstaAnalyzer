@@ -1,13 +1,14 @@
 import {
   createBrowserSession,
   ensureAppDataLayout,
-  pathExists,
   PlaywrightBrowserSession,
   resolveAppDataDir,
 } from "@instaanalyzer/infrastructure";
 
 import { createDatabaseContext } from "../compose";
+import { cliName } from "../cli-name";
 import { createServerApp } from "../server-factory";
+import { resolveStaticDir } from "../static-dir";
 import { dim, info, ok, section, warn } from "../ui";
 
 export interface StartOptions {
@@ -50,7 +51,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   );
 
   // 3. Browser automation (Phase 8): a visible Chromium per account, driven
-  // through a local Node agent. The probe decides between the real adapter
+  // through a local Bun agent. The probe decides between the real adapter
   // and an unavailable stub with an actionable message.
   const browser = await createBrowserSession(layout.browserProfilesDir);
   if (browser instanceof PlaywrightBrowserSession) {
@@ -62,7 +63,13 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // 4. Composition + server.
   const staticDir = await resolveStaticDir();
   if (!staticDir) {
-    warn("Dashboard not built yet", "run `bun run build` — the API works without it");
+    const name = await cliName();
+    warn(
+      "Dashboard not built yet",
+      name === "bun"
+        ? "run `bun run build` — the API works without it"
+        : "the embedded dashboard could not be found — reinstall the app",
+    );
   }
   const { handle } = await createServerApp(db, { port, staticDir, browser });
 
@@ -82,7 +89,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
     console.log(`\n${dim(`${signal} received — shutting down…`)}`);
     void (async () => {
       await handle.close();
-      // Closes any open browser windows and stops the Node agent, so nothing
+      // Closes any open browser windows and stops the Bun agent, so nothing
       // is orphaned (the agent is a child process, not daemonized).
       await browser.dispose().catch(() => {});
       db.close();
@@ -96,11 +103,6 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // Run until signalled.
   await new Promise<void>(() => {});
   return 0;
-}
-
-async function resolveStaticDir(): Promise<string | undefined> {
-  const candidate = new URL("../../../dashboard/dist", import.meta.url).pathname;
-  return (await pathExists(candidate)) ? candidate : undefined;
 }
 
 function openBrowser(url: string): void {
