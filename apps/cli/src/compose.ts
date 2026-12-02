@@ -49,7 +49,7 @@ export interface CompositionConfig {
   readonly staticDir?: string;
   /**
    * Browser session adapter (Phase 8): the real Playwright session, or the
-   * unavailable stub when Node/Chromium is missing. Also supplies the
+   * unavailable stub when Chromium is missing. Also supplies the
    * profile deletion that `deleteAccount` performs (spec §10.2).
    */
   readonly browser?: BrowserSessionPort & BrowserProfileStore;

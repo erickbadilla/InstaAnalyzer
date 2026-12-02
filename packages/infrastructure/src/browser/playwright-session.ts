@@ -14,11 +14,11 @@ import type {
 } from "@instaanalyzer/application";
 
 import {
-  defaultAgentPath,
   PlaywrightBroker,
   type AgentProbe,
   type AgentSessionReport,
 } from "./playwright-broker";
+import { resolveAgentRuntime } from "./agent-payload";
 import { UnavailableBrowserSession } from "./unavailable-session";
 
 /** Where the visible browser lands when a session is started. */
@@ -39,9 +39,13 @@ export interface PlaywrightBrowserSessionOptions {
   startUrl?: string;
   /** Headless for automated tests. The real app launches visible (spec §10.2). */
   headless?: boolean;
-  /** Node binary for the agent. Default: `node` on PATH. */
-  nodeBin?: string;
-  /** Agent script path. Default: the playwright-agent.mjs that ships beside this module. */
+  /**
+   * Runtime binary that runs the agent. Default: `process.execPath` (the app's
+   * own runtime). Test-only option — forces the spawn to fail so the factory's
+   * fallback path can be exercised.
+   */
+  executable?: string;
+  /** Agent script path (dev mode only). Default: resolved from the embedded payload or beside this module. */
   agentPath?: string;
   /** Navigation timeout for the initial page load. Default: 60s. */
   launchTimeoutMs?: number;
@@ -180,7 +184,9 @@ export interface PlaywrightBrowserSessionOptions {
  * (spec §10.2: dedicated per-account profile, stored outside SQLite, mode
  * 0700). The user authenticates manually in the visible window; the app
  * never sees or touches credentials (spec §10.1). Browsers are driven from
- * a plain Node agent through {@link PlaywrightBroker}.
+ * a Bun-run agent through {@link PlaywrightBroker} — the ordinary Bun runtime
+ * in a source checkout, or the compiled executable re-invoked as the Bun CLI
+ * (`BUN_BE_BUN=1`) in production.
  */
 export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProfileStore {
   private broker: PlaywrightBroker | null = null;
@@ -190,7 +196,7 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
   async launch(accountId: string): Promise<BrowserSessionState> {
     try {
       const profileDir = this.ensureProfileDir(accountId);
-      const broker = this.ensureBroker();
+      const broker = await this.ensureBroker();
       const report = await broker.request<AgentSessionReport>("launch", {
         accountId,
         userDataDir: profileDir,
@@ -451,12 +457,13 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
   }
 
   /**
-   * One-shot runtime probe: asks the agent (Node) whether the Chromium
-   * executable for this Playwright version is present. Used by `start` and
-   * `doctor` to decide between the real adapter and the unavailable stub.
+   * One-shot runtime probe: asks the agent whether the Chromium executable
+   * for this Playwright version is present, and reports the runtime that runs
+   * it. Used by `start` and `doctor` to decide between the real adapter and
+   * the unavailable stub.
    */
   async probe(): Promise<AgentProbe> {
-    return this.ensureBroker().request<AgentProbe>("probe", {});
+    return (await this.ensureBroker()).request<AgentProbe>("probe", {});
   }
 
   /** Graceful shutdown: closes all browser windows and stops the agent. */
@@ -472,10 +479,18 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
     return dir;
   }
 
-  private ensureBroker(): PlaywrightBroker {
+  private async ensureBroker(): Promise<PlaywrightBroker> {
     if (!this.broker || !this.broker.isAlive) {
-      this.broker = new PlaywrightBroker(this.options.agentPath ?? defaultAgentPath(), {
-        nodeBin: this.options.nodeBin,
+      // An explicit agentPath is a test-only dev-mode override; otherwise the
+      // runtime (path + compiled/dev mode) is resolved from the embedded
+      // payload or beside this module.
+      const agentPath = this.options.agentPath;
+      const runtime = agentPath !== undefined
+        ? { agentPath, compiled: false }
+        : await resolveAgentRuntime();
+      this.broker = new PlaywrightBroker(runtime.agentPath, {
+        compiled: runtime.compiled,
+        executable: this.options.executable,
       });
     }
     return this.broker;
@@ -495,7 +510,7 @@ export async function createBrowserSession(
   const session = new PlaywrightBrowserSession({ profilesDir, ...options });
   let probeError: string | null = null;
   const probe = await session.probe().catch((error: unknown) => {
-    // Usually a failed spawn (Node missing/broken); keep the reason for
+    // Usually a failed spawn (browser runtime missing/broken); keep the reason for
     // the fallback message, redacted like any other adapter error.
     probeError = safeMessage(error);
     return null;
@@ -503,16 +518,16 @@ export async function createBrowserSession(
   if (probe === null) {
     await session.dispose();
     return new UnavailableBrowserSession(
-      "Browser automation needs Node.js on PATH (the browser agent runs under Node). " +
-        "Install Node.js 18+ and restart." +
+      "Browser automation is unavailable — the browser agent could not start. " +
+        "Restart the app; if this persists, check that the browser runtime is installed." +
         (probeError ? ` Last attempt: ${probeError}` : ""),
     );
   }
   if (!probe.chromium.installed) {
     await session.dispose();
     return new UnavailableBrowserSession(
-      "Chromium is not installed for this Playwright version. Run `bun x playwright install chromium` " +
-        "and restart.",
+      "Chromium is not installed for this Playwright version. Run `browser install` " +
+        "(or `bun browser install` in a source checkout) and restart.",
     );
   }
   await session.dispose(); // Do not idle the agent; it re-spawns on first session start.

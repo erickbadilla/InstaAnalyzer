@@ -1,6 +1,6 @@
 ---
 name: doc-sync
-description: Sync project docs with what the code now does. Use after completing any feature, architectural decision, security change, or browser-automation work — it maps the change to the right documents (spec.md, docs/adr/, docs/security/, docs/feasibility/, docs/architecture/, the playwright-agent.mjs file header, CLAUDE.md), decides update-vs-new, and verifies the docs agree with each other and with the code.
+description: Sync project docs with what the code now does. Use after completing any feature, architectural decision, security change, or browser-automation work — it maps the change to the right documents (docs/spec.md, docs/adr/, docs/security/, docs/feasibility/, docs/architecture/, the playwright-agent.mjs file header, CLAUDE.md), decides update-vs-new, and verifies the docs agree with each other and with the code.
 ---
 
 # Doc sync — keep the documentation consistent with the change
@@ -20,7 +20,7 @@ change often hits several classes.
 | --- | --- |
 | New architectural decision with real alternatives (runtime, process shape, a capability boundary shift) | **New** `docs/adr/NNNN-short-slug.md` (next number; status `accepted`/`proposed`; date = today) **+ a row in the `docs/adr/README.md` index** |
 | A decision that narrows/replaces an existing ADR's boundary | New ADR that names what it supersedes **+** a `_Superseded in part by ADR NNNN…_` note in the old ADR **+** the index statuses (supersession is always written both ways) |
-| User-visible behavior, feature scope, consent wording, acceptance criteria, verification tiers | `spec.md` — the relevant numbered §; **add an amendment paragraph, never silently rewrite history** |
+| User-visible behavior, feature scope, consent wording, acceptance criteria, verification tiers | `docs/spec.md` — the relevant numbered §; **add an amendment paragraph, never silently rewrite history** |
 | New live-Instagram finding (page layout, hydration timing, what the UI does/doesn't expose) | `docs/feasibility/instagram-capabilities.md` (keep entries dated and marked live-verified) **+** if the browser agent acts on it: the **`packages/infrastructure/src/browser/playwright-agent.mjs` file header** (the live-DOM census) |
 | New security invariant, accepted risk, attack surface, message/redaction path | `docs/security/review.md` |
 | New table/enum/state machine/process/layer | `docs/architecture/README.md` (ERD + the matching section) |
@@ -36,7 +36,7 @@ document only for a genuinely new decision (ADR) or an unbounded, growing topic
 - **Numbers must agree everywhere.** Bounds, caps, pacing (e.g. "500 toggles",
   "1–3 s", "6 h") appear in spec, security review, ADRs, CLAUDE.md **and** the
   agent code. After changing one, grep the others:
-  `grep -rn "<value or term>" spec.md docs/ CLAUDE.md packages/infrastructure/src/browser/playwright-agent.mjs`
+  `grep -rn "<value or term>" docs/spec.md docs/ CLAUDE.md packages/infrastructure/src/browser/playwright-agent.mjs`
 - **Supersession is bidirectional** and the ADR index statuses must match the
   status lines in the ADR files.
 - Spec amendments keep the original text; append an "Amendment (date): …" paragraph

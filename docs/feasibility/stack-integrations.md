@@ -372,6 +372,11 @@ The `babel-plugin-react-compiler` 1.0.0 devDep is the plugin the preset configur
 > See [ADR 0008](../adr/0008-browser-playwright-node-agent.md) for the decision, the security
 > rationale, and the documented feature boundary (what is deliberately _not_ automated).
 
+> _Superseded (2026-12-02) by the Bun runtime migration: Playwright spawns its browser directly
+> (`childProcess.spawn(prepared.executable, …)` in `launchProcess()` — no Node driver subprocess
+> through `process.execPath`), so the agent now runs under Bun — see ADR 0008. The substance below
+> (Node as the documented runtime, no official Bun support) is kept for history._
+
 **[KNOWLEDGE]** (the official Playwright docs page could not be fetched live — **re-confirm** the
 exact wording; the substance below is the established, stable position.)
 
@@ -468,7 +473,11 @@ async function handle(req) {
 }
 ```
 
-**Bun broker** (`playwright-broker.ts`) — spawns Node, multiplexes JSON-RPC:
+**Bun broker** (`playwright-broker.ts`) — spawns the agent, multiplexes JSON-RPC:
+
+> _Superseded (2026-12-02) by the Bun runtime migration: the agent is a Bun co-process
+> (`Bun.spawn([process.execPath, agentPath])`, with `BUN_BE_BUN=1` in compiled mode) — see ADR
+> 0008. The sketch below is the original Node-agent design, kept for history._
 
 ```ts
 import { spawn } from "bun";
@@ -636,11 +645,12 @@ See **§4** — `react()` + `babel({ presets: [reactCompilerPreset()] })` via `@
 (required for `@vitejs/plugin-react` ≥ 6). Add `@rolldown/plugin-babel` to devDependencies. Verify
 via DevTools "Memo ✨" badge and `react/compiler-runtime` in the bundle.
 
-### 7.3 Playwright under Bun (Node broker + stdio IPC)
+### 7.3 Playwright under Bun (Bun broker + stdio IPC)
 
-See **§5** — a Node `playwright-agent.mjs` owning `launchPersistentContext` / pages, driven by a Bun
-`PlaywrightBroker` (`Bun.spawn('node', …)`, line-delimited JSON-RPC), exposed to the application
-layer only as `BrowserPort`. Run `@playwright/test` E2E under Node, not Bun.
+See **§5** — a Bun `playwright-agent.mjs` owning `launchPersistentContext` / pages, driven by a Bun
+`PlaywrightBroker` (`Bun.spawn([process.execPath, agentPath])` with `BUN_BE_BUN=1` in compiled mode,
+line-delimited JSON-RPC), exposed to the application layer only as `BrowserPort`. Run
+`@playwright/test` E2E under Node, not Bun.
 
 ---
 

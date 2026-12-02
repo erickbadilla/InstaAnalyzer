@@ -13,20 +13,20 @@ import {
   PlaywrightBroker,
   PlaywrightBrowserSession,
   UnavailableBrowserSession,
-  defaultAgentPath,
+  resolveAgentPath,
   type AgentProbe,
 } from "../src/index";
 
 /**
  * Browser fixture tests (spec §23: hermetic, no live Instagram).
  *
- * The suite is gated on the runtime: on a fresh machine without
- * `bun x playwright install chromium`, the Chromium-dependent tests are
+ * The suite is gated on the runtime: on a fresh machine without Chromium
+ * installed (`browser install`), the Chromium-dependent tests are
  * registered as a single self-explanatory test instead of failing the
  * Phase 10 gate. The broker, stub, and factory tests run regardless.
  */
 
-// Availability probe (runs in the Node agent, never in this process —
+// Availability probe (runs in the Bun agent, never in this process —
 // Playwright is intentionally not imported under bun).
 let chromiumInstalled = false;
 {
@@ -46,11 +46,12 @@ let chromiumInstalled = false;
 /* ------------------------------------------------------------------ */
 
 describe("PlaywrightBroker", () => {
-  test("round-trips a probe request to the Node agent", async () => {
-    const broker = new PlaywrightBroker(defaultAgentPath());
+  test("round-trips a probe request to the Bun agent", async () => {
+    const broker = new PlaywrightBroker(await resolveAgentPath());
     try {
       const probe = await broker.request<AgentProbe>("probe");
-      expect(probe.nodeVersion).toMatch(/^v\d+/);
+      expect(probe.runtime).toBe("bun");
+      expect(probe.runtimeVersion).toMatch(/^\d+\.\d+\.\d+/);
       expect(typeof probe.chromium.installed).toBe("boolean");
       expect(broker.isAlive).toBe(true);
     } finally {
@@ -60,15 +61,15 @@ describe("PlaywrightBroker", () => {
   });
 
   test("multiplexes concurrent requests", async () => {
-    const broker = new PlaywrightBroker(defaultAgentPath());
+    const broker = new PlaywrightBroker(await resolveAgentPath());
     try {
       const [a, b, c] = await Promise.all([
         broker.request<AgentProbe>("probe"),
         broker.request<AgentProbe>("probe"),
         broker.request<AgentProbe>("probe"),
       ]);
-      expect(a.nodeVersion).toBe(b.nodeVersion);
-      expect(b.nodeVersion).toBe(c.nodeVersion);
+      expect(a.runtimeVersion).toBe(b.runtimeVersion);
+      expect(b.runtimeVersion).toBe(c.runtimeVersion);
     } finally {
       await broker.close();
     }
@@ -76,7 +77,7 @@ describe("PlaywrightBroker", () => {
 
   test("rejects pending requests when the agent cannot start", async () => {
     const broker = new PlaywrightBroker("/definitely/not/an/agent.mjs", {
-      nodeBin: "/definitely/not/node",
+      executable: "/definitely/not/node",
     });
     await expect(broker.request<AgentProbe>("probe")).rejects.toThrow(/stopped|not running/);
     expect(broker.isAlive).toBe(false);
@@ -85,7 +86,7 @@ describe("PlaywrightBroker", () => {
 
   test("rejects requests made after the agent died", async () => {
     const broker = new PlaywrightBroker("/definitely/not/an/agent.mjs", {
-      nodeBin: "/definitely/not/node",
+      executable: "/definitely/not/node",
     });
     // Wait for the spawn error to be delivered and observed.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -118,11 +119,11 @@ describe("UnavailableBrowserSession", () => {
 
   test("a custom reason is surfaced", async () => {
     const custom = new UnavailableBrowserSession(
-      "Chromium is not installed. Run `bun x playwright install chromium`.",
+      "Chromium is not installed. Run `browser install`.",
     );
     const state = await custom.launch("acc");
     expect(state.phase).toBe("error");
-    expect(state.message).toContain("playwright install chromium");
+    expect(state.message).toContain("browser install");
   });
 });
 
@@ -131,13 +132,13 @@ describe("UnavailableBrowserSession", () => {
 /* ------------------------------------------------------------------ */
 
 describe("createBrowserSession", () => {
-  test("falls back to an actionable stub when Node is missing", async () => {
+  test("falls back to an actionable stub when the agent cannot start", async () => {
     const root = await mkdtemp(join(tmpdir(), "igpm-browser-factory-"));
     try {
-      const result = await createBrowserSession(root, { nodeBin: "/definitely/not/node" });
+      const result = await createBrowserSession(root, { executable: "/definitely/not/node" });
       expect(result).toBeInstanceOf(UnavailableBrowserSession);
       if (result instanceof UnavailableBrowserSession) {
-        expect(result.message).toContain("Node.js");
+        expect(result.message).toContain("browser agent could not start");
       }
       await result.dispose();
     } finally {
@@ -154,7 +155,7 @@ describe("createBrowserSession", () => {
       } else {
         expect(result).toBeInstanceOf(UnavailableBrowserSession);
         if (result instanceof UnavailableBrowserSession) {
-          expect(result.message).toContain("playwright install chromium");
+          expect(result.message).toContain("browser install");
         }
       }
       await result.dispose();
@@ -218,7 +219,8 @@ if (chromiumInstalled) {
     test("probe reports the installed runtime", async () => {
       const probe = await session.probe();
       expect(probe.chromium.installed).toBe(true);
-      expect(probe.nodeVersion).toMatch(/^v\d+/);
+      expect(probe.runtime).toBe("bun");
+      expect(probe.runtimeVersion).toMatch(/^\d+\.\d+\.\d+/);
     });
 
     test("launch opens the fixture page and reports active", async () => {
