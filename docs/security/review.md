@@ -346,4 +346,4 @@ The Phase 10 supervised execution has automated coverage:
   5,000 cap as a structured 422, the `close_friend` entry kind (a legacy export fixture through
   the ingest pipeline — ADR 0017), the current-Close-Friends seed source, and the apply preview diff
 
-Gate: `typecheck` 0, `lint` 0, `bun test` 413 pass / 0 fail, `build` OK.
+Gate: `typecheck` 0, `lint` 0, `bun test` 340 pass / 0 fail, `build` OK.

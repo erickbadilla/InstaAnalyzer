@@ -2,6 +2,10 @@
   "name": "instaanalyzer",
   "private": true,
   "version": "0.1.0",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -21,11 +25,12 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "bun test",
-    "build": "bun run --cwd apps/dashboard build"
+    "build": "bun run --cwd apps/dashboard build",
+    "build:executable": "bun scripts/build-executable.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.4.5",
     "eslint": "10.14.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "prettier": "3.10.1",

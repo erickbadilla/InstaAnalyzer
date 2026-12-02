@@ -1,11 +1,12 @@
 import {
-  pathExists,
   resolveAppDataDir,
   ensureAppDataLayout,
   PlaywrightBrowserSession,
 } from "@instaanalyzer/infrastructure";
 
+import { cliName } from "../cli-name";
 import { APP_VERSION } from "../version";
+import { resolveStaticDir } from "../static-dir";
 import { fail, ok, section, warn } from "../ui";
 
 export interface DoctorReport {
@@ -37,21 +38,25 @@ export async function doctorCommand(): Promise<number> {
   check(true, "Bun runtime", `${Bun.version} (application runtime)`);
   check(true, "Platform", `${process.platform}/${process.arch}`);
 
-  // Browser automation runs in a Node co-process (the Playwright driver is
-  // unsupported under Bun), so probe the agent: one call reports both Node
-  // availability and the Chromium install. Warnings only — import-based
-  // workflows (the primary path) work without either.
+  // Browser automation runs in a Bun-run agent co-process (the compiled
+  // executable re-invokes itself with BUN_BE_BUN=1), so probe the agent: one
+  // call reports both the runtime and the Chromium install. Warnings only —
+  // import-based workflows (the primary path) work without either.
   const root = resolveAppDataDir();
   const layout = await ensureAppDataLayout(root);
+  // Mode-aware command prefix: the compiled binary is invoked as
+  // `InstaAnalyzer`, a source checkout as `bun`.
+  const name = await cliName();
+  const installCommand = `${name} browser install`;
   const session = new PlaywrightBrowserSession({ profilesDir: layout.browserProfilesDir });
   const agentProbe = await session.probe().catch(() => null);
   await session.dispose().catch(() => {});
   check(
     agentProbe !== null,
-    "Node.js (browser agent)",
+    "Browser agent runtime",
     agentProbe !== null
-      ? `v${agentProbe.nodeVersion} on PATH`
-      : "not found — install Node.js 18+ for browser sessions",
+      ? `${agentProbe.runtime} ${agentProbe.runtimeVersion ?? ""} (co-process)`.trim()
+      : "not found — restart the app; if this persists, reinstall it",
     false,
   );
   check(
@@ -59,7 +64,7 @@ export async function doctorCommand(): Promise<number> {
     "Chromium (Playwright)",
     agentProbe?.chromium.installed && agentProbe.chromium.executable
       ? agentProbe.chromium.executable
-      : "not installed — run `bun x playwright install chromium`",
+      : `not installed — run \`${installCommand}\``,
     false,
   );
 
@@ -68,9 +73,14 @@ export async function doctorCommand(): Promise<number> {
   check(true, "Database path", layout.databasePath);
 
   section("Dashboard");
-  const staticDir = new URL("../../../dashboard/dist", import.meta.url).pathname;
-  const built = await pathExists(staticDir);
-  check(built, "Dashboard build", built ? staticDir : "missing — run `bun run build`", false);
+  const staticDir = await resolveStaticDir();
+  check(
+    staticDir !== undefined,
+    "Dashboard build",
+    staticDir ??
+      (name === "bun" ? "missing — run `bun run build`" : "missing — the embedded dashboard could not be found"),
+    false,
+  );
 
   section("Server");
   const port = Number(process.env.IGPM_PORT ?? 4321);
@@ -97,7 +107,7 @@ export async function doctorCommand(): Promise<number> {
   if (running) {
     warn("Server", `already running on 127.0.0.1:${port} (version ${version ?? APP_VERSION})`);
   } else {
-    ok("Server", `not running — 127.0.0.1:${port} is free (start it with: bun start)`);
+    ok("Server", `not running — 127.0.0.1:${port} is free (start it with: ${name} start)`);
   }
 
   section("Summary");

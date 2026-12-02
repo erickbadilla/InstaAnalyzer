@@ -5,4 +5,4 @@ playwright-report
 test-results
 # The authoritative requirements spec is hand-maintained; keep it out of the
 # formatter so a `bun run format` never reflows it.
-spec.md
+docs/spec.md

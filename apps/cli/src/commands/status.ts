@@ -1,5 +1,6 @@
 import { resolveAppDataDir } from "@instaanalyzer/infrastructure";
 
+import { cliName } from "../cli-name";
 import { APP_VERSION } from "../version";
 import { dim, kv, ok, red, section, warn } from "../ui";
 
@@ -18,7 +19,7 @@ export async function statusCommand(): Promise<number> {
   } catch {
     section("Status");
     console.log(`  ${red("✗")} Server: not running (${baseUrl} refused the connection)`);
-    console.log(`  ${dim("start it with: bun start")}`);
+    console.log(`  ${dim(`start it with: ${await cliName()} start`)}`);
     return 1;
   }
 
@@ -53,7 +54,13 @@ export async function statusCommand(): Promise<number> {
       ["Data", resolveAppDataDir()],
     ]);
   } else if (probe.status === 404) {
-    warn("Server", "running, but the dashboard build is missing (`bun run build`)");
+    const name = await cliName();
+    warn(
+      "Server",
+      name === "bun"
+        ? "running, but the dashboard build is missing (`bun run build`)"
+        : "running, but the embedded dashboard could not be found — reinstall the app",
+    );
     kv([["Address", `${baseUrl} (loopback only)`]]);
   } else {
     warn("Server", `responding with HTTP ${probe.status} — state unknown`);

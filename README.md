@@ -40,21 +40,34 @@ never sees or touches them.
 
 ## Requirements
 
-| Requirement               | Needed for                                                   | Check                               |
-| ------------------------- | ------------------------------------------------------------ | ----------------------------------- |
-| **Bun** 1.x               | everything (CLI, server, tests)                              | `bun --version`                     |
-| **Node.js 18+**           | browser sessions and data collection (the Playwright agent runs under Node) | `node --version`                    |
-| **Chromium** (Playwright) | browser sessions and data collection                                       | `bun x playwright install chromium` |
+### Development (source checkout)
 
-The app runs with Bun alone, but without Node/Chromium it has no data path: the Browser screen
-reports an actionable install message instead of a session (ADR 0017).
+| Requirement | Needed for | Check |
+| ----------- | ---------- | ----- |
+| **Bun** ≥ 1.4.5 (pinned in `.bun-version` — currently 1.4.5) | CLI, server, tests, typecheck/lint/build — everything in the repo | `bun --version` |
+| **Chromium** (Playwright) | browser tests (self-skip when absent) and manual browser sessions | `bun doctor` |
+
+Dev tooling (TypeScript, ESLint, Prettier) is installed via `bun install` — no extra system
+dependencies beyond Bun. The compiled binary needs neither Bun nor Node.js, so a source checkout is
+the only place Bun is required.
+
+### Runtime / normal use
+
+| Requirement | Needed for | Check |
+| ----------- | ---------- | ----- |
+| **Chromium** (Playwright) | browser sessions and data collection — the app's only data path | `bun doctor` (source) or `InstaAnalyzer doctor` (binary) |
+| **Bun** ≥ 1.4.5 | only for running from a source checkout — the compiled binary needs neither Bun nor Node.js | `bun --version` (source); not applicable to the binary |
+
+The app runs with Bun alone, but without Chromium it has no data path: the Browser screen
+reports an actionable install message instead of a session (ADR 0017). The compiled binary
+(release zip) needs only Chromium — no Bun, no Node.js.
 
 ## Install, build, run
 
 ```bash
 bun install            # workspace dependencies
 bun run build          # build the React dashboard (apps/dashboard/dist)
-bun x playwright install chromium   # optional: enables visible browser sessions
+bun browser install    # required for browser sessions and data collection (the app's only data path)
 bun start              # start the app and open the dashboard
 ```
 
@@ -64,12 +77,17 @@ the dashboard with a per-startup session token. Use `--port <n>` or `IGPM_PORT` 
 
 ## Commands
 
+The examples below are for a source checkout (`bun …`). The compiled binary uses the
+same commands with `InstaAnalyzer` as the prefix — no external Node.js or Bun is needed
+(see [Production build](#production-build)).
+
 ```
 bun start [--port <port>] [--no-browser]   Start the app (server + dashboard)
 bun status                                 Show whether the server is running
 bun doctor                                 Check the local environment
 bun data export <file.json>                Export all local data as JSON
 bun data delete --yes                      Delete all local data
+bun browser install                       Install the Chromium browser (Playwright)
 bun browser reset <account> [--yes]        Delete an account's browser profile
 bun version | help
 ```
@@ -109,11 +127,45 @@ bun start
 The Elysia server serves the built dashboard itself, so there is no separate frontend deployment —
 one process, one loopback port, done.
 
-Notes on executables (investigated per Phase 10): `bun build --compile` can package the Bun side
-into a single-file binary, but the Playwright agent is a separate Node file that must ship _beside_
-it, and the Chromium browser is a user-level download in either case. Source-level distribution
-(`bun start`) is the supported form for now — see
-[ADR 0012](docs/adr/0012-cross-platform-cli-distribution.md).
+Notes on executables (Phase 10): `bun run build:executable` produces single-file executables
+for Windows, macOS (arm64 + x64) and Linux. The dashboard is embedded in the binary
+(`--asset`), the Bun CLI + API are compiled with bytecode mode (`--bytecode`), and the
+Playwright agent + pure-JS `playwright`/`playwright-core` packages are embedded as a single
+tarball (`agent-payload.tar.gz`, ~4 MB compressed) — the agent is a Bun co-process (the
+compiled executable re-invokes itself with `BUN_BE_BUN=1`), so it cannot live inside the
+executable as code. On first use the executable extracts the tarball to a platform cache
+directory (keyed on a SHA-256 stamp of the embedded bytes) and spawns the agent from there;
+the child never accesses `$bunfs`. Chromium stays a user-level download in
+either case — see [ADR 0019](docs/adr/0019-executable-distribution.md) and
+[ADR 0020](docs/adr/0020-executable-agent-payload-tarball.md) (supersedes in part
+[ADR 0012](docs/adr/0012-cross-platform-cli-distribution.md)).
+
+**Cross-compilation vs runtime validation.** `bun run build:executable` cross-compiles all four
+targets (macOS arm64 + x64, Linux x64, Windows x64) from a single host — that is verified
+(Mach-O arm64/x64, ELF x86-64, PE32+ all build). Runtime validation is not: the compiled
+executable has been exercised end-to-end on **macOS ARM64 only** (doctor, `version`,
+`browser install`, empty-cache extraction, cache reuse, 100-cycle and 1,000-cycle launch/close
+runs, crash recovery, shutdown). The other three platforms are built and smoke-tested in CI
+([.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) — `version` +
+`doctor` on each runner, no Bun/Node.js setup in the test step) but have not been validated
+against live browser sessions; treat them as unverified until a full run passes there.
+
+**Unresolved profiling concern (macOS ARM64):** the 1,000-cycle stress test shows positive RSS
+slopes — +49.6 MB/min pre-crash and +93.9 MB/min post-crash — so memory does not fully stabilize
+within a long run even though per-cycle steady state is flat (~160 MB after close). This is
+recorded as an open issue, not a resolved one; see ADR 0019.
+
+```bash
+bun run build:executable                    # all platforms → dist-exe/*.zip
+bun scripts/build-executable.mjs --target=bun-windows-x64   # one platform
+```
+
+Each artifact is a zip: `InstaAnalyzer(.exe)` only — the dashboard and agent payload are
+embedded in the binary. Unzip anywhere and run `InstaAnalyzer` — it starts the server
+and opens the dashboard (the agent payload is extracted to a cache directory on first use).
+A Playwright Chromium install is required at runtime (`InstaAnalyzer browser install`, or the
+README's Install section) — no external Node.js or Bun is needed. Releases are published
+to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workflows/release.yml)).
 
 ## Development
 
@@ -121,11 +173,26 @@ it, and the Chromium browser is a user-level download in either case. Source-lev
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (413 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (340 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
 The full gate: `bun install && bun run typecheck && bun run lint && bun test && bun run build`.
+
+### CI & releases
+
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every PR:
+  install → typecheck → lint → unit tests (backend + frontend) → dashboard build. Enable branch
+  protection on `main` requiring the **Unit tests (backend + frontend)** check to gate merges.
+- **Releases** ([.github/workflows/release.yml](.github/workflows/release.yml)) publish single-file
+  executables to the repo on `v*` tag push (`git tag v0.1.0 && git push origin v0.1.0`) — see
+  [Production build](#production-build) for the artifact layout.
+- **Compatibility** ([.github/workflows/compatibility.yml](.github/workflows/compatibility.yml))
+  runs on `v*` tag pushes and manual dispatch: builds each platform's target on its own runner
+  (macOS ARM64, macOS x64, Linux x64, Windows x64) and smoke-tests the binary — `version` +
+  `doctor` — with no Bun or Node.js installation step in the test phase. It is a smoke test, not
+  full runtime validation; see [Production build](#production-build) for what is and is not
+  verified per platform.
 
 ### Workspace layout
 
@@ -135,20 +202,23 @@ apps/api           Elysia HTTP adapter (routes, schemas, security, static)
 apps/dashboard     React 19 + React Compiler + Eden Treaty client
 packages/domain    Framework-free domain: entities, value objects, state machine
 packages/application  Use cases + ports (the hexagonal core)
-packages/infrastructure  Adapters: bun:sqlite, Playwright (Node agent), session guard
+packages/infrastructure  Adapters: bun:sqlite, Playwright (Bun agent), session guard
 packages/shared    Ids and time helpers
 ```
 
 ## Security and design notes
 
+- [Specification](docs/spec.md) — the numbered requirements document (§10 auth, §12.5 verification,
+  §16 browser are the security-critical ones).
 - [Security review (Phase 9)](docs/security/review.md) — the full analysis: loopback hardening,
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 18 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 21 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
-  operations, distribution, Close Friends lists, on-demand follower movement, the removal of the
-  official-export import (ADR 0017), and the product rename (ADR 0018).
+  operations, distribution (ADR 0012/0019), Close Friends lists, on-demand follower movement,
+  the removal of the official-export import (ADR 0017), the product rename (ADR 0018), and the
+  license (ADR 0021).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 
@@ -158,3 +228,10 @@ succeeded without your confirmation or a trustworthy verification. When it does 
 (only as the visible, stoppable supervised run you start), it pauses on the first sign of trouble
 and makes no claim of a "safe rate". It does not promise your account can't be restricted — it gives
 you the visibility to protect it.
+
+## License
+
+[PolyForm Noncommercial 1.0.0](LICENSE) — free to use, modify, and share for non-commercial
+purposes (personal use, hobby projects, charitable/educational institutions, and similar).
+**No commercial use**: you may not sell the software, distribute it for profit, or derive any
+financial benefit from it. Commercial use requires a separate license from the copyright holder.
