@@ -2,15 +2,19 @@
 /**
  * InstaAnalyzer — command line interface.
  *
- *   bun start [--port N] [--no-browser]
- *   bun status
- *   bun doctor
- *   bun data export <file.json> | data delete --yes
- *   bun browser reset <account> [--yes]
- *   bun version | help
+ *   <app> start [--port N] [--no-browser]
+ *   <app> status
+ *   <app> doctor
+ *   <app> data export <file.json> | data delete --yes
+ *   <app> browser install
+ *   <app> browser reset <account> [--yes]
+ *   <app> version | help
+ *
+ * `<app>` is `bun` in a source checkout and `InstaAnalyzer` when compiled.
  */
 
 import { APP_VERSION } from "./version";
+import { cliName } from "./cli-name";
 import { browserCommand } from "./commands/browser";
 import { dataCommand } from "./commands/data";
 import { doctorCommand } from "./commands/doctor";
@@ -45,7 +49,7 @@ function parseFlags(
   return { flags, positional };
 }
 
-function help(): void {
+async function help(name: string): Promise<void> {
   console.log(`InstaAnalyzer v${APP_VERSION}
 
 A local-first tool for Instagram follower analytics and privacy.
@@ -53,14 +57,15 @@ Everything stays on your machine; the browser you control performs
 every action Instagram requires you to perform yourself.
 
 Usage:
-  bun start [--port <port>] [--no-browser]   Start the app (server + dashboard)
-  bun status                                 Show whether the server is running
-  bun doctor                                 Check the local environment
-  bun data export <file.json>                Export all local data as JSON
-  bun data delete --yes                      Delete all local data
-  bun browser reset <account> [--yes]        Delete an account's browser profile
-  bun version                                Print the version
-  bun help                                   This help
+  ${name} start [--port <port>] [--no-browser]   Start the app (server + dashboard)
+  ${name} status                                 Show whether the server is running
+  ${name} doctor                                 Check the local environment
+  ${name} data export <file.json>                Export all local data as JSON
+  ${name} data delete --yes                      Delete all local data
+  ${name} browser install                        Install the Chromium browser (Playwright)
+  ${name} browser reset <account> [--yes]        Delete an account's browser profile
+  ${name} version                                Print the version
+  ${name} help                                   This help
 
 Environment:
   IGPM_PORT      Port for the local server (default 4321)
@@ -70,6 +75,7 @@ Environment:
 
 async function main(): Promise<number> {
   const [command, ...rest] = process.argv.slice(2);
+  const name = await cliName();
 
   switch (command ?? "help") {
     case "start": {
@@ -87,7 +93,7 @@ async function main(): Promise<number> {
       const [sub, ...args] = rest;
       const { flags } = parseFlags(args, ["yes"]);
       if (!sub) {
-        console.error("usage: bun data <export <file.json> | delete --yes>");
+        console.error(`usage: ${name} data <export <file.json> | delete --yes>`);
         return 1;
       }
       return dataCommand(sub, args, flags);
@@ -96,7 +102,7 @@ async function main(): Promise<number> {
       const [sub, ...args] = rest;
       const { flags } = parseFlags(args, ["yes"]);
       if (!sub) {
-        console.error("usage: bun browser reset <account> [--yes]");
+        console.error(`usage: ${name} browser install | reset <account> [--yes]`);
         return 1;
       }
       return browserCommand(sub, args, flags);
@@ -107,10 +113,10 @@ async function main(): Promise<number> {
     case "help":
     case "--help":
     case "-h":
-      help();
+      await help(name);
       return 0;
     default:
-      console.error(`Unknown command: ${command}\n\nRun "bun help" for usage.`);
+      console.error(`Unknown command: ${command}\n\nRun "${name} help" for usage.`);
       return 1;
   }
 }

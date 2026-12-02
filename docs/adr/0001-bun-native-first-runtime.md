@@ -41,3 +41,12 @@ over npm equivalents, with Node `node:*` modules permitted where Bun has no stan
 - The one genuine exception is the Playwright stack, which cannot run under Bun at all (the browser
   driver spawns via `process.execPath`) — hence the Node child process of ADR 0008.
 - CI and development both require Bun; this is documented in the README and checked by `bun doctor`.
+
+## Amendment (2026-12-02): the Playwright exception is no longer an exception
+
+The "cannot run under Bun at all" consequence above is **superseded** by the Bun runtime migration:
+Playwright spawns its browser directly (`childProcess.spawn(prepared.executable, …)` in
+`launchProcess()` — no Node driver subprocess through `process.execPath`), so the agent now runs
+under Bun — the ordinary runtime in a source checkout, or the compiled executable re-invoked with
+`BUN_BE_BUN=1` in production (see ADR 0008). The `node:child_process` exception is likewise
+superseded — the broker uses `Bun.spawn()`. The Bun-native-first policy itself is unchanged.

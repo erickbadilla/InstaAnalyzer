@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-executables:
+    name: Build & publish executables
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build executables (all platforms)
+        # Cross-compiles from this one host — no per-OS runners needed.
+        # The version stamped into the artifact names comes from the tag (v0.1.0 → 0.1.0).
+        run: bun scripts/build-executable.mjs --version="${GITHUB_REF_NAME#v}"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          NOTES="Single-file executables for Windows, macOS (arm64 + x64) and Linux.
+          The dashboard is embedded in the binary; a Playwright Chromium install is required at runtime — see the README.
+          Artifacts: InstaAnalyzer-${VERSION}-<platform>.zip"
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes "$NOTES" \
+            dist-exe/*.zip

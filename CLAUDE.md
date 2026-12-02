@@ -3,10 +3,10 @@
 Local-first **InstaAnalyzer**: follower analytics (fast browser collect — the sole
 data path), batch unfollow, remove-follower, story exclusion/inclusion,
 post-audience planning, durable operation history. Stack: Bun + Elysia + React 19
-(Eden Treaty) + `bun:sqlite`, plus a **Node Playwright co-process** (stdio JSON-RPC,
+(Eden Treaty) + `bun:sqlite`, plus a **Bun Playwright co-process** (stdio JSON-RPC,
 never a port) that drives a *visible* Chromium in the user's own session. Hexagonal
-architecture (`packages/` → domain/application; `apps/` → cli/api/dashboard).
-Not a git repo.
+architecture (`packages/` → domain/application; `apps/` → cli/api/dashboard). Git repo
+(branch `main`); releases are tagged `v*` and published to repo releases.
 
 This file is the orientation map for every coding session, and `docs/` carries the
 durable detail. **Keep them current in the same session as the change that makes
@@ -26,11 +26,41 @@ bun install && bun run typecheck && bun run lint && bun test && bun run build
 ~2.5 min; `bun test` is real headless Chromium against local fixtures (self-skips when
 Chromium is absent).
 
+## Build & releases (executables — ADR 0019/0020)
+
+- `bun run build:executable` — builds single-file executables (Windows, macOS arm64 + x64,
+  Linux) into `dist-exe/` as zips: the binary only. The dashboard is embedded via `--asset`;
+  the Playwright agent + pure-JS `playwright`/`playwright-core` are embedded as a single
+  `agent-payload.tar.gz` (~4 MB compressed) that is extracted to a platform cache directory
+  on first use (keyed on a SHA-256 stamp). Bytecode mode (`--bytecode`). No Bun install
+  needed at runtime.
+- CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
+  lint → unit tests (backend + frontend) → dashboard build. Branch protection on `main`
+  should require the **Unit tests (backend + frontend)** check.
+- Releases (`.github/workflows/release.yml`) publish the zips to repo releases on `v*` tag
+  push (version stamped from the tag).
+- Compatibility (`.github/workflows/compatibility.yml`) — builds each platform's target on its
+  own runner and smoke-tests the binary (`version` + `doctor`, no Bun/Node.js setup in the test
+  step) on `v*` tag pushes and manual dispatch. Cross-compilation of all four targets is
+  verified; runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are
+  unverified until a full run passes there.
+- Gotcha: in a compiled binary `import.meta.url` points at the build machine's source path —
+  never resolve assets from `import.meta.url` in code that must work inside the executable.
+  Both asset lookups check existence and fall back to embedded paths: `resolveAgentRuntime()`
+  falls back from the source-relative candidate to the embedded tarball (extracted to a cache
+  directory), and `resolveStaticDir()` falls back to the embedded dashboard at
+  `/$bunfs/root/dist`.
+- **Browser install** — `browser install` (both modes; compiled binary re-invokes itself with
+  `BUN_BE_BUN=1`) downloads the pinned Playwright Chromium. It resolves the agent runtime
+  parent-side (extracting the embedded payload first), then runs `node_modules/playwright/cli.js`
+  via the same runtime — no external Node.js or Bun needed. In a source checkout the command is
+  `bun browser install`; in the compiled binary, `InstaAnalyzer browser install`.
+
 ## Read before working on…
 
 | Area | Start here |
 | --- | --- |
-| Product requirements | `spec.md` (numbered; §10 auth, §12.5 verification, §16 browser are the security-critical ones) |
+| Product requirements | `docs/spec.md` (numbered; §10 auth, §12.5 verification, §16 browser are the security-critical ones) |
 | Why a decision was made | `docs/adr/` — index in `docs/adr/README.md` |
 | System shape (processes, layers, data model, state machines) | `docs/architecture/README.md` |
 | What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
@@ -41,7 +71,7 @@ Chromium is absent).
 
 - **Collect** — the sole data path (the official-export import was removed 2026-12-01, ADR 0017):
   the two lists are read in **two parallel tabs** of the same visible window (one per list);
-  read-only, human-paced, challenge-stopped. Without Node/Chromium the app has no data path
+  read-only, human-paced, challenge-stopped. Without Chromium the app has no data path
   (a clear unavailable state, not a fallback).
 - **Unfollow / remove-follower** — *supervised* visible-browser runs (ADR 0013). Unfollow items
   reach their profile through the **global search box** (type username, click the exact result —
@@ -90,8 +120,11 @@ Chromium is absent).
 ## Gotchas (learned the hard way)
 
 - **Editing `playwright-agent.mjs` does not affect a running app** — the agent is a
-  spawned Node co-process. Kill it (or close its windows); it respawns with the new
+  spawned Bun co-process. Kill it (or close its windows); it respawns with the new
   code on next use.
+- **`$bunfs` is not mounted under `BUN_BE_BUN=1`** — the compiled agent child must never read
+  embedded assets in place; it executes the extracted agent from its absolute filesystem path.
+  Extraction happens in the parent (normal mode) before the child is spawned.
 - **Live Instagram pages are client-rendered shells** — profile widgets hydrate
   ~300ms, story-page rows ~3.5s after `domcontentloaded`. Every post-navigation read
   must be a *bounded poll* (deadline + poll interval), never a one-shot read.

@@ -4,6 +4,7 @@ import { nowIso } from "@instaanalyzer/shared";
 import { ensureAppDataLayout, resolveAppDataDir } from "@instaanalyzer/infrastructure";
 
 import { createDatabaseContext } from "../compose";
+import { cliName } from "../cli-name";
 import { fail, kv, ok, section } from "../ui";
 
 /**
@@ -18,10 +19,11 @@ export async function dataCommand(
   args: string[],
   flags: Record<string, string | undefined>,
 ): Promise<number> {
+  const name = await cliName();
   if (sub === "export") {
     const outputPath = args[0];
     if (!outputPath) {
-      console.error("usage: bun data export <file.json>");
+      console.error(`usage: ${name} data export <file.json>`);
       return 1;
     }
     return exportData(outputPath);
@@ -29,7 +31,7 @@ export async function dataCommand(
   if (sub === "delete") {
     return deleteData(flags.yes === "true");
   }
-  console.error("usage: bun data <export <file.json> | delete --yes>");
+  console.error(`usage: ${name} data <export <file.json> | delete --yes>`);
   return 1;
 }
 
