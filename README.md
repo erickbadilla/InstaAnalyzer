@@ -40,20 +40,34 @@ never sees or touches them.
 
 ## Requirements
 
-| Requirement               | Needed for                                                   | Check                               |
-| ------------------------- | ------------------------------------------------------------ | ----------------------------------- |
-| **Bun** 1.x               | source checkouts only (CLI, server, tests) — the compiled binary needs neither Bun nor Node.js | `bun --version`               |
-| **Chromium** (Playwright) | browser sessions and data collection                                       | `browser install` (see Commands)    |
+### Development (source checkout)
+
+| Requirement | Needed for | Check |
+| ----------- | ---------- | ----- |
+| **Bun** ≥ 1.4.5 (pinned in `.bun-version` — currently 1.4.5) | CLI, server, tests, typecheck/lint/build — everything in the repo | `bun --version` |
+| **Chromium** (Playwright) | browser tests (self-skip when absent) and manual browser sessions | `bun doctor` |
+
+Dev tooling (TypeScript, ESLint, Prettier) is installed via `bun install` — no extra system
+dependencies beyond Bun. The compiled binary needs neither Bun nor Node.js, so a source checkout is
+the only place Bun is required.
+
+### Runtime / normal use
+
+| Requirement | Needed for | Check |
+| ----------- | ---------- | ----- |
+| **Chromium** (Playwright) | browser sessions and data collection — the app's only data path | `bun doctor` (source) or `InstaAnalyzer doctor` (binary) |
+| **Bun** ≥ 1.4.5 | only for running from a source checkout — the compiled binary needs neither Bun nor Node.js | `bun --version` (source); not applicable to the binary |
 
 The app runs with Bun alone, but without Chromium it has no data path: the Browser screen
-reports an actionable install message instead of a session (ADR 0017).
+reports an actionable install message instead of a session (ADR 0017). The compiled binary
+(release zip) needs only Chromium — no Bun, no Node.js.
 
 ## Install, build, run
 
 ```bash
 bun install            # workspace dependencies
 bun run build          # build the React dashboard (apps/dashboard/dist)
-bun browser install    # optional: enables visible browser sessions
+bun browser install    # required for browser sessions and data collection (the app's only data path)
 bun start              # start the app and open the dashboard
 ```
 
