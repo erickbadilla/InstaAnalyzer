@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "license": "PolyForm-Noncommercial-1.0.0",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
   "workspaces": [
     "apps/*",
     "packages/*"
