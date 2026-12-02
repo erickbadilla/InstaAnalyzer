@@ -1,4 +1,4 @@
-# ADR 0008: Browser integration through Playwright, in a Node child process
+# ADR 0008: Browser integration through Playwright, in a Bun child process
 
 - **Status:** accepted (Phase 8)
 - **Date:** 2026-11-14
@@ -10,19 +10,22 @@ the app tracks the session state (`closed | starting | active | restricted | err
 (spec §10). Playwright is the chosen automation library (feasibility §5), but it cannot run inside
 the Bun application process:
 
-Playwright spawns its browser **driver** through `process.execPath`. Under `bun run` that resolves
-to the Bun executable, and the driver does not support it (Playwright officially supports Node.js;
-Bun support is unverified). The spec's exception applies: _"Playwright may internally rely on
-Node.js-compatible APIs. Do not rewrite its internal dependencies."_
+Playwright spawns its browser **directly** (`childProcess.spawn(prepared.executable, …)` in
+`launchProcess()`, coreBundle.js) — no Node driver subprocess through `process.execPath` is
+involved. The agent therefore runs under the Bun runtime; in a source checkout that is the
+ordinary Bun, and in the compiled executable it is the same binary re-invoked with
+`BUN_BE_BUN=1` (which exposes the full Bun CLI, letting the child execute the extracted
+agent script from its absolute filesystem path). The spec's exception applies: _"Playwright may
+internally rely on Node.js-compatible APIs. Do not rewrite its internal dependencies."_
 
 ## Options considered
 
-1. **Use Playwright directly in the Bun process.** Rejected — the driver spawn is
-   `process.execPath`-based; unsupported under Bun, and a crash would take the whole application
-   down with the browser.
-2. **Node child process over stdio JSON-RPC (chosen).** The app spawns a plain Node process running
-   `playwright-agent.mjs`; the two exchange line-delimited JSON requests/responses over the stdio
-   pipe.
+1. **Use Playwright directly in the Bun process.** Rejected — a crash would take the whole
+   application down with the browser, and the agent's lifecycle is not part of the app's.
+2. **Bun child process over stdio JSON-RPC (chosen).** The app spawns a Bun process running
+   `playwright-agent.mjs` — the ordinary Bun runtime in a source checkout, or the compiled
+   executable re-invoked with `BUN_BE_BUN=1` in production; the two exchange line-delimited JSON
+   requests/responses over the stdio pipe.
 3. **Local HTTP/WS RPC socket.** Rejected — a listening port (even on loopback) approaches the
    spec's "no remote access to browser debugging interfaces" constraint and adds an attack surface
    stdio does not.
@@ -32,13 +35,15 @@ Node.js-compatible APIs. Do not rewrite its internal dependencies."_
 
 ## Decision
 
-- `packages/infrastructure/src/browser/playwright-agent.mjs` — **Node** process. Owns one
+- `packages/infrastructure/src/browser/playwright-agent.mjs` — **Bun** process. Owns one
   `chromium.launchPersistentContext(userDataDir, …)` per account. Methods: `launch`, `close`,
   `inspect`, `closeAll`, `probe`, `collect` / `collectStatus` / `collectResult` (the fast data
   path), and `startActionRun` / `actionStatus` / `cancelActionRun` (ADR 0013 supervised runs).
-- `packages/infrastructure/src/browser/playwright-broker.ts` — **Bun** side. Spawns `node <agent>`
-  (explicit Node binary, never `process.execPath`), multiplexes requests by echoed `id`,
-  line-buffers stdout, rejects all pending requests when the process dies.
+- `packages/infrastructure/src/browser/playwright-broker.ts` — **Bun** side. Spawns the agent via
+  `Bun.spawn([process.execPath, agentPath], …)` — the compiled executable re-invoked with
+  `BUN_BE_BUN=1` in production (the child never accesses `$bunfs`; it runs the extracted agent
+  from its absolute filesystem path), the ordinary Bun runtime in a source checkout. Multiplexes
+  requests by echoed `id`, line-buffers stdout, rejects all pending requests when the process dies.
 - `packages/infrastructure/src/browser/playwright-session.ts` — `PlaywrightBrowserSession`
   implements the application's `BrowserSessionPort` + `BrowserProfileStore` and maps agent results
   to the four UI-relevant phases.
@@ -111,13 +116,18 @@ no-remote-debugging boundaries remain in force unchanged._
 
 ## Consequences
 
-- **Setup requirement:** Node.js 18+ on PATH and `bun x playwright install chromium`. `bun start`
-  and `bun doctor` probe the runtime and degrade to a clear unavailable state with actionable
-  install messages when either is missing (never a hard failure). Since ADR 0017 there is no
-  import fallback: without Node/Chromium the app runs but has no data path.
-- The first "open browser session" click pays the agent cold start (~1–2 s: Node + Playwright
+- **Setup requirement:** a Chromium install for the pinned Playwright version (`browser install`
+  — no external Node.js or Bun needed; the compiled executable runs the extracted agent's
+  `node_modules/playwright/cli.js` itself). `start` and `doctor` probe the runtime and
+  degrade to a clear unavailable state with actionable install messages when it is missing (never
+  a hard failure). Since ADR 0017 there is no import fallback: without Chromium the app runs but
+  has no data path.
+- The first "open browser session" click pays the agent cold start (~1–2 s: Bun + Playwright
   import + Chromium).
 - The agent file is a plain `.mjs` that must ship **beside** the broker in any future
-  bundled/compiled CLI build (a bundler must copy it, not inline it).
+  bundled/compiled CLI build (a bundler must copy it, not inline it). _Superseded in part by
+  [ADR 0020](0020-executable-agent-payload-tarball.md) (2026-12-01): in the compiled executable
+  the agent ships inside the binary as a tarball and is extracted to a cache directory at
+  runtime — it still executes from a real filesystem path, never `$bunfs`._
 - Browser tests are hermetic (local `file://` fixtures, headless) and self-skip when Chromium is
   absent, so the Phase 10 gate stays green on a fresh machine.

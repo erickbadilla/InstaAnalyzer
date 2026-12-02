@@ -92,7 +92,7 @@ export interface AppDependencies {
   readonly management: RelationshipManagementPort | null;
 
   // Browser (Phase 8): the Playwright adapter, or the unavailable stub when
-  // the Node/Chromium runtime is missing — same contract either way.
+  // the Chromium runtime is missing — same contract either way.
   readonly browser: BrowserSessionPort;
   /** Fast data path: collect the relationship lists from the browser. */
   readonly collectFromBrowser: CollectFromBrowserUseCase;

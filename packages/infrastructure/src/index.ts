@@ -30,11 +30,17 @@ export {
 } from "./browser/playwright-session";
 export {
   PlaywrightBroker,
-  defaultAgentPath,
+  agentChildEnv,
   type AgentProbe,
   type AgentSessionReport,
   type PlaywrightBrokerOptions,
 } from "./browser/playwright-broker";
+export {
+  resolveAgentPath,
+  resolveAgentRuntime,
+  extractAgentPayload,
+  type AgentRuntime,
+} from "./browser/agent-payload";
 
 export { resolveAppDataDir, ensureAppDataLayout, pathExists } from "./filesystem/app-data";
 export type { AppDataLayout } from "./filesystem/app-data";

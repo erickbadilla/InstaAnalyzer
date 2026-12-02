@@ -76,7 +76,7 @@ existing visible Playwright session (ADR 0008) on the user's own logged-in accou
   unfollow, remove-follower, story hiding, and story inclusion (inclusion per
   [ADR 0014](0014-story-inclusion-hidden-list-reconciliation.md)) and `user_guided`/`unsupported`
   for post audience; the UI and CLI generate their consent wording from these descriptors, so the
-  safety text has one source. Without Node/Chromium the descriptors say `user_guided`, and the
+  safety text has one source. Without Chromium the descriptors say `user_guided`, and the
   old guided flow is exactly what the user gets.
 - **The reserved seam is now implemented.** `SupervisedBrowserManagement` implements
   `RelationshipManagementPort` (ADR 0010) with the supervised descriptors and a single-item

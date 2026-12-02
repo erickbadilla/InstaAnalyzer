@@ -1,0 +1,201 @@
+#!/usr/bin/env bun
+/**
+ * Builds single-file InstaAnalyzer executables.
+ *
+ * Each executable embeds the built dashboard (via `--asset`) and compiles the
+ * Bun CLI + API with bytecode mode (`--bytecode`). The Playwright agent and the
+ * pure-JS `playwright`/`playwright-core` packages are embedded in the same
+ * executable as a single tarball (`agent-payload.tar.gz`) — the agent is a
+ * Bun co-process (the compiled executable re-invokes itself with `BUN_BE_BUN=1`
+ * to run it), so it cannot live inside the executable as code. The tarball is
+ * extracted to a writable cache directory at runtime (see `agent-payload.ts`)
+ * and the agent is spawned from there — never through `$bunfs`, which is not
+ * mounted under `BUN_BE_BUN=1`.
+ *
+ * Usage:
+ *   bun scripts/build-executable.mjs [--target=<bun-target>]... [--outdir=<dir>]
+ *                                    [--version=<v>] [--skip-dashboard-build]
+ *
+ *   --target=<bun-target>  Cross-compile target (repeatable). Default: all of
+ *                          bun-darwin-arm64, bun-darwin-x64, bun-linux-x64,
+ *                          bun-windows-x64.
+ *   --outdir=<dir>         Output directory (default: dist-exe).
+ *   --version=<v>          Version stamped into the artifact names
+ *                          (default: root package.json version).
+ *   --skip-dashboard-build  Reuse the existing apps/dashboard/dist.
+ *
+ * Output (per target):
+ *   <outdir>/InstaAnalyzer-<version>-<platform>/
+ *     InstaAnalyzer(.exe)   the compiled binary (frontend + agent payload embedded)
+ *   <outdir>/InstaAnalyzer-<version>-<platform>.zip   the binary, zipped
+ *
+ * The agent payload tarball is created in <outdir>, embedded into each binary,
+ * and deleted at the end of the build — it never appears in the zips.
+ */
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+const ALL_TARGETS = [
+  { target: "bun-darwin-arm64", platform: "macos-arm64", binary: "InstaAnalyzer" },
+  { target: "bun-darwin-x64", platform: "macos-x64", binary: "InstaAnalyzer" },
+  { target: "bun-linux-x64", platform: "linux-x64", binary: "InstaAnalyzer" },
+  { target: "bun-windows-x64", platform: "windows-x64", binary: "InstaAnalyzer.exe" },
+];
+
+// ---- args -----------------------------------------------------------------
+const args = process.argv.slice(2);
+const selectedTargets = [];
+let outdir = "dist-exe";
+let version = null;
+let skipDashboardBuild = false;
+for (const arg of args) {
+  if (arg.startsWith("--target=")) {
+    selectedTargets.push(arg.slice("--target=".length));
+  } else if (arg === "--skip-dashboard-build") {
+    skipDashboardBuild = true;
+  } else if (arg.startsWith("--outdir=")) {
+    outdir = arg.slice("--outdir=".length);
+  } else if (arg.startsWith("--version=")) {
+    version = arg.slice("--version=".length);
+  } else {
+    console.error(`Unknown argument: ${arg}`);
+    process.exit(2);
+  }
+}
+
+const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+version ??= pkg.version;
+if (!/^\d+\.\d+\.\d+/.test(version)) {
+  console.error(`Invalid version "${version}" — expected semver like 0.1.0`);
+  process.exit(2);
+}
+
+const targets = ALL_TARGETS.filter((t) => selectedTargets.length === 0 || selectedTargets.includes(t.target));
+if (targets.length === 0) {
+  console.error(`Unknown target(s): ${selectedTargets.join(", ")}`);
+  console.error(`Valid targets: ${ALL_TARGETS.map((t) => t.target).join(", ")}`);
+  process.exit(2);
+}
+
+const outDir = resolve(root, outdir);
+const dashboardDist = join(root, "apps/dashboard/dist");
+const agentSrc = join(root, "packages/infrastructure/src/browser/playwright-agent.mjs");
+const playwrightSymlink = join(root, "packages/infrastructure/node_modules/playwright");
+
+// ---- 1. dashboard build ---------------------------------------------------
+if (!skipDashboardBuild) {
+  console.log("==> Building dashboard…");
+  const build = spawnSync("bun", ["run", "--cwd", "apps/dashboard", "build"], {
+    cwd: root,
+    stdio: "inherit",
+  });
+  if (build.status !== 0) {
+    console.error("Dashboard build failed");
+    process.exit(build.status ?? 1);
+  }
+}
+if (!existsSync(join(dashboardDist, "index.html"))) {
+  console.error(`Dashboard build missing: ${dashboardDist}/index.html (run without --skip-dashboard-build)`);
+  process.exit(1);
+}
+if (!existsSync(agentSrc)) {
+  console.error(`Playwright agent not found: ${agentSrc}`);
+  process.exit(1);
+}
+if (!existsSync(playwrightSymlink)) {
+  console.error(`Playwright package not found: ${playwrightSymlink} — run \`bun install\` first`);
+  process.exit(1);
+}
+
+mkdirSync(outDir, { recursive: true });
+const tarballPath = join(outDir, "agent-payload.tar.gz");
+const stagingDir = mkdtempSync(join(tmpdir(), "insta-agent-payload-"));
+
+// ---- 2. agent payload tarball (created once, embedded into every target) ---
+try {
+  console.log("==> Packing agent payload…");
+  cpSync(agentSrc, join(stagingDir, "playwright-agent.mjs"));
+  const nodeModulesDir = join(stagingDir, "node_modules");
+  mkdirSync(nodeModulesDir, { recursive: true });
+
+  const playwrightReal = realpathSync(playwrightSymlink);
+  cpSync(playwrightReal, join(nodeModulesDir, "playwright"), { recursive: true, dereference: true });
+  const playwrightCoreReal = realpathSync(join(dirname(playwrightReal), "playwright-core"));
+  cpSync(playwrightCoreReal, join(nodeModulesDir, "playwright-core"), { recursive: true, dereference: true });
+
+  // The tarball lives in outDir (NOT stagingDir) — `tar -C <stagingDir> .`
+  // would otherwise swallow the tarball itself.
+  rmSync(tarballPath, { force: true });
+  const tar = spawnSync("tar", ["-czf", tarballPath, "-C", stagingDir, "."], { stdio: "inherit" });
+  if (tar.status !== 0) {
+    console.error("Tar failed — the staging layout is still at " + stagingDir);
+    process.exit(tar.status ?? 1);
+  }
+  if (!existsSync(tarballPath)) {
+    console.error(`Tar produced no tarball at ${tarballPath}`);
+    process.exit(1);
+  }
+
+  // ---- 3. per-target build --------------------------------------------------
+  const artifacts = [];
+
+  for (const { target, platform, binary } of targets) {
+    const artifactName = `InstaAnalyzer-${version}-${platform}`;
+    const artifactDir = join(outDir, artifactName);
+    console.log(`\n==> ${target} → ${artifactName}`);
+
+    rmSync(artifactDir, { recursive: true, force: true });
+    mkdirSync(artifactDir, { recursive: true });
+
+    // Compile (bytecode mode, embedded dashboard + agent payload tarball).
+    const outfile = join(artifactDir, binary);
+    const compile = spawnSync(
+      "bun",
+      [
+        "build",
+        "--compile",
+        "--bytecode",
+        `--target=${target}`,
+        "apps/cli/src/index.ts",
+        `--outfile=${outfile}`,
+        "--asset=apps/dashboard/dist",
+        `--asset=${relative(root, tarballPath)}`,
+      ],
+      { cwd: root, stdio: "inherit" },
+    );
+    if (compile.status !== 0) {
+      console.error(`Compile failed for ${target}`);
+      process.exit(compile.status ?? 1);
+    }
+    if (!existsSync(outfile)) {
+      console.error(`Compile produced no binary at ${outfile}`);
+      process.exit(1);
+    }
+
+    // Zip the artifact (the binary only — the tarball is embedded, not shipped).
+    const zipPath = join(outDir, `${artifactName}.zip`);
+    rmSync(zipPath, { force: true });
+    const zip = spawnSync("zip", ["-r", "-X", zipPath, "."], { cwd: artifactDir, stdio: "inherit" });
+    if (zip.status !== 0) {
+      console.error(`Zip failed for ${platform} — the directory layout is still at ${artifactDir}`);
+      process.exit(zip.status ?? 1);
+    }
+
+    artifacts.push({ platform, artifactDir, zipPath });
+  }
+
+  // ---- summary --------------------------------------------------------------
+  console.log("\n==> Done");
+  for (const { platform, zipPath } of artifacts) {
+    console.log(`  ${platform}: ${zipPath}`);
+  }
+} finally {
+  rmSync(stagingDir, { recursive: true, force: true });
+  rmSync(tarballPath, { force: true });
+}
