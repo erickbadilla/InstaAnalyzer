@@ -33,6 +33,7 @@ import {
   Select,
   Spinner,
   Tabs,
+  tabId,
   type BadgeTone,
 } from "../components/ui";
 
@@ -198,72 +199,109 @@ export function Relationships({ initialView }: { initialView?: ViewName }) {
         />
       ) : null}
 
-      <Tabs tabs={tabs} active={view} onChange={(id) => setView(id as ViewName)} />
+      <Tabs
+        tabs={tabs}
+        active={view}
+        onChange={(id) => setView(id as ViewName)}
+        label={t("rel.viewLabel")}
+        idPrefix="rel"
+      />
 
-      <div className="row wrap">
-        <Input
-          placeholder={t("rel.searchPlaceholder")}
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          style={{ minWidth: 240 }}
-        />
-        <Select value={sort} onChange={(e) => setSort(e.target.value as "username" | "profileId")}>
-          <option value="username">{t("rel.sort.username")}</option>
-          <option value="profileId">{t("rel.sort.profileId")}</option>
-        </Select>
-        <Select value={order} onChange={(e) => setOrder(e.target.value as "asc" | "desc")}>
-          <option value="asc">{t("rel.order.asc")}</option>
-          <option value="desc">{t("rel.order.desc")}</option>
-        </Select>
-        {activeAccountId !== null ? (
-          <Button
-            small
-            variant="ghost"
-            disabled={total === 0 || selectAll.isPending}
-            onClick={handleSelectAll}
-          >
-            {selectAll.isPending
-              ? t("common.loading")
-              : t("rel.selectAll", { count: total })}
-          </Button>
-        ) : null}
-        <div className="grow" />
-        <span className="faint small">{t("common.selected", { count: selected.length })}</span>
-      </div>
-
-      {stale ? (
-        <div className="stale" style={{ color: "var(--warning)" }}>
-          {t("common.dataStale", { when: timeAgo(snapshot!.capturedAt, language) })}
+      {/* One persistent panel labelled by the active tab (tabs guide); no
+          tabIndex — the content always includes the focusable search row. */}
+      <div className="stack" role="tabpanel" aria-labelledby={tabId("rel", view)}>
+        <div className="row wrap">
+          {/* aria-label: a persistent accessible name — the placeholder alone
+              vanishes once the user types (WCAG 3.3.2, forms guide). */}
+          <Input
+            placeholder={t("rel.searchPlaceholder")}
+            aria-label={t("rel.searchPlaceholder")}
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            style={{ minWidth: 240 }}
+          />
+          <Select value={sort} onChange={(e) => setSort(e.target.value as "username" | "profileId")}>
+            <option value="username">{t("rel.sort.username")}</option>
+            <option value="profileId">{t("rel.sort.profileId")}</option>
+          </Select>
+          <Select value={order} onChange={(e) => setOrder(e.target.value as "asc" | "desc")}>
+            <option value="asc">{t("rel.order.asc")}</option>
+            <option value="desc">{t("rel.order.desc")}</option>
+          </Select>
+          {activeAccountId !== null ? (
+            <Button
+              small
+              variant="ghost"
+              disabled={total === 0 || selectAll.isPending}
+              onClick={handleSelectAll}
+            >
+              {selectAll.isPending
+                ? t("common.loading")
+                : t("rel.selectAll", { count: total })}
+            </Button>
+          ) : null}
+          <div className="grow" />
+          <span className="faint small">{t("common.selected", { count: selected.length })}</span>
         </div>
-      ) : null}
 
-      {activeAccountId === null ? (
-        <Card>
-          <EmptyState glyph="◉" title={t("acc.empty")} body={t("acc.emptyBody")} />
-        </Card>
-      ) : viewData.error ? (
-        <ErrorNote
-          message={viewData.error instanceof ApiError ? viewData.error.message : t("common.error")}
-          onRetry={() => viewData.refetch()}
-        />
-      ) : rows.length === 0 && !viewData.isLoading ? (
-        <Card>
-          <EmptyState glyph="◌" title={t("rel.empty")} body={t("rel.emptyBody")} />
-        </Card>
-      ) : (
-        <>
-          <RowList
-            key={`${activeAccountId ?? ""}:${view}`}
-            accountId={activeAccountId ?? ""}
-            view={view}
-            rows={rows}
-            onPrepare={(type, profileIds) => {
-              if (activeAccountId === null) return;
+        {stale ? (
+          <div className="stale" style={{ color: "var(--warning)" }}>
+            {t("common.dataStale", { when: timeAgo(snapshot!.capturedAt, language) })}
+          </div>
+        ) : null}
+
+        {activeAccountId === null ? (
+          <Card>
+            <EmptyState glyph="◉" title={t("acc.empty")} body={t("acc.emptyBody")} />
+          </Card>
+        ) : viewData.error ? (
+          <ErrorNote
+            message={viewData.error instanceof ApiError ? viewData.error.message : t("common.error")}
+            onRetry={() => viewData.refetch()}
+          />
+        ) : rows.length === 0 && !viewData.isLoading ? (
+          <Card>
+            <EmptyState glyph="◌" title={t("rel.empty")} body={t("rel.emptyBody")} />
+          </Card>
+        ) : (
+          <>
+            <RowList
+              key={`${activeAccountId ?? ""}:${view}`}
+              accountId={activeAccountId ?? ""}
+              view={view}
+              rows={rows}
+              onPrepare={(type, profileIds) => {
+                if (activeAccountId === null) return;
+                prepare.mutate(
+                  { accountId: activeAccountId, type, profileIds },
+                  {
+                    onSuccess: (op) => {
+                      toast("success", `${op.title} · ${profileIds.length}`);
+                      navigate(`/operations/${op.id}`);
+                    },
+                    onError: (error) =>
+                      toast("danger", error instanceof ApiError ? error.message : t("common.error")),
+                  },
+                );
+              }}
+            />
+            <Pagination page={page} pages={pages} onPage={setPage} />
+          </>
+        )}
+
+        {viewData.isLoading ? <Spinner label={t("common.loading")} /> : null}
+
+        {selected.length > 0 && activeAccountId !== null ? (
+          <ActionBar
+            count={selected.length}
+            total={total}
+            prepareSpec={PREPARE_FOR_VIEW[view]}
+            onPrepare={(type) => {
               prepare.mutate(
-                { accountId: activeAccountId, type, profileIds },
+                { accountId: activeAccountId, type, profileIds: selected },
                 {
                   onSuccess: (op) => {
-                    toast("success", `${op.title} · ${profileIds.length}`);
+                    toast("success", `${op.title} · ${selected.length}`);
                     navigate(`/operations/${op.id}`);
                   },
                   onError: (error) =>
@@ -271,36 +309,12 @@ export function Relationships({ initialView }: { initialView?: ViewName }) {
                 },
               );
             }}
+            onSelectAll={handleSelectAll}
+            onClear={() => useSelectionStore.getState().clear(activeAccountId, view)}
+            onSaveAsList={() => setListModal({ name: "", kind: "story_exclusion" })}
           />
-          <Pagination page={page} pages={pages} onPage={setPage} />
-        </>
-      )}
-
-      {viewData.isLoading ? <Spinner label={t("common.loading")} /> : null}
-
-      {selected.length > 0 && activeAccountId !== null ? (
-        <ActionBar
-          count={selected.length}
-          total={total}
-          prepareSpec={PREPARE_FOR_VIEW[view]}
-          onPrepare={(type) => {
-            prepare.mutate(
-              { accountId: activeAccountId, type, profileIds: selected },
-              {
-                onSuccess: (op) => {
-                  toast("success", `${op.title} · ${selected.length}`);
-                  navigate(`/operations/${op.id}`);
-                },
-                onError: (error) =>
-                  toast("danger", error instanceof ApiError ? error.message : t("common.error")),
-              },
-            );
-          }}
-          onSelectAll={handleSelectAll}
-          onClear={() => useSelectionStore.getState().clear(activeAccountId, view)}
-          onSaveAsList={() => setListModal({ name: "", kind: "story_exclusion" })}
-        />
-      ) : null}
+        ) : null}
+      </div>
 
       {listModal !== null && activeAccountId !== null ? (
         <SaveListModal

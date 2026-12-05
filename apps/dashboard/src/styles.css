@@ -549,6 +549,27 @@ table.grid-table {
   background: var(--surface-2);
 }
 
+/* A clickable row's primary cell as a real button (keyboard access for
+   clickable rows — WCAG 2.1.1): visually identical to plain cell content;
+   the native <button> provides focus, Enter/Space activation, and an
+   accessible name. The row's own onClick stays the mouse path (the button
+   stops propagation so an action fires once). */
+.row-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.row-btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-dim);
+  border-radius: var(--radius-sm);
+}
+
 /* Virtualized list rows (relationship views) */
 .vlist {
   position: relative;
@@ -708,22 +729,32 @@ table.grid-table {
   }
 }
 
+/* Reduced motion (motion guide: reduce, don't remove) — the spinner still
+   communicates progress, just slower. This spinner is border-based, so there
+   is no dash to drop. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 6s;
+  }
+}
+
 .loading-row {
   display: grid;
   place-items: center;
   padding: 48px;
 }
 
-/* Tabs */
+/* Tabs — single row with horizontal scroll (tabs guide: never wrap) */
 .tabs {
   display: flex;
   gap: 4px;
   border-bottom: 1px solid var(--border);
-  flex-wrap: wrap;
+  overflow-x: auto;
 }
 
 .tabs button {
   appearance: none;
+  flex: none;
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
@@ -750,15 +781,15 @@ table.grid-table {
   margin-left: 4px;
 }
 
-/* Modal */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
+/* Modal — native <dialog> in the top layer; ::backdrop is the scrim. */
+dialog::backdrop {
   background: rgb(0 0 0 / 0.55);
-  display: grid;
-  place-items: center;
-  z-index: 50;
-  padding: 20px;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
 }
 
 .modal {
@@ -766,9 +797,18 @@ table.grid-table {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
-  width: min(560px, 100%);
+  /* UA dialog:modal is position:fixed inset:0 — margin:auto centers it;
+     the calc keeps the old 20px gutter at narrow widths. */
+  width: min(560px, calc(100vw - 40px));
   max-height: 85vh;
   overflow-y: auto;
+  margin: auto;
+}
+
+/* The dialog title is an <h1> (dialog guide: level-1 heading in modals);
+   keep the old <h3>'s visual size. */
+.modal > header h1 {
+  font-size: 14px;
 }
 
 .modal > header {

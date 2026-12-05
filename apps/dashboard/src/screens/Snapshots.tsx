@@ -14,6 +14,7 @@ import {
   Card,
   EmptyState,
   ErrorNote,
+  Modal,
   Spinner,
   type BadgeTone,
 } from "../components/ui";
@@ -40,6 +41,12 @@ export function Snapshots() {
 
   const [picked, setPicked] = useState<string[]>([]);
   const list = snapshots.data ?? [];
+
+  // Delete is confirmed in a dialog first (dialog guide rule 1: a destructive
+  // action is never one click). The pending row is the confirm target;
+  // `closeDelete` resets it on cancel / Esc / light-dismiss.
+  const [pendingDelete, setPendingDelete] = useState<(typeof list)[number] | null>(null);
+  const closeDelete = () => setPendingDelete(null);
 
   const togglePick = (id: string) => {
     setPicked((current) => {
@@ -160,18 +167,7 @@ export function Snapshots() {
                         small
                         variant="danger"
                         disabled={del.isPending}
-                        onClick={async () => {
-                          if (accountId === null) return;
-                          try {
-                            await del.mutateAsync({ accountId, id: snapshot.id });
-                            toast("success", t("common.delete"));
-                          } catch (error) {
-                            toast(
-                              "danger",
-                              error instanceof ApiError ? error.message : t("common.error"),
-                            );
-                          }
-                        }}
+                        onClick={() => setPendingDelete(snapshot)}
                       >
                         {t("common.delete")}
                       </Button>
@@ -189,6 +185,54 @@ export function Snapshots() {
           {t("snap.pickOlder")} / {t("snap.pickNewer")}
         </p>
       ) : null}
+
+      <Modal
+        open={pendingDelete !== null}
+        onClose={closeDelete}
+        title={t("snap.deleteSnapshot")}
+        footer={
+          <>
+            {/* autoFocus on the SAFE action (dialog guide): an irreversible
+                delete must never be one Enter keystroke from the default
+                focus. */}
+            <Button autoFocus variant="ghost" onClick={closeDelete}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={del.isPending}
+              onClick={async () => {
+                if (pendingDelete === null || accountId === null) return;
+                try {
+                  await del.mutateAsync({ accountId, id: pendingDelete.id });
+                  toast("success", t("common.delete"));
+                  closeDelete();
+                } catch (error) {
+                  // Stay open on failure: the toast explains; the user can
+                  // retry or cancel (same error surface as before).
+                  toast(
+                    "danger",
+                    error instanceof ApiError ? error.message : t("common.error"),
+                  );
+                }
+              }}
+            >
+              {t("common.delete")}
+            </Button>
+          </>
+        }
+      >
+        <p className="muted small" style={{ marginTop: 0 }}>
+          {t("snap.deleteBody")}
+        </p>
+        {pendingDelete !== null ? (
+          /* Identify the target (data, not copy — no new i18n keys). */
+          <p className="faint small" style={{ marginTop: 0 }}>
+            {pendingDelete.sourceLabel} ·{" "}
+            {formatDateTime(pendingDelete.capturedAt, language)}
+          </p>
+        ) : null}
+      </Modal>
     </div>
   );
 }

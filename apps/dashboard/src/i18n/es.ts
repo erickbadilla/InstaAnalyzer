@@ -34,6 +34,7 @@ export const es: Record<MsgKey, string> = {
   "common.save": "Guardar",
   "common.delete": "Eliminar",
   "common.close": "Cerrar",
+  "common.dismiss": "Descartar",
   "common.create": "Crear",
   "common.edit": "Editar",
   "common.search": "Buscar…",
@@ -65,6 +66,7 @@ export const es: Record<MsgKey, string> = {
 
   // Relationships
   "rel.title": "Relaciones",
+  "rel.viewLabel": "Vista de relaciones",
   "rel.view.followers": "Seguidores",
   "rel.view.following": "Seguidos",
   "rel.view.notFollowingBack": "No te siguen de vuelta",
@@ -331,6 +333,8 @@ export const es: Record<MsgKey, string> = {
   "movement.trend.following": "Siguiendo",
   "movement.tab.follower": "Seguidores",
   "movement.tab.following": "Siguiendo",
+  "movement.kindLabel": "Seguidores o siguiendo",
+  "movement.directionLabel": "Ganados o perdidos",
   "movement.emptyGained.follower": "Sin nuevos seguidores desde la última revisión",
   "movement.emptyGained.following": "Sin nuevos seguidos desde la última revisión",
   "movement.emptyLost.follower": "Sin seguidores perdidos desde la última revisión",

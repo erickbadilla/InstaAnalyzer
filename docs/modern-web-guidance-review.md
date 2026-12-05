@@ -10,8 +10,9 @@ checkboxes in the same session as the fix, and run the gate
 (`bun install && bun run typecheck && bun run lint && bun test && bun run build`)
 after each layer. When a layer changes behavior, invoke the `doc-sync` skill.
 
-Status: **Layer 1 done** (item (a), 2026-12-05, gate green). Layers 2–4 not
-started; fixes were deliberately NOT applied during the audit.
+Status: **All layers done** (items (a)–(j), 2026-12-05, gate green after each
+layer). Fixes were deliberately NOT applied during the audit — each layer
+landed afterwards, one gate run each.
 
 ## Layer 1 — theming / color-scheme (self-contained, no API impact)
 
@@ -30,7 +31,7 @@ started; fixes were deliberately NOT applied during the audit.
 
 ## Layer 2 — shared UI kit (one pass; fixes ripple to all screens)
 
-- [ ] **(b) `Modal` → native `<dialog>`.** Replace the div overlay
+- [x] **(b) `Modal` → native `<dialog>`.** Replace the div overlay
       (`role="dialog"` + `aria-modal` + manual Escape handler, no focus trap, no
       `aria-labelledby`) with `<dialog>` + `showModal()`: the browser provides focus
       containment, inert page, top layer, Esc/back-gesture, focus return. Remove the
@@ -43,7 +44,7 @@ started; fixes were deliberately NOT applied during the audit.
   - `apps/dashboard/src/components/ui.tsx` (`Modal`, ~lines 214–252)
   - `apps/dashboard/src/styles.css` (`.modal-backdrop`/`.modal` → `dialog[open]`,
     `::backdrop`)
-- [ ] **(c) Tabs ARIA + keyboard.** Add `role="tabpanel"` panels with
+- [x] **(c) Tabs ARIA + keyboard.** Add `role="tabpanel"` panels with
       `aria-labelledby` back-reference, an accessible name on the tablist, and
       keyboard navigation — prefer `focusgroup="tablist"` (feature-detect
       `HTMLElement.prototype.focusGroup`, load `@microsoft/focusgroup-polyfill`
@@ -54,38 +55,38 @@ started; fixes were deliberately NOT applied during the audit.
       Guides: `ui-components/tabs`.
   - `apps/dashboard/src/components/ui.tsx` (`Tabs`, ~lines 183–208)
   - `apps/dashboard/src/styles.css` (`.tabs`, ~lines 704–737)
-- [ ] **(d) `Field` label↔input association.** `<label>` and the control are
+- [x] **(d) `Field` label↔input association.** `<label>` and the control are
       unlinked siblings — no `for`/`id`, no wrapping. Use `useId()` + `htmlFor`
       (or wrap). Guide: always associate; don't rely on `placeholder` alone.
       Affects every `Field` consumer (Operations, Settings, Accounts, Privacy,
       Relationships, AccountEditor). Guide: `forms/forms` §2.
   - `apps/dashboard/src/components/ui.tsx` (`Field`, ~lines 139–155)
-- [ ] **(h) Trend-chart focusable wrapper has no role/name.** `tabIndex={0}` +
+- [x] **(h) Trend-chart focusable wrapper has no role/name.** `tabIndex={0}` +
       key handlers live on a bare `<div>`; the accessible name is only on the inner
       `<svg role="img">`. Give the wrapper a role and accessible name (or move the
       interactive semantics onto a named element). Guide: `accessibility` §5
       (keyboard handlers, focus order).
   - `apps/dashboard/src/components/trend-chart.tsx` (~lines 220–227)
-- [ ] **(i) Spinner ignores `prefers-reduced-motion`.** Infinite `spin` animation
+- [x] **(i) Spinner ignores `prefers-reduced-motion`.** Infinite `spin` animation
       with no guard (guide: "Always respect"). Use the spinner guide's pattern:
       `@media (prefers-reduced-motion: reduce)` → slow the rotation, drop the dash.
       Keep the short button/color transitions (non-motion). Guides:
       `ui-behaviors/motion`, `ui-components/spinner`.
   - `apps/dashboard/src/styles.css` (`.spinner`/`@keyframes spin`, ~lines 682–695)
-- [ ] **(j) i18n the hardcoded English aria-labels** ("Close" in `Modal`,
+- [x] **(j) i18n the hardcoded English aria-labels** ("Close" in `Modal`,
       "Dismiss" in `ToastHost`). Consistency fix, not a guide clause.
   - `apps/dashboard/src/components/ui.tsx`
   - `apps/dashboard/src/i18n/en.ts`, `apps/dashboard/src/i18n/es.ts`
 
 ## Layer 3 — screen-level a11y
 
-- [ ] **(e) Placeholder-only search inputs — add accessible names.** No name
+- [x] **(e) Placeholder-only search inputs — add accessible names.** No name
       persists once the user types (WCAG 3.3.2). Add `aria-label` (from i18n) or a
       visually-hidden label.
   - `apps/dashboard/src/screens/Relationships.tsx` (view search)
   - `apps/dashboard/src/screens/Privacy.tsx` (ProfilePicker search, ~lines
     1018–1023)
-- [ ] **(f) Clickable `<tr>` rows need keyboard access.** `cursor: pointer` +
+- [x] **(f) Clickable `<tr>` rows need keyboard access.** `cursor: pointer` +
       `onClick` only — no focus, no Enter/Space (WCAG 2.1.1). Make rows keyboard
       operable (e.g. focusable row with Enter/Space keydown/keyup handlers, or a
       real button in the row). Guides: `accessibility` §5.
@@ -95,7 +96,7 @@ started; fixes were deliberately NOT applied during the audit.
 
 ## Layer 4 — behavior change (after Layer 2's native `Modal`)
 
-- [ ] **(g) Snapshot delete without confirmation.** Destructive action goes straight
+- [x] **(g) Snapshot delete without confirmation.** Destructive action goes straight
       through; guide rule 1: confirmations use a modal `<dialog>` with `autofocus`
       on the safe action. Reuse the existing confirm pattern in `Accounts.tsx`
       (pendingDelete → Modal with blockers). Guide: `ui-components/dialog`.

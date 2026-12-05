@@ -177,8 +177,17 @@ function OperationsList() {
                   onClick={() => navigate(`/operations/${op.id}`)}
                 >
                   <td>
-                    <strong>{op.title}</strong>{" "}
-                    <Badge tone="neutral">{t(`ops.type.${op.type}` as never)}</Badge>
+                    <button
+                      type="button"
+                      className="row-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/operations/${op.id}`);
+                      }}
+                    >
+                      <strong>{op.title}</strong>{" "}
+                      <Badge tone="neutral">{t(`ops.type.${op.type}` as never)}</Badge>
+                    </button>
                   </td>
                   <td>
                     <Badge tone={STATUS_TONE[op.status]}>
