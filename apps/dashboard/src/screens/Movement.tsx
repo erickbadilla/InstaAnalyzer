@@ -18,6 +18,7 @@ import {
   Pagination,
   Spinner,
   Tabs,
+  tabId,
   toast,
 } from "../components/ui";
 import { MovementSummary } from "../components/movement-summary";
@@ -195,49 +196,69 @@ function MovementDetail({
 
       <Card>
         <div className="stack">
-          <Tabs tabs={kindTabs} active={kind} onChange={(id) => setKind(id as MovementKind)} />
+          <Tabs
+            tabs={kindTabs}
+            active={kind}
+            onChange={(id) => setKind(id as MovementKind)}
+            label={t("movement.kindLabel")}
+            idPrefix="mv-kind"
+          />
           <Tabs
             tabs={directionTabs}
             active={direction}
             onChange={(id) => setDirection(id as MovementDirection)}
+            label={t("movement.directionLabel")}
+            idPrefix="mv-dir"
           />
-          {rows.error ? (
-            <ErrorNote
-              message={rows.error instanceof ApiError ? rows.error.message : t("common.error")}
-              onRetry={() => rows.refetch()}
-            />
-          ) : rows.isLoading ? (
-            <Spinner label={t("common.loading")} />
-          ) : rowList.length === 0 ? (
-            <EmptyState
-              glyph="◌"
-              title={t(`movement.empty${direction === "gained" ? "Gained" : "Lost"}.${kind}` as never)}
-            />
-          ) : (
-            <>
-              <div className="stack">
-                {rowList.map((row) => (
-                  <div key={row.profileId} className="row spread">
-                    {row.username !== null ? (
-                      <a
-                        className="ig-link"
-                        href={instagramProfileUrl(row.username)}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={t("rel.openOnInstagram")}
-                      >
-                        <strong>{row.displayName ?? row.username}</strong>{" "}
-                        <span className="faint">@{row.username}</span>
-                      </a>
-                    ) : (
-                      <strong>{row.displayName ?? row.profileId.slice(0, 8)}</strong>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <Pagination page={page} pages={pages} onPage={setPage} />
-            </>
-          )}
+          {/* One persistent panel labelled by both active tabs (tabs guide):
+              tabIndex only while the content has no focusable elements
+              (loading / empty — the error note and the row links are not). */}
+          <div
+            className="stack"
+            role="tabpanel"
+            aria-labelledby={`${tabId("mv-kind", kind)} ${tabId("mv-dir", direction)}`}
+            tabIndex={
+              !rows.error && (rows.isLoading || rowList.length === 0) ? 0 : undefined
+            }
+          >
+            {rows.error ? (
+              <ErrorNote
+                message={rows.error instanceof ApiError ? rows.error.message : t("common.error")}
+                onRetry={() => rows.refetch()}
+              />
+            ) : rows.isLoading ? (
+              <Spinner label={t("common.loading")} />
+            ) : rowList.length === 0 ? (
+              <EmptyState
+                glyph="◌"
+                title={t(`movement.empty${direction === "gained" ? "Gained" : "Lost"}.${kind}` as never)}
+              />
+            ) : (
+              <>
+                <div className="stack">
+                  {rowList.map((row) => (
+                    <div key={row.profileId} className="row spread">
+                      {row.username !== null ? (
+                        <a
+                          className="ig-link"
+                          href={instagramProfileUrl(row.username)}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={t("rel.openOnInstagram")}
+                        >
+                          <strong>{row.displayName ?? row.username}</strong>{" "}
+                          <span className="faint">@{row.username}</span>
+                        </a>
+                      ) : (
+                        <strong>{row.displayName ?? row.profileId.slice(0, 8)}</strong>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <Pagination page={page} pages={pages} onPage={setPage} />
+              </>
+            )}
+          </div>
         </div>
       </Card>
     </div>

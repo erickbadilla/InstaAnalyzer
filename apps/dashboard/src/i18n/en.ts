@@ -33,6 +33,7 @@ export const en = {
   "common.save": "Save",
   "common.delete": "Delete",
   "common.close": "Close",
+  "common.dismiss": "Dismiss",
   "common.create": "Create",
   "common.edit": "Edit",
   "common.search": "Search…",
@@ -63,6 +64,7 @@ export const en = {
 
   // Relationships
   "rel.title": "Relationships",
+  "rel.viewLabel": "Relationship view",
   "rel.view.followers": "Followers",
   "rel.view.following": "Following",
   "rel.view.notFollowingBack": "Not following back",
@@ -323,6 +325,8 @@ export const en = {
   "movement.trend.following": "Following",
   "movement.tab.follower": "Followers",
   "movement.tab.following": "Following",
+  "movement.kindLabel": "Followers or following",
+  "movement.directionLabel": "Gained or lost",
   "movement.emptyGained.follower": "No new followers since the last check",
   "movement.emptyGained.following": "No new follows since the last check",
   "movement.emptyLost.follower": "No followers lost since the last check",

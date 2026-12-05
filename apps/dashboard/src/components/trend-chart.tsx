@@ -221,6 +221,8 @@ export function TrendChart({
     <div
       className="trend-chart"
       ref={wrapRef}
+      role="group"
+      aria-label={t("movement.trendTitle")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       style={dimmed ? { opacity: 0.5 } : undefined}

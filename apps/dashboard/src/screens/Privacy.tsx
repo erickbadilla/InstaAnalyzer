@@ -207,10 +207,22 @@ export function Privacy() {
                   onClick={() => setOpenListId(entry.id)}
                 >
                   <td>
-                    <strong>{entry.name}</strong>
-                    {entry.description ? (
-                      <div className="faint small">{entry.description}</div>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="row-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenListId(entry.id);
+                      }}
+                    >
+                      <strong>{entry.name}</strong>
+                      {entry.description ? (
+                        /* span, not div: button content is phrasing-only */
+                        <span className="faint small" style={{ display: "block" }}>
+                          {entry.description}
+                        </span>
+                      ) : null}
+                    </button>
                   </td>
                   <td>
                     <Badge tone={KIND_TONE[entry.kind]}>
@@ -1015,8 +1027,11 @@ function ProfilePicker({
             ))}
           </Select>
         )}
+        {/* aria-label: a persistent accessible name — the placeholder alone
+            vanishes once the user types (WCAG 3.3.2, forms guide). */}
         <Input
           placeholder={t("rel.searchPlaceholder")}
+          aria-label={t("rel.searchPlaceholder")}
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
           style={{ minWidth: 180, flex: 1 }}

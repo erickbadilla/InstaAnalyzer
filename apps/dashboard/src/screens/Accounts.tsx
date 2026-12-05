@@ -84,13 +84,22 @@ export function Accounts() {
                   onClick={() => setActiveAccount(account.id)}
                 >
                   <td>
-                    <span className="row">
-                      <Avatar src={null} fallback={initials(account.displayName)} />
-                      <strong>{account.displayName}</strong>
-                      {account.id === activeAccountId ? (
-                        <Badge tone="accent">{t("acc.active")}</Badge>
-                      ) : null}
-                    </span>
+                    <button
+                      type="button"
+                      className="row-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveAccount(account.id);
+                      }}
+                    >
+                      <span className="row">
+                        <Avatar src={null} fallback={initials(account.displayName)} />
+                        <strong>{account.displayName}</strong>
+                        {account.id === activeAccountId ? (
+                          <Badge tone="accent">{t("acc.active")}</Badge>
+                        ) : null}
+                      </span>
+                    </button>
                   </td>
                   <td className="muted">
                     {account.instagramUsername ? `@${account.instagramUsername}` : "—"}
@@ -158,7 +167,9 @@ export function Accounts() {
         title={t("acc.deleteConfirm")}
         footer={
           <>
-            <Button variant="ghost" onClick={closeModal}>
+            {/* autoFocus on the safe action (dialog guide): the destructive
+                button must never take focus by default. */}
+            <Button autoFocus variant="ghost" onClick={closeModal}>
               {t("common.cancel")}
             </Button>
             <Button
