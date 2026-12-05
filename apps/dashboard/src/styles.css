@@ -6,6 +6,20 @@
    --------------------------------------------------------------------------- */
 
 :root {
+  /* Native UI (scrollbars, form controls, forced-colors) follows the theme
+     toggle: the <meta name="color-scheme"> pin (index.html pre-paint script +
+     App.tsx) is only a presentational hint — author CSS overrides it — so map
+     it back to the property here. The base MUST stay `light dark` (follow the
+     system); the :has() overrides pin light/dark when the toggle overrides. */
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
   --bg: #0e1116;
   --bg-elevated: #151a21;
   --surface: #1a2029;
