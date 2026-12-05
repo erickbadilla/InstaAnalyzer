@@ -41,10 +41,14 @@ export function App() {
   const [sessionReady, setSessionReady] = useState(() => getSessionToken() !== null);
 
   // Apply the theme to <html> (index.html applies the stored value pre-paint;
-  // this keeps it live while the user switches themes).
+  // this keeps it live while the user switches themes). The color-scheme meta
+  // pins native UI (scrollbars, form controls) to the same override —
+  // styles.css maps it back to the CSS `color-scheme` property.
   useEffect(() => {
     const apply = () => {
       document.documentElement.dataset.theme = resolveTheme(theme);
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute("content", theme === "system" ? "light dark" : theme);
     };
     apply();
     if (theme !== "system") return;
