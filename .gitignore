@@ -19,6 +19,9 @@ browser-profiles/
 playwright-report/
 test-results/
 
+# Throwaway browser-probe scratch dir (may contain account data, never commit)
+packages/infrastructure/job-tmp/
+
 # Logs
 *.log
 logs/
