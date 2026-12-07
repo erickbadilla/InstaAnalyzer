@@ -73,7 +73,6 @@ export const operationType = t.UnionEnum([
   "SHOW_STORY_TO_ACCOUNT",
   "SHOW_STORY_TO_SELECTION",
   "APPLY_CLOSE_FRIENDS_SELECTION",
-  "PREPARE_POST_AUDIENCE",
 ]);
 export const operationStatus = t.UnionEnum([
   "draft",
@@ -114,7 +113,6 @@ export const operationTypeFilter = t.Union([
   t.Literal("SHOW_STORY_TO_ACCOUNT"),
   t.Literal("SHOW_STORY_TO_SELECTION"),
   t.Literal("APPLY_CLOSE_FRIENDS_SELECTION"),
-  t.Literal("PREPARE_POST_AUDIENCE"),
 ]);
 export const operationStatusFilter = t.Union([
   t.Literal("draft"),
@@ -176,12 +174,7 @@ export const privacyListSchema = t.Object({
   id: t.String(),
   accountId: t.String(),
   name: t.String(),
-  kind: t.UnionEnum([
-    "story_exclusion",
-    "story_inclusion",
-    "post_audience",
-    "close_friends",
-  ]),
+  kind: t.UnionEnum(["story_exclusion", "story_inclusion", "close_friends"]),
   description: t.Union([t.String(), t.Null()]),
   createdAt: t.String(),
   updatedAt: t.String(),
@@ -430,7 +423,6 @@ export const errorResponses = {
   409: errorSchema,
   422: errorSchema,
   500: errorSchema,
-  501: errorSchema,
   503: errorSchema,
 } as const;
 

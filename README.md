@@ -4,7 +4,7 @@ A **local-first** tool for Instagram follower analytics and privacy. Bring in yo
 data the fast way — the app reads your followers and following lists directly from a visible browser
 you log into yourself, in minutes — then analyze
 who follows whom — including follower movement since your last check — and prepare batch unfollows,
-follower removals, story exclusions, story inclusions, post audiences, and Close Friends lists.
+follower removals, story exclusions, story inclusions, and Close Friends lists.
 
 The visible browser can also **perform** the actions you prepare — unfollow, remove-follower, story
 hiding, story inclusion, and Close Friends reconciliation — when you explicitly start the run: one
@@ -26,11 +26,10 @@ never sees or touches them.
   and people not following back, with search, filters, paging, snapshot comparison, and follower
   movement (who was gained or lost since your last check).
 - **Batch management** — select individuals or whole views, prepare unfollow / remove-follower /
-  story-privacy / post-audience operations, confirm explicitly, and track them through a persistent,
+  story-privacy operations, confirm explicitly, and track them through a persistent,
   resumable operation history with honest verification levels — done by you in the browser, or by a
   supervised run you start and can stop.
-- **Saved privacy groups** — reusable story exclusion / inclusion / post audience / Close Friends
-  lists.
+- **Saved privacy groups** — reusable story exclusion / inclusion / Close Friends lists.
 - **Visible browser sessions** — a per-account, visible Chromium you control; the app reads your
   relationship data from it, tracks session state (active / restricted / error), reports — never
   resolves — Instagram challenges, performs prepared actions only with your explicit per-run

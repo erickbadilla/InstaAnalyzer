@@ -31,7 +31,7 @@ describe("createPrivacyList", () => {
       createPrivacyList("pl1", {
         accountId: "a",
         name: "n",
-        kind: "post_audience",
+        kind: "story_inclusion",
         description: "  close circle  ",
       }).description,
     ).toBe("close circle");
@@ -39,7 +39,7 @@ describe("createPrivacyList", () => {
       createPrivacyList("pl1", {
         accountId: "a",
         name: "n",
-        kind: "post_audience",
+        kind: "story_inclusion",
         description: "   ",
       }).description,
     ).toBeNull();

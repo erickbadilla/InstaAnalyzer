@@ -94,6 +94,13 @@ The application must provide:
 - Support applicable account-specific controls where genuinely available.
 - Clearly explain unsupported post-visibility restrictions.
 
+Resolution (2026-12-06, ADR 0022): the investigation concluded that Instagram offers
+**no per-person audience control for existing posts/Reels** — only a coarser
+audience-level switch (Public / Private account / Close Friends) the user performs
+manually (feasibility §5.4, [STABLE]). The post-audience feature was therefore
+removed entirely; the limitation is disclosed (§14, feasibility matrix), and the app
+offers no post-audience flow — prepared or guided.
+
 ### General Requirements
 
 - Multiple local Instagram accounts.
@@ -984,6 +991,12 @@ is consented automation of the user's own account, not an official integration: 
 continue to govern everything else the supervised session does, in particular post-audience changes,
 which remain user-guided because no per-person control exists for existing posts.
 
+**Amendment (2026-12-06).** The post-audience feature was removed entirely (ADR 0022):
+no per-person control exists for existing posts/Reels, so the prepare-and-guide flow was
+deleted rather than kept as a permanently non-executable type. The prohibition above is
+unchanged — the supervised session never changes post audiences — there is simply no
+post-audience feature left to guide.
+
 ## 13.4 Tracking
 
 Store:
@@ -1048,7 +1061,9 @@ ADR 0014) — and it lives in the same privacy-lists infrastructure, so it is sp
 ### 13.5.2 Lists (local model)
 
 - A new privacy-list kind, `close_friends`, alongside `story_exclusion`, `story_inclusion`, and
-  `post_audience`.
+  `post_audience`. _(Amended 2026-12-06: `post_audience` was removed — ADR 0022, database
+  migration v4 deletes legacy rows and narrows the CHECK; the kinds are now `story_exclusion`,
+  `story_inclusion`, `close_friends`.)_
 - **Multiple lists per account.** The platform has one Close Friends list; the local lists are
   saved *definitions*. **Applying a list replaces the platform's Close Friends list with exactly
   that list's members** — so applying "Work" after "Family" removes Family's members from the
@@ -1215,6 +1230,13 @@ If Instagram does not support excluding arbitrary individual followers from exis
 
 Do not invent a universal post-exclusion feature.
 
+Resolution (2026-12-06, ADR 0022): Instagram does not support excluding arbitrary
+individual followers from existing posts/Reels (feasibility §5.4, [STABLE]) — the
+only per-post control is the audience-level switch. The limitation is disclosed here
+and in the feasibility matrix, and the post-audience feature (`PREPARE_POST_AUDIENCE`,
+the `post_audience` list kind) was removed rather than kept as a permanently
+non-executable, user-guided stub.
+
 ---
 
 # 15. Generic Operation Manager
@@ -1238,6 +1260,12 @@ Amendment (2026-11-21): the Close Friends feature (spec §13.5, ADR 0015) adds
 `APPLY_CLOSE_FRIENDS_SELECTION` to the union — a list-shaped reconciliation whose items are the
 applied list's members (the ADR 0014 shape: the items are whitelist data, the work is the rendered
 platform list). Single-person Close Friends actions are not part of the first version.
+
+Amendment (2026-12-06): `PREPARE_POST_AUDIENCE` is **removed** from the union (ADR 0022) —
+Instagram has no per-person audience control for existing posts/Reels (feasibility §5.4), so
+the prepare-and-guide feature was deleted rather than kept as an always-unsupported type. The
+union now ends at `APPLY_CLOSE_FRIENDS_SELECTION`; all seven remaining types are supervised,
+and the execute path no longer produces 501.
 
 Suggested operation states:
 
@@ -1644,6 +1672,11 @@ type ApplicationErrorCode =
   | "EXTERNAL_VERIFICATION_UNAVAILABLE";
 ```
 
+Amendment (2026-12-06): `UNSUPPORTED_INSTAGRAM_CAPABILITY` was removed (ADR 0022) — its
+only producer was the post-audience execute path, and that feature no longer exists. No
+route returns 501 anymore; the `unsupported` operation/item *statuses* remain (they mark
+work the browser cannot currently perform, e.g. with the browser unavailable).
+
 Error responses must be consistent and safe.
 
 Do not expose credentials, raw browser storage, or sensitive stack traces to the frontend.
@@ -1888,7 +1921,7 @@ Implement:
 - Story inclusion selections.
 - All-follower selections.
 - Saved privacy groups.
-- Post audience planning.
+- ~~Post audience planning.~~ (removed 2026-12-06 — ADR 0022.)
 - Privacy operation history.
 
 ## Phase 8 — Browser Integration
@@ -2021,7 +2054,8 @@ The application is considered complete when:
 - Users can prepare story inclusions.
 - Users can select all imported followers.
 - Users can save privacy groups.
-- Supported post audience options are represented accurately.
+- ~~Supported post audience options are represented accurately.~~ (removed 2026-12-06 —
+  ADR 0022; no post-audience feature exists.)
 - Unsupported Instagram actions are explicitly identified.
 - Story-inclusion consent states that every follower will be hidden and that the result applies to
   all future stories.

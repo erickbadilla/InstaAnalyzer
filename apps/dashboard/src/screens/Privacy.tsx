@@ -44,7 +44,6 @@ import {
 const KIND_TONE: Record<PrivacyListKind, BadgeTone> = {
   story_exclusion: "violet",
   story_inclusion: "info",
-  post_audience: "accent",
   close_friends: "warning",
 };
 
@@ -67,9 +66,6 @@ function useApplyFlow() {
     kind: PrivacyListKind;
     title: string;
   }) => {
-    if (input.kind === "post_audience") {
-      throw new Error("Post-audience lists are planning-only and cannot be applied.");
-    }
     const { kind, ...rest } = input;
     const type =
       kind === "story_inclusion"
@@ -93,13 +89,12 @@ function useApplyFlow() {
 /**
  * Story privacy & audiences (spec §13).
  *
- * Lists and selection previews are strictly local. Both story list kinds
- * can be applied (the screen says so explicitly — the run is visible,
- * paced, and stoppable): exclusion starts a supervised run on Instagram's
- * "Hide story from" settings page, one person at a time; inclusion
- * reconciles that same page (Instagram only offers a hidden list), hiding
- * every follower and unchecking the listed people. Post-audience lists
- * remain planning-only.
+ * Lists and selection previews are strictly local. Every list kind can be
+ * applied (the screen says so explicitly — the run is visible, paced, and
+ * stoppable): exclusion starts a supervised run on Instagram's "Hide story
+ * from" settings page, one person at a time; inclusion reconciles that same
+ * page (Instagram only offers a hidden list), hiding every follower and
+ * unchecking the listed people.
  */
 export function Privacy() {
   const t = useT();
@@ -232,19 +227,17 @@ export function Privacy() {
                   <td className="muted">{formatDateTime(entry.updatedAt, language)}</td>
                   <td>
                     <span className="row" style={{ justifyContent: "flex-end" }}>
-                      {entry.kind !== "post_audience" ? (
-                        <Button
-                          small
-                          variant="primary"
-                          disabled={activeAccountId === null || apply.isPending}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void applyEntry(entry);
-                          }}
-                        >
-                          {apply.isPending ? t("priv.applying") : t("priv.apply")}
-                        </Button>
-                      ) : null}
+                      <Button
+                        small
+                        variant="primary"
+                        disabled={activeAccountId === null || apply.isPending}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void applyEntry(entry);
+                        }}
+                      >
+                        {apply.isPending ? t("priv.applying") : t("priv.apply")}
+                      </Button>
                       <Button
                         small
                         variant="danger"
@@ -701,7 +694,7 @@ function ListDetailModal({
               )}
             </div>
 
-            {list && list.kind !== "post_audience" ? (
+            {list ? (
               <div className="stack">
                 <div className="stale" style={{ color: "var(--info)" }}>
                   {t(

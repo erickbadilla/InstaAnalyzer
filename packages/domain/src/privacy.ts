@@ -7,7 +7,6 @@ import { nowIso } from "@instaanalyzer/shared";
 export type PrivacyListKind =
   | "story_exclusion"
   | "story_inclusion"
-  | "post_audience"
   | "close_friends";
 
 /**

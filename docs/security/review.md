@@ -153,9 +153,11 @@ trusted.
 - Preparation and confirmation **never** perform an external action: confirmation leads to
   `awaiting_user_action`, and the only path to an action is the explicit execute step (ADR 0013, §9
   below) or the user's own manual work plus a reported result. `getCapabilities` gates what the UI
-  offers: `user_guided` (no adapter), `supervised` (visible browser — the five account-changing
-  actions, ADR 0013/0014/0015), `unsupported` (post audience — no per-person control exists for
-  existing posts), and the reserved `authorized_api` branch for a future official API.
+  offers: `supervised` (visible browser — the five account-changing actions, ADR 0013/0014/0015),
+  `user_guided` (the browser-unavailable fallback — every action prepared and guided with a clear
+  reason), and the reserved `authorized_api` and `unsupported` branches. (`unsupported` was the
+  post-audience mode; that feature was removed 2026-12-06 — ADR 0022, no per-person control exists
+  for existing posts.)
 - A **fifth** supervised action — the Close Friends apply (spec §13.5) — joins the four above
   (ADR 0015, implemented; its census gate passed 2026-11-22, so the supervised mode stands, not
   the prepare-and-guide fallback). Its security properties are §9's plus the whole-list

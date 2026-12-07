@@ -198,7 +198,7 @@ erDiagram
     text id PK
     text account_id FK
     text name
-    text kind "story_exclusion | story_inclusion | post_audience | close_friends"
+    text kind "story_exclusion | story_inclusion | close_friends"
   }
   operations {
     text id PK

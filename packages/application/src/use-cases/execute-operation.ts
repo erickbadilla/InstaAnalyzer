@@ -67,8 +67,13 @@ const TERMINAL_STATUSES: ReadonlySet<OperationStatus> = new Set([
  */
 const MAX_ITEMS_PER_RUN = 500;
 
-/** Operation types the browser session can perform, and the agent action for each. */
-const ACTION_BY_TYPE: Partial<Record<OperationType, BrowserActionKind>> = {
+/**
+ * Operation types the browser session can perform, and the agent action for
+ * each. A complete `Record`: every operation type must map to an action —
+ * the compiler, not a runtime 501, is the guard against a type added
+ * without an executor.
+ */
+const ACTION_BY_TYPE: Record<OperationType, BrowserActionKind> = {
   UNFOLLOW_ACCOUNT: "unfollow",
   REMOVE_FOLLOWER: "removeFollower",
   HIDE_STORY_FROM_ACCOUNT: "hideStory",
@@ -113,13 +118,6 @@ export class ExecuteOperationUseCase {
     assertActiveAccount(operation, activeAccountId);
 
     const action = ACTION_BY_TYPE[operation.type];
-    if (!action) {
-      throw new ApplicationError(
-        "UNSUPPORTED_INSTAGRAM_CAPABILITY",
-        `${operation.type} cannot be executed in the browser — it can be prepared and guided, ` +
-          "but the action is not performed automatically.",
-      );
-    }
     if (!EXECUTABLE_STATUSES.has(operation.status)) {
       throw ApplicationError.operationConflict(
         `An operation in status "${operation.status}" cannot be executed`,

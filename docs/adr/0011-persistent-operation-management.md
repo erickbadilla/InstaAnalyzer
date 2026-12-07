@@ -20,6 +20,8 @@ stay distinct.
   `SHOW_STORY_TO_*`, `PREPARE_POST_AUDIENCE`). Unfollow and remove-follower are separate types end
   to end — in the domain, the database `CHECK` constraint, the API, and the UI — because Instagram
   treats them as different actions with different consequences.
+  _(Amended 2026-12-06: `PREPARE_POST_AUDIENCE` removed — [ADR 0022](0022-remove-post-audience-feature.md);
+  the remaining seven types are all supervised.)_
 - A strict **state machine** (`@instaanalyzer/domain` `transitionOperation`) is the single authority over
   lifecycle:
   `draft → ready → awaiting_confirmation → awaiting_user_action / running → completed | partially_completed | failed | cancelled | unsupported`.

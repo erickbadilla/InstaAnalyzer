@@ -17,8 +17,7 @@ export type OperationType =
   | "HIDE_STORY_FROM_SELECTION"
   | "SHOW_STORY_TO_ACCOUNT"
   | "SHOW_STORY_TO_SELECTION"
-  | "APPLY_CLOSE_FRIENDS_SELECTION"
-  | "PREPARE_POST_AUDIENCE";
+  | "APPLY_CLOSE_FRIENDS_SELECTION";
 
 export type OperationStatus =
   | "draft"
