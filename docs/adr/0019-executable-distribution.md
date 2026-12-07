@@ -111,10 +111,13 @@ point at the build machine's source path (a non-bytecode compiled executable vir
 **Bytecode mode stays the default — but is now under active isolation.** The Windows failure is
 suspected to be a Bun compiler regression in `--bytecode` + `bun-windows-x64` (bytecode mode runs
 clean on darwin, with and without bytecode). `scripts/build-executable.mjs` gains `--no-bytecode`
-(investigation/fallback flag). CI: `ci.yml` adds a **Windows executable smoke test** (native
-windows-latest runner, shipped config; `scripts/smoke-exe.mjs` asserts non-empty output and exit
-codes for `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP
-serving); `compatibility.yml` adds a **bytecode isolation** job (manual dispatch) that builds
+(investigation/fallback flag). CI: `ci.yml` adds native **executable smoke tests** — Windows
+and Linux runners (macOS deliberately stays tag-time-only: macOS runners bill at 10× the
+Linux rate, and darwin-arm64 is the fully runtime-validated platform), each building the
+shipped config and smoke-testing the binary
+(`scripts/smoke-exe.mjs` asserts non-empty output and exit codes for `version`/`help`/`doctor`,
+the compiled co-process chain, and embedded-dashboard HTTP serving); `compatibility.yml` adds a
+**bytecode isolation** job (manual dispatch or `v*` tag pushes — no event guard) that builds
 Windows with and without bytecode and records which variant smokes clean. Per the standing rule,
 bytecode is not disabled until that run demonstrates it causes the failure; the no-bytecode build
 is the verified fallback.

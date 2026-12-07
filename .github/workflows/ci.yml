@@ -70,3 +70,32 @@ jobs:
           DIR=$(echo dist-exe/InstaAnalyzer-*-windows-x64)
           test -d "$DIR"
           bun scripts/smoke-exe.mjs --dir="$DIR"
+
+  # Native Linux (x64) validation — same pattern as the Windows job: build
+  # the shipped config on a real Linux runner and smoke-test the binary in a
+  # clean environment (no Bun/Node.js invocation by the executable).
+  linux-executable-smoke:
+    name: Linux executable smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Bun (build only — the binary is self-contained)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the Linux executable
+        run: bun scripts/build-executable.mjs --target=bun-linux-x64
+
+      - name: Smoke test — asserted output and exit codes
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=$(echo dist-exe/InstaAnalyzer-*-linux-x64)
+          test -d "$DIR"
+          bun scripts/smoke-exe.mjs --dir="$DIR"

@@ -147,11 +147,11 @@ targets (macOS arm64 + x64, Linux x64, Windows x64) from a single host — that 
 executable has been exercised end-to-end on **macOS ARM64 only** (doctor, `version`,
 `browser install`, empty-cache extraction, cache reuse, 100-cycle and 1,000-cycle launch/close
 runs, crash recovery, shutdown). The other three platforms are built and smoke-tested in CI —
-`.github/workflows/ci.yml` runs a **native Windows runner** gate and
-[.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) runs each platform on
-its own runner — asserting non-empty output and exit codes for `version`/`help`/`doctor`, the
-compiled co-process chain, and embedded-dashboard HTTP serving (`scripts/smoke-exe.mjs`, no
-Bun/Node.js setup in the test step). They have not been validated against live browser sessions;
+`.github/workflows/ci.yml` runs **native Windows and Linux runner** gates on every push and PR,
+and [.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) runs each
+platform (including macOS) on its own runner at tag time — asserting non-empty output and exit codes for
+`version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP serving
+(`scripts/smoke-exe.mjs`, no Bun/Node.js setup in the test step). They have not been validated against live browser sessions;
 treat them as unverified until a full run passes there. **Known issue:** the Windows x64
 executable currently exits silently at startup (exit code 0, no output) — under investigation
 (see the ADR 0019 amendment, 2026-12-06); run with `IGPM_STARTUP_TRACE=1` to localize a stop.
