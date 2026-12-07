@@ -2,7 +2,8 @@
 
 - **Status:** accepted (2026-11-23) — implemented per spec §11.5; its import-then-collect
   workflow statement is superseded in part by [ADR 0017](0017-browser-collection-sole-data-path.md),
-  2026-12-01.
+  2026-12-01; the compare screen's merged semantics are superseded by the 2026-12-07 amendment
+  below (the compare screen now diffs per kind).
 - **Date:** 2026-11-23
 
 ## Context
@@ -79,6 +80,8 @@ The movement view (spec §11.5) is **derived on demand, never persisted**:
   screen (spec §11) is unchanged and keeps its merged semantics for the "what changed at
   all" question. The two are complementary: compare = any change; the movement view =
   the direction-specific change that drives cleanup.
+  *(Superseded in part by the 2026-12-07 amendment below: the compare screen now diffs per
+  kind, so a following-side change can never read as follower movement.)*
 - **Supersession:** none. This ADR adds a read-side derivation and a prep-only bridge; it
   supersedes no existing decision. The browser-boundary chain (0008 → 0013 → 0014 → 0015)
   is untouched — the bridge's execution is ADR 0013's, unchanged.
@@ -128,3 +131,32 @@ The feature was renamed across the product. "Churn" is SaaS attrition jargon who
 meaning is *loss*, while the view reports gains **and** losses in both relationship
 directions; "movement" is the plain, bidirectional name. All references in this ADR, the
 spec (§11.5), and the code now use "movement"; the decision itself is unchanged.
+
+## Amendment (2026-12-07): the compare screen diffs per kind
+
+**Problem.** The original decision left the manual compare screen on **merged** semantics
+("compare = any change", above). In practice an unlabeled merged gained/lost conflates the
+two directions: a person who left the *following* list — whether genuinely unfollowed or
+simply missing from a capture — was reported as a bare "Lost", which reads as *losing a
+follower* even when they were never a follower. The reported case was exactly this: a
+following-only account absent from the newer snapshot came back as `lost` with no direction,
+and the screen gave no way to tell it was not follower movement. This is the same class of
+defect as gap #2 above (the merged set hides the movement that matters), surfacing on the
+compare screen rather than the movement view.
+
+**Decision.** `CompareSnapshotsUseCase` now diffs **per kind** — followers and following are
+diffed and reported separately (`followers` / `following`, each with `gained` / `lost` /
+`unchangedCount`), matching the movement view's per-kind semantics (decision 2 above). The
+Snapshots screen renders the two directions as labelled sections (New/Lost followers;
+New follows/Unfollows), so a following-side change can never be misread as follower
+movement. `close_friend` / `blocked` entries stay excluded, as before. This supersedes the
+original consequence that "the compare screen … keeps its merged semantics"; the compare
+screen and the movement view are now both per-kind — the movement view remains the
+automatic two-most-recent default, the compare screen remains the arbitrary-pair view.
+
+**Why not keep merged.** The "compare = any change" framing assumed an unlabeled list could
+serve "what changed at all" without misleading. It cannot: direction is the whole point of a
+follower-cleanup tool, and a bare "Lost" is ambiguous between "lost a follower" and
+"unfollowed someone". Per-kind costs nothing extra (the same two set operations over the
+pair's entries) and removes the ambiguity. The API response shape changes with it
+(`compareSnapshotsResultSchema` now nests a per-kind diff per direction).

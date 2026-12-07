@@ -51,7 +51,14 @@
  *  - The following-list row button reads "Following" in its text and carries
  *    NO `aria-pressed`; the followers-list row button reads "Remove".
  *  - The list lazy-loads as you scroll its inner container to the bottom,
- *    and the modal closes on Escape.
+ *    and the modal closes on Escape. The lazy-load can STALL mid-list
+ *    (observed 2026-12-07: consecutive collects each silently dropped a
+ *    different 1–2 following rows — the scan's stable-count break fired
+ *    while the list was still short of the header total). The scan is
+ *    therefore validated against the header total the profile shows: a
+ *    short capture re-opens the list and rescans (rows accumulate across
+ *    passes), and a capture still short after the retries fails the job
+ *    with "Captured X of Y …" — a truncated snapshot is never imported.
  *
  * Consequence for clicking: clicks that must hit Instagram's real handlers
  * (the header count, the row Remove button) are performed with Playwright's
@@ -1679,6 +1686,9 @@ async function waitDialogOpen(session, timeoutMs, pollMs) {
  */
 async function collectListModal(session, self, label, opts) {
   const started = Date.now();
+  const expectedTotal = opts.expectedTotal ?? null;
+  const maxRetries = opts.maxRetries ?? 2;
+  const seen = new Map(); // Accumulate rows across retries
   const delay = () =>
     sleep(
       (opts.delayMinMs ?? COLLECT.delayMinMs) +
@@ -1759,57 +1769,108 @@ async function collectListModal(session, self, label, opts) {
   // surfaces as a job error, never a persisted truncated snapshot.
   void dialogOpen;
 
+  // A "short" capture: fewer rows than the header total, allowing 2 rows of
+  // slack — the followers header count includes the viewer (excluded from
+  // the rows), and extraction may miss a row or two to re-sorting races.
+  // This is the same test the retry decision and the settle-loop guard use,
+  // so a retry only happens when the guard would still fail.
+  const isShort = (captured) => expectedTotal !== null && captured < expectedTotal - 2;
+
   let people = [];
-  let prev = -1;
-  let stable = 0;
   const stopSignal = opts.stop ?? null;
-  for (let i = 0; i < COLLECT.maxScrollIterations; i++) {
-    // A challenge can appear mid-list (suspicious-activity interstitial).
-    const snapshot = await describe(session);
-    if (snapshot.looksRestricted) {
-      if (stopSignal) stopSignal.kind = stopSignal.kind ?? "restricted";
-      return { people, ended: "restricted" };
-    }
-    // The other tab saw a platform-level end (a challenge, a login
-    // redirect, a closed window): break out promptly. The merge discards
-    // this tab's partial rows — a stopped list is never imported.
-    if (stopSignal && stopSignal.kind) {
-      return { people, ended: stopSignal.kind };
-    }
-    // A closed tab stops only its own list (the user closed one of the two;
-    // the other tab keeps working). A closed WINDOW is the context itself —
-    // that stops the whole run through the shared signal.
-    if (session.page.isClosed()) {
-      if (stopSignal && session.context.isClosed()) {
-        stopSignal.kind = stopSignal.kind ?? "closed";
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let prev = -1;
+    let stable = 0;
+
+    for (let i = 0; i < COLLECT.maxScrollIterations; i++) {
+      // A challenge can appear mid-list (suspicious-activity interstitial).
+      const snapshot = await describe(session);
+      if (snapshot.looksRestricted) {
+        if (stopSignal) stopSignal.kind = stopSignal.kind ?? "restricted";
+        return { people: [], ended: "restricted" };
       }
-      return { people, ended: session.context.isClosed() ? "closed" : "tab" };
+      // The other tab saw a platform-level end (a challenge, a login
+      // redirect, a closed window): break out promptly. The merge discards
+      // this tab's partial rows — a stopped list is never imported.
+      if (stopSignal && stopSignal.kind) {
+        return { people: [], ended: stopSignal.kind };
+      }
+      // A closed tab stops only its own list (the user closed one of the two;
+      // the other tab keeps working). A closed WINDOW is the context itself —
+      // that stops the whole run through the shared signal.
+      if (session.page.isClosed()) {
+        if (stopSignal && session.context.isClosed()) {
+          stopSignal.kind = stopSignal.kind ?? "closed";
+        }
+        return { people: [], ended: session.context.isClosed() ? "closed" : "tab" };
+      }
+      let count = 0;
+      try {
+        count = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: false })).count;
+      } catch {
+        // Page mid-navigation — treat as no growth.
+      }
+      if (count >= COLLECT.maxPeople) break;
+      // Tightened scan: the known header total is the finish line — once the
+      // rendered rows reach it, stop scrolling instead of waiting out the
+      // stable-count heuristic.
+      if (expectedTotal !== null && count >= expectedTotal) break;
+      if (count === prev) {
+        stable += 1;
+        if (stable >= COLLECT.stableStops) break;
+      } else {
+        stable = 0;
+      }
+      prev = count;
+      if (Date.now() - started > COLLECT.maxListMs) break;
+      await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
+      await delay();
     }
-    let count = 0;
+
     try {
-      count = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: false })).count;
+      people = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: true })).people;
     } catch {
-      // Page mid-navigation — treat as no growth.
+      // Keep whatever the last successful check saw.
     }
-    if (count >= COLLECT.maxPeople) break;
-    if (count === prev) {
-      stable += 1;
-      if (stable >= COLLECT.stableStops) break;
-    } else {
-      stable = 0;
+
+    // Accumulate this pass's rows (a retry re-opens the dialog; rows seen in
+    // an earlier pass must not be lost when a later pass renders fewer).
+    for (const person of people) {
+      if (!seen.has(person.username)) seen.set(person.username, person);
     }
-    prev = count;
-    if (Date.now() - started > COLLECT.maxListMs) break;
-    await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
+
+    // Retry-on-short: a lazy-load stall can end a scan before the list is
+    // fully rendered. Close the dialog, re-open it, and scan again — the
+    // same gesture a person makes when the list looks truncated. A transient
+    // stall clears on the fresh pass; the rows accumulate across attempts.
+    // (A read-only rescan — the no-auto-retry invariant covers account-
+    // changing requests and restricted responses, not this.)
+    if (!isShort(seen.size) || attempt >= maxRetries) break;
+    await closeDialog(session);
     await delay();
+    const reLocated = await locate();
+    if (!reLocated.found) break; // The label vanished — a retry can't help.
+    if (!(await clickAndProbe(reLocated))) break; // The dialog would not re-open.
+    const reTitle = await session.page.evaluate(DIALOG_TITLE).catch(() => null);
+    if (dialogTitleMatches(reTitle, label) === false) {
+      await closeDialog(session); // The retry opened the wrong list — stop.
+      break;
+    }
   }
 
-  try {
-    people = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: true })).people;
-  } catch {
-    // Keep whatever the last successful check saw.
-  }
-  return { people, ended: "done" };
+  // The union of every pass (the last pass alone when no retry happened).
+  people = Array.from(seen.values()).slice(0, COLLECT.maxPeople);
+  const capturedCount = people.length;
+  const metTotal = expectedTotal === null ? null : !isShort(capturedCount);
+
+  return {
+    people,
+    ended: "done",
+    capturedCount,
+    expectedTotal,
+    metTotal,
+  };
 }
 
 /**
@@ -2164,7 +2225,9 @@ async function runCollection(session, job, args) {
     if (stop.kind) {
       return { people: [], ended: stop.kind };
     }
-    return await collectListModal(scope, job.self, label, { ...args, stop });
+    // Pass the expected total for this list (from the profile header read).
+    const expectedTotal = label === "followers" ? job.followersTotal : label === "following" ? job.followingTotal : null;
+    return await collectListModal(scope, job.self, label, { ...args, stop, expectedTotal });
   };
 
   let results;
@@ -2227,6 +2290,19 @@ async function runCollection(session, job, args) {
       job.message =
         `No profiles were recognized in the ${label} list — the list may be empty, or ` +
         "Instagram changed its layout. The export import still works in the meantime.";
+      return;
+    }
+    // The shortfall guard: `metTotal` is false when the capture fell short of
+    // the header total (beyond the 2-row slack for self-exclusion) AFTER the
+    // retry-on-short rescans inside collectListModal. A persistent shortfall
+    // is a truncated snapshot — surface it instead of importing it, the same
+    // philosophy as the zero-row error above (never persist a truncated
+    // snapshot).
+    if (result.metTotal === false) {
+      job.state = "error";
+      job.message =
+        `Captured ${result.capturedCount} of ${result.expectedTotal} ${label} — ` +
+        "the list appears incomplete. Re-collect to try again.";
       return;
     }
     job[label] = { count: result.people.length, people: result.people };

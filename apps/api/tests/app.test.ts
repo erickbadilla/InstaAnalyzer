@@ -577,9 +577,18 @@ describe("relationships", () => {
         },
       }),
     );
-    expect(compare.gained.map((g: { profileId: string }) => g.profileId)).toEqual(["ig:6"]);
-    expect(compare.lost.map((l: { profileId: string }) => l.profileId)).toEqual(["ig:5"]);
-    expect(compare.unchangedCount).toBe(3);
+    // Per kind: erin (ig:6) is a follower gain; dave (ig:5) — followed but
+    // never a follower — is a following loss, never follower movement.
+    expect(
+      compare.followers.gained.map((g: { profileId: string }) => g.profileId),
+    ).toEqual(["ig:6"]);
+    expect(compare.followers.lost).toHaveLength(0);
+    expect(compare.following.gained).toHaveLength(0);
+    expect(
+      compare.following.lost.map((l: { profileId: string }) => l.profileId),
+    ).toEqual(["ig:5"]);
+    expect(compare.followers.unchangedCount).toBe(3);
+    expect(compare.following.unchangedCount).toBe(1);
   });
 
   test("deletes a snapshot", async () => {

@@ -54,6 +54,25 @@ data.
 - **THEN** an immutable snapshot (follower/following sets, source, `captured_at`) is stored
   and prior snapshots are never mutated
 
+### Requirement: Complete-capture validation
+
+Each collected list SHALL be validated against the header total the profile shows for it
+(when that total was read). A scan that ends short SHALL be retried by re-opening the list
+(the rows seen across passes accumulate); if the capture is still short after the retries,
+the run SHALL report the list as incomplete and SHALL NOT persist a truncated snapshot.
+A short capture is never silently imported — the same philosophy as a zero-row list.
+
+#### Scenario: Lazy-load stall ends a scan short
+
+- **WHEN** a list scan stops before the header total (a lazy-load stall)
+- **THEN** the agent re-opens the list and scans again, accumulating the rows seen
+
+#### Scenario: Persistent shortfall
+
+- **WHEN** the capture is still short of the header total after the retries
+- **THEN** the collect reports "Captured X of Y <list> — the list appears incomplete" and
+  no snapshot is stored
+
 ### Requirement: Challenge-stopped
 
 A challenge or restriction during collect SHALL hard-stop the run; the user resolves it and

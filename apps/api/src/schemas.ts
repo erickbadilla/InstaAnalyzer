@@ -355,12 +355,19 @@ export const comparedProfileRowSchema = t.Object({
 });
 export type ComparedProfileRowDto = Static<typeof comparedProfileRowSchema>;
 
-export const compareSnapshotsResultSchema = t.Object({
-  older: snapshotSchema,
-  newer: snapshotSchema,
+/** Gained/lost membership for ONE relationship direction (per-kind, never merged). */
+export const comparedKindDiffSchema = t.Object({
   gained: t.Array(comparedProfileRowSchema),
   lost: t.Array(comparedProfileRowSchema),
   unchangedCount: t.Number(),
+});
+export type ComparedKindDiffDto = Static<typeof comparedKindDiffSchema>;
+
+export const compareSnapshotsResultSchema = t.Object({
+  older: snapshotSchema,
+  newer: snapshotSchema,
+  followers: comparedKindDiffSchema,
+  following: comparedKindDiffSchema,
 });
 export type CompareSnapshotsResultDto = Static<typeof compareSnapshotsResultSchema>;
 

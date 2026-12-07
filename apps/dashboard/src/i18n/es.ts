@@ -324,8 +324,6 @@ export const es: Record<MsgKey, string> = {
   "snap.source.manual": "Manual",
   "snap.pickOlder": "Instantánea antigua",
   "snap.pickNewer": "Instantánea nueva",
-  "snap.gained": "Ganados",
-  "snap.lost": "Perdidos",
   "snap.unchanged": "{count} sin cambios",
   "snap.deleteSnapshot": "Eliminar instantánea",
   "snap.deleteBody":

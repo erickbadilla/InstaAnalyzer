@@ -27,6 +27,7 @@ export type {
   MovementProfileRowDto,
   MovementTrendPointDto,
   ComparedProfileRowDto,
+  ComparedKindDiffDto,
   CompareSnapshotsResultDto,
   ErrorDto,
   FollowerMovementDto,

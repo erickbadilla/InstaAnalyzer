@@ -9,6 +9,7 @@ import type {
   RelationshipAnalysis,
   RelationshipEntry,
   RelationshipSnapshot,
+  SnapshotDiff,
 } from "@instaanalyzer/domain";
 
 import { ApplicationError } from "../errors";
@@ -161,17 +162,36 @@ export class ListRelationshipViewUseCase {
 }
 
 /**
+ * profileId → username-at-capture for one relationship direction. A POSITIVE
+ * filter: only the requested kind is kept, so `close_friend` / `blocked`
+ * (orthogonal platform state) and the other direction never fold in.
+ */
+function kindMembershipMap(
+  entries: readonly RelationshipEntry[],
+  kind: "follower" | "following",
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.kind === kind) map.set(entry.profileId, entry.username);
+  }
+  return map;
+}
+
+/**
  * Compares two snapshots of the same account, reporting gained/lost
  * memberships (spec §2: "identify followers gained or lost between
  * snapshots") by profile id — rename-stable when a platform id exists, so a
  * username change never appears as movement.
  *
- * The comparison spans *both* relationship lists (followers ∪ following):
- * a diff that ignored the following side would show "nothing changed" for
- * exports where the only movement was the user's own unfollows. Every
- * follower gain/loss the spec requires is reported, plus following-side
- * movement, which the snapshot-comparison screen presents as plain
- * "Gained" / "Lost".
+ * The diff is computed **per kind** — followers and following separately,
+ * never over a merged followers ∪ following set (the same rule as the
+ * movement view, ADR 0016 / spec §11.5.1). A merged diff reports a
+ * following-side change — e.g. the account stopped following someone who was
+ * never its follower — as undifferentiated "lost", which reads as losing a
+ * follower. Per-kind keeps the two directions honest: a person is follower
+ * movement only in the followers diff and following movement only in the
+ * following diff. `close_friend` and `blocked` entries are orthogonal
+ * platform state and appear in neither.
  */
 export interface CompareSnapshotsCommand {
   readonly accountId: string;
@@ -188,12 +208,20 @@ export interface ComparedProfileRow {
   readonly usernameInNewer: string | null;
 }
 
-export interface CompareSnapshotsResult {
-  readonly older: RelationshipSnapshot;
-  readonly newer: RelationshipSnapshot;
+/** Gained/lost membership for ONE relationship direction between two snapshots. */
+export interface ComparedKindDiff {
   readonly gained: ComparedProfileRow[];
   readonly lost: ComparedProfileRow[];
   readonly unchangedCount: number;
+}
+
+export interface CompareSnapshotsResult {
+  readonly older: RelationshipSnapshot;
+  readonly newer: RelationshipSnapshot;
+  /** Follower-direction movement — who started/stopped following the account. */
+  readonly followers: ComparedKindDiff;
+  /** Following-direction movement — whom the account started/stopped following. */
+  readonly following: ComparedKindDiff;
 }
 
 export class CompareSnapshotsUseCase {
@@ -233,27 +261,26 @@ export class CompareSnapshotsUseCase {
     const canonical = canonicalizeEntryIds([...rawNewerEntries, ...rawOlderEntries]);
     const newerEntries = canonical.filter((e) => e.snapshotId === newer.id);
     const olderEntries = canonical.filter((e) => e.snapshotId === older.id);
-    const olderMap = new Map<string, string>();
-    const newerMap = new Map<string, string>();
-    for (const entry of olderEntries) {
-      // The comparison spans followers ∪ following; `close_friend` (the
-      // export's CF people page) and `blocked` (the blocked-accounts page
-      // capture, ADR 0023) are orthogonal platform state and must not
-      // appear as movement here. Positive filters for the same reason as
-      // buildAnalysis: no future kind may leak in.
-      if (entry.kind === "follower" || entry.kind === "following") {
-        olderMap.set(entry.profileId, entry.username);
-      }
-    }
-    for (const entry of newerEntries) {
-      if (entry.kind === "follower" || entry.kind === "following") {
-        newerMap.set(entry.profileId, entry.username);
-      }
-    }
 
-    const diff = diffSnapshots(olderMap, newerMap);
+    // Per-kind membership maps — the two directions are diffed separately and
+    // never merged (see the class doc). Positive filters keep `close_friend` /
+    // `blocked` out, exactly as buildAnalysis does.
+    const olderFollowers = kindMembershipMap(olderEntries, "follower");
+    const newerFollowers = kindMembershipMap(newerEntries, "follower");
+    const olderFollowing = kindMembershipMap(olderEntries, "following");
+    const newerFollowing = kindMembershipMap(newerEntries, "following");
 
-    const allIds = [...new Set([...diff.gained, ...diff.lost])];
+    const followerDiff = diffSnapshots(olderFollowers, newerFollowers);
+    const followingDiff = diffSnapshots(olderFollowing, newerFollowing);
+
+    const allIds = [
+      ...new Set([
+        ...followerDiff.gained,
+        ...followerDiff.lost,
+        ...followingDiff.gained,
+        ...followingDiff.lost,
+      ]),
+    ];
     const profiles =
       allIds.length > 0
         ? await this.profiles.getByIds(allIds)
@@ -274,12 +301,21 @@ export class CompareSnapshotsUseCase {
       };
     };
 
-    return {
-      older,
-      newer,
+    const kindDiff = (
+      diff: SnapshotDiff,
+      olderMap: ReadonlyMap<string, string>,
+      newerMap: ReadonlyMap<string, string>,
+    ): ComparedKindDiff => ({
       gained: diff.gained.map((id) => row(id, olderMap.get(id) ?? null, newerMap.get(id) ?? null)),
       lost: diff.lost.map((id) => row(id, olderMap.get(id) ?? null, newerMap.get(id) ?? null)),
       unchangedCount: diff.unchanged.length,
+    });
+
+    return {
+      older,
+      newer,
+      followers: kindDiff(followerDiff, olderFollowers, newerFollowers),
+      following: kindDiff(followingDiff, olderFollowing, newerFollowing),
     };
   }
 }
