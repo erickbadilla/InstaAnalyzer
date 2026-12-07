@@ -9,7 +9,7 @@ The agent's selectors are written against a *live census*, never imagination.
 When a feature needs a page not yet covered (or a covered page that started
 failing), probe first, record, then implement.
 
-## 0. Invariants (spec §10/§16 — never relaxed, even for a "quick look")
+## 0. Invariants (specs `auth-sessions` + `browser-agent` — never relaxed, even for a "quick look")
 
 - **Authentication is the user's manual act** in the visible window. The probe
   never enters or touches a password, a cookie, or storage state — it launches

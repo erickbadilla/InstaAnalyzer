@@ -1,5 +1,12 @@
 # InstaAnalyzer — Complete Implementation Specification
 
+> **⚠️ SUPERSEDED (2026-12-07) — FROZEN HISTORICAL ARCHIVE.**
+> The living requirements now live in per-capability specs under
+> `openspec/specs/<capability>/spec.md`, managed with the OpenSpec workflow (see
+> `docs/README.md`). **This file is frozen — do not update it.** `§N` citations in ADRs
+> and older docs resolve here. For current truth, read the capability specs and
+> `CLAUDE.md`, not this file.
+
 ## 1. Role and Mission
 
 Act as a **Principal Software Engineer, Software Architect, Security Engineer, and Full-Stack TypeScript Expert** with extensive experience in:

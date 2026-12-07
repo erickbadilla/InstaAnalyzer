@@ -213,17 +213,19 @@ packages/shared    Ids and time helpers
 
 ## Security and design notes
 
-- [Specification](docs/spec.md) — the numbered requirements document (§10 auth, §12.5 verification,
-  §16 browser are the security-critical ones).
+- [Documentation map](docs/README.md) — the index: current requirements live in per-capability
+  OpenSpec specs (`openspec/specs/`) and pending work in `openspec/changes/`. The original numbered
+  [specification](docs/spec.md) (§10 auth, §12.5 verification, §16 browser are the security-critical
+  ones) is a **frozen historical archive**, kept so `§N` citations in ADRs still resolve.
 - [Security review (Phase 9)](docs/security/review.md) — the full analysis: loopback hardening,
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 21 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 23 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
-  operations, distribution (ADR 0012/0019), Close Friends lists, on-demand follower movement,
-  the removal of the official-export import (ADR 0017), the product rename (ADR 0018), and the
-  license (ADR 0021).
+  operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
+  the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
+  license (ADR 0021), the removal of post audience (ADR 0022), and block/unblock (ADR 0023).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

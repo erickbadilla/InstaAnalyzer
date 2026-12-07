@@ -8,14 +8,24 @@ never a port) that drives a *visible* Chromium in the user's own session. Hexago
 architecture (`packages/` → domain/application; `apps/` → cli/api/dashboard). Git repo
 (branch `main`); releases are tagged `v*` and published to repo releases.
 
-This file is the orientation map for every coding session, and `docs/` carries the
-durable detail. **Keep them current in the same session as the change that makes
-them stale** — the `doc-sync` skill (`.claude/skills/doc-sync/`) maps each change
-type to its home document; invoke it after any non-trivial change. Local
-skills there: `plan` (write a resumable plan file to `docs/plans/` BEFORE
-starting multi-step work), `doc-sync` (keep docs consistent), `verify`
-(targeted checks, then the full gate), `live-probe` (safe investigation of
-live Instagram DOM before writing agent selectors).
+This file is the orientation map for every coding session; `docs/README.md` is the
+full documentation index. The repo is developed **AI-first with OpenSpec**: current
+requirements live in small per-capability specs (`openspec/specs/<capability>/`), and
+pending work lives as change proposals (`openspec/changes/`). **Keep docs current in
+the same session as the change that makes them stale** — the `doc-sync` skill maps each
+change type to its home document; invoke it after any non-trivial change. Local skills:
+`doc-sync`, `verify`, `live-probe`, plus the OpenSpec workflow skills (`/openspec-propose`,
+`/openspec-apply-change`, `/openspec-archive-change`).
+
+## Start of session
+
+1. **Pending work** — `bunx openspec list --changes`: what's proposed and in flight. If
+   resuming, read that change's `openspec/changes/<name>/tasks.md` (Resume notes first).
+2. **Current requirements** — read `openspec/specs/<capability>/spec.md` for your area
+   (`bunx openspec list --specs` for the inventory). **Never** the frozen `docs/spec.md`.
+3. **Decisions & live-DOM facts** — `docs/adr/` (index `docs/adr/README.md`) and the
+   `playwright-agent.mjs` file header.
+4. Then the area table below.
 
 ## The gate (run after any code change, from the repo root)
 
@@ -72,67 +82,35 @@ Chromium is absent).
 
 | Area | Start here |
 | --- | --- |
-| Product requirements | `docs/spec.md` (numbered; §10 auth, §12.5 verification, §16 browser are the security-critical ones) |
+| Current requirements | `openspec/specs/<capability>/spec.md` (per-capability; `bunx openspec list --specs`) — **not** the frozen `docs/spec.md` |
+| Pending work (what to develop next) | `openspec/changes/` (`bunx openspec list --changes`; propose → apply → archive) |
 | Why a decision was made | `docs/adr/` — index in `docs/adr/README.md` |
 | System shape (processes, layers, data model, state machines) | `docs/architecture/README.md` |
 | What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
 | Security analysis (threat model, accepted risks) | `docs/security/review.md` |
-| In-flight work plans (resumable after a failed session) | `docs/plans/README.md` (index; the `plan` skill writes these) |
+| Full documentation index | `docs/README.md` |
 | **Browser automation** | **`packages/infrastructure/src/browser/playwright-agent.mjs` — its file header is the map: live-DOM census (2026-11-18/19/20/22), hydration races, trusted-click mechanics, probe rationale. Read it before touching any agent code.** |
 
-## Feature status (what exists, and how each runs)
+## Module status (what exists; the detail lives in the capability spec)
 
-- **Collect** — the sole data path (the official-export import was removed 2026-12-01, ADR 0017):
-  the two lists are read in **two parallel tabs** of the same visible window (one per list);
-  read-only, human-paced, challenge-stopped. Without Chromium the app has no data path
-  (a clear unavailable state, not a fallback).
-- **Unfollow / remove-follower** — *supervised* visible-browser runs (ADR 0013). Unfollow items
-  reach their profile through the **global search box** (type username, click the exact result —
-  client-side route, no per-item document reload) and fall back to the direct profile URL when the
-  box or an exact match is unavailable; the landed page is identity-verified before the toggle is
-  touched (ADR 0013 amendment 2026-11-20).
-- **Story exclusion** (`hideStory`, on the "Hide story from" page) — supervised (ADR 0013).
-- **Story inclusion** (`includeStory`, `SHOW_STORY_TO_*`) — the hidden list's
-  **complement** (ADR 0014): hides *every* follower, un-hides the list members.
-  Global (all future stories), followers-only, a whole-list idempotent/resumable pass;
-  a resumed run must carry the COMPLETE whitelist.
-- **Post audience** — *removed 2026-12-06* (ADR 0022): Instagram has no per-person
-  audience control for existing posts/Reels, so `PREPARE_POST_AUDIENCE` and the
-  `post_audience` list kind were deleted (migration v4 removes legacy data); every
-  remaining operation type is supervised, and no route returns 501 anymore.
-- **Close Friends lists** — *implemented* (spec §13.5; ADR 0015, census gate passed
-  2026-11-22): multiple named lists per account (the editor's picker, select-all, and
-  remove-all; a "current Close Friends (latest snapshot)" seed source; the 5,000 platform cap
-  refused, never truncated); the picker's pool is the people the account **follows** (user
-  decision 2026-11-22 — the web page is a following-checklist with a hard 200-row render cap;
-  one-way follows are badged, one-way followers cannot be picked); applying one is a
-  supervised, resumable run that reconciles Instagram's single global Close Friends list to
-  exactly its members on `/accounts/close_friends/` (un-rendered targets via the panel's
-  global search, exact-match rule). The story-inclusion mechanics (ADR 0014) are its template.
-- **Follower movement** (spec §11.5; ADR 0016) — *derived on demand, never stored*: the diff
-  of the two most recent snapshots, computed per kind (a lost follower is reported even
-  when still followed — the merged compare hides it); a dashboard card (headline,
-  staleness-labeled, four-way breakdown, bridge actions, compact trend) plus a `/movement`
-  screen (full trend, paged per-kind lists); the bridge *prepares* `UNFOLLOW_ACCOUNT`
-  (lost followers still followed) / `REMOVE_FOLLOWER` (gained followers not followed back)
-  — execution is the existing supervised run (ADR 0013). No new tables, no new operation
-  types.
-- **Block / unblock** — *implemented* (spec §12.6/§12.7; ADR 0023, census gate passed
-  2026-12-07): batch **block** of collected followers/following **plus free-text usernames**
-  (profile ⋯ menu, the "Block"/"Unblock" item as the state oracle) and batch **unblock** of the
-  stored blocked list — both supervised per-item runs on the ADR 0013 pattern. The blocked list
-  is collected as the **third channel of the full collect** (snapshot kind `blocked`; never
-  folded into views/movement; a targeted `lists` run never carries it). Unblock executes
-  against the **live** blocked-accounts page (the stored list is only the picker's cache);
-  block is the most destructive action in the product — consent discloses the both-ways
-  severance. Live-verified 2026-12-07 (supervised round-trip against a real profile, every step
-  read back + `externally_verified`): **no confirm dialog was observed in either direction — the
-  ⋯ menu's "Block" and the row's "Unblock" each commit directly on click** (the fingerprint-gated
-  dialog machinery stays as a safety net; a matched button's text is now recorded in the item
-  result). The ⋯ anchor's tag varies by page variant (`button` vs `div[role='button']`) — anchor
-  queries must match both.
+| Module | Status | Spec | ADR |
+| --- | --- | --- | --- |
+| Collect (followers / following / blocked) | implemented | `openspec/specs/data-collection/` | 0017 |
+| Analytics (views, relationship calcs) | implemented | `openspec/specs/analytics/` | — |
+| Follower movement | implemented | `openspec/specs/follower-movement/` | 0016 |
+| Unfollow / remove-follower | implemented | `openspec/specs/unfollow/` | 0013 |
+| Story exclusion (`hideStory`) | implemented | `openspec/specs/story-privacy/` | 0013 |
+| Story inclusion (`includeStory`) | implemented | `openspec/specs/story-privacy/` | 0014 |
+| Close Friends lists | implemented | `openspec/specs/close-friends/` | 0015 |
+| Block / unblock | implemented | `openspec/specs/block-unblock/` | 0023 |
+| Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
+| Post audience | **removed** 2026-12-06 | — | 0022 |
 
-## Security invariants (never break these — spec §10/§16, ADR 0009/0010)
+Pending work is not a module state — it lives in `openspec/changes/` (`bunx openspec list
+--changes`). The `doc-sync` skill adds a `pending` row (linked to its change) when a module
+is proposed.
+
+## Security invariants (never break these — specs `auth-sessions` + `browser-agent` + `api-security`; ADR 0009/0010)
 
 - Never collect or enter passwords; authentication is the user's manual act in the
   visible window. No stealth, no device spoofing, no proxy rotation, no remote-debug.
