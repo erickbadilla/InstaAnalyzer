@@ -357,6 +357,12 @@ interface FixtureRowOptions {
    * opened and recover.
    */
   crossClickOnce?: boolean;
+  /**
+   * CAPPED LAZY LOAD: the lazy modal stops loading rows after `loadCap` rows
+   * even if the list has more — simulating a lazy-load stall where the list
+   * never reaches the header total. Used to test the collection shortfall guard.
+   */
+  loadCap?: number;
 }
 
 /**
@@ -392,6 +398,7 @@ function profileFixture(
       onConfirm: extra.onConfirm ?? base.onConfirm ?? "removeRow",
       noButton: extra.noButton ?? base.noButton ?? [],
       lazy: extra.lazy ?? base.lazy ?? false,
+      loadCap: extra.loadCap ?? base.loadCap ?? null,
     });
   return `<!doctype html><html><head><title>Fixture Profile</title></head>
 <body>
@@ -489,8 +496,13 @@ function profileFixture(
     }
     render();
     d.addEventListener("scroll", () => {
-      if (o.lazy && loaded < all.length) {
-        loaded = Math.min(all.length, loaded + 2);
+      // CAPPED LAZY LOAD: if loadCap is set (a number), stop loading at that
+      // count even if the list has more — simulates a lazy-load stall. The
+      // serialized value is null when unset (Math.min(null, n) coerces to 0,
+      // so the != null check is load-bearing here).
+      const maxLoad = o.loadCap != null ? Math.min(o.loadCap, all.length) : all.length;
+      if (o.lazy && loaded < maxLoad) {
+        loaded = Math.min(maxLoad, loaded + 2);
         render();
       }
     });
@@ -557,6 +569,7 @@ if (chromiumInstalled) {
     let deferredProfileUrl = "";
     let ghostProfileUrl = "";
     let nostatsProfileUrl = "";
+    let stallProfileUrl = "";
     let loginUrl = "";
     let challengeUrl = "";
     let homeUrl = "";
@@ -633,10 +646,25 @@ if (chromiumInstalled) {
           { textState: true, lazy: true, ghostStats: true },
         ),
       );
+      await writeFile(
+        join(root, "profile-stall.html"),
+        // Following list has 10 rows but lazy-load caps at 6 — simulates the
+        // lazy-load stall where the list never reaches the header total.
+        // The followers list loads normally (5 rows after excluding "me").
+        profileFixture(
+          "me",
+          {
+            followers: ["me", "a", "b", "c", "d"],
+            following: ["x", "y", "z", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+          },
+          { textState: true, lazy: true, loadCap: 6 },
+        ),
+      );
       profileUrl = `file://${join(root, "profile.html")}`;
       deferredProfileUrl = `file://${join(root, "profile-deferred.html")}`;
       ghostProfileUrl = `file://${join(root, "profile-ghost.html")}`;
       nostatsProfileUrl = `file://${join(root, "profile-nostats.html")}`;
+      stallProfileUrl = `file://${join(root, "profile-stall.html")}`;
       loginUrl = `file://${join(root, "login.html")}`;
       challengeUrl = `file://${join(root, "challenge.html")}`;
       homeUrl = `file://${join(root, "home.html")}`;
@@ -1011,6 +1039,38 @@ if (chromiumInstalled) {
         await ghostSession.dispose();
       }
     }, 60_000);
+
+    test("a lazy-load stall that cannot reach the header total reports incomplete", async () => {
+      // The collection shortfall guard: if the scan completes but captures
+      // fewer rows than the expected total (after retries), the job errors
+      // with a clear message rather than importing a truncated snapshot.
+      // The following list has 13 rows but the lazy modal caps at 6 — the
+      // agent retries but the cap prevents reaching the total.
+      const stallSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-stall"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl: stallProfileUrl },
+        collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
+      });
+      try {
+        await stallSession.launch("acc-s");
+        let status = await stallSession.collectRelationships("acc-s");
+        const deadline = Date.now() + 60_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          status = await stallSession.collectStatus("acc-s");
+        }
+        // The job should error with an incomplete-list message.
+        expect(status.state).toBe("error");
+        expect(status.message ?? "").toMatch(/appears incomplete/i);
+        expect(status.message ?? "").toMatch(/Re-collect/i);
+      } finally {
+        await stallSession.dispose();
+      }
+    }, 90_000);
   });
 }
 

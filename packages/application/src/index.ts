@@ -87,6 +87,7 @@ export type {
 export type {
   CompareSnapshotsCommand,
   CompareSnapshotsResult,
+  ComparedKindDiff,
   ComparedProfileRow,
   ListRelationshipViewCommand,
   ListRelationshipViewResult,

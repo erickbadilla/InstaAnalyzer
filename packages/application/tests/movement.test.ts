@@ -155,18 +155,24 @@ describe("GetFollowerMovementUseCase", () => {
     expect(movement.following.lost).toHaveLength(0);
     expect(movement.following.gained.map((r) => r.profileId)).toEqual(["ig:8"]);
 
-    // The merged compare of the same pair hides exactly this: bob is in both
-    // snapshots' merged set (via following), so it reads "unchanged".
-    const merged = await new CompareSnapshotsUseCase(
+    // The snapshot compare is per-kind too, so it reports the same loss the
+    // movement use case does: bob left the followers list even though he is
+    // still in the following list. (The legacy merged compare masked this —
+    // bob sat in both snapshots' merged set via following and read
+    // "unchanged".)
+    const compared = await new CompareSnapshotsUseCase(
       ctx.accounts,
       ctx.snapshots,
       ctx.profiles,
     ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
-    expect(merged.lost.map((r) => r.profileId)).toEqual([]);
-    // Bob (ig:2) is in both snapshots' merged set, so the merged compare
-    // counts him as unchanged — it has no per-kind view to report the loss.
-    expect(merged.gained.map((r) => r.profileId)).not.toContain("ig:2");
-    expect(merged.unchangedCount).toBeGreaterThan(0);
+    expect(compared.followers.lost.map((r) => r.profileId)).toEqual(["ig:2"]);
+    expect(compared.followers.gained.map((r) => r.profileId).sort()).toEqual(["ig:5", "ig:8"]);
+    expect(compared.followers.unchangedCount).toBe(2); // alice, carol
+    // Following side: frank joined, nobody left (bob is still followed, just
+    // renamed — a rename is not movement).
+    expect(compared.following.lost).toHaveLength(0);
+    expect(compared.following.gained.map((r) => r.profileId)).toEqual(["ig:8"]);
+    expect(compared.following.unchangedCount).toBe(3); // bob, carol, dave
   });
 
   test("a rename never reads as movement, and rows prefer the current profile", async () => {

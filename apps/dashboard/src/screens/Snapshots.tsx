@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ComparedProfileRowDto } from "@instaanalyzer/api";
+import type { ComparedKindDiffDto, ComparedProfileRowDto } from "@instaanalyzer/api";
 import type { SnapshotSource } from "../lib/types";
 
 import { ApiError } from "../lib/api";
@@ -111,13 +111,23 @@ export function Snapshots() {
               {t("common.capturedAt", { when: formatDateTime(result.newer.capturedAt, language) })}
             </span>
           }
-          actions={
-            <Badge tone="neutral">{t("snap.unchanged", { count: result.unchangedCount })}</Badge>
-          }
         >
-          <div className="grid grid-2">
-            <ProfileList title={`+ ${t("snap.gained")}`} rows={result.gained} empty="+ —" />
-            <ProfileList title={`− ${t("snap.lost")}`} rows={result.lost} empty="− —" />
+          {/* Per kind — followers and following are diffed and presented
+              separately, never merged: a following-side change must never read
+              as follower movement (the API returns the two directions apart). */}
+          <div className="stack">
+            <KindCompareSection
+              title={t("movement.tab.follower")}
+              diff={result.followers}
+              gainedLabel={t("movement.newFollowers")}
+              lostLabel={t("movement.lostFollowers")}
+            />
+            <KindCompareSection
+              title={t("movement.tab.following")}
+              diff={result.following}
+              gainedLabel={t("movement.newFollows")}
+              lostLabel={t("movement.unfollows")}
+            />
           </div>
         </Card>
       ) : null}
@@ -245,6 +255,38 @@ export function Snapshots() {
         ) : null}
       </Modal>
     </div>
+  );
+}
+
+/**
+ * One relationship direction of a snapshot compare: a labelled gained/lost
+ * pair plus that direction's unchanged count. The two directions are rendered
+ * as separate sections so a following-side change can never be misread as
+ * follower movement.
+ */
+function KindCompareSection({
+  title,
+  diff,
+  gainedLabel,
+  lostLabel,
+}: {
+  title: string;
+  diff: ComparedKindDiffDto;
+  gainedLabel: string;
+  lostLabel: string;
+}) {
+  const t = useT();
+  return (
+    <section>
+      <div className="row spread" style={{ alignItems: "center", marginBottom: 8 }}>
+        <h3 style={{ margin: 0 }}>{title}</h3>
+        <Badge tone="neutral">{t("snap.unchanged", { count: diff.unchangedCount })}</Badge>
+      </div>
+      <div className="grid grid-2">
+        <ProfileList title={`+ ${gainedLabel}`} rows={diff.gained} empty="+ —" />
+        <ProfileList title={`− ${lostLabel}`} rows={diff.lost} empty="− —" />
+      </div>
+    </section>
   );
 }
 

@@ -163,3 +163,72 @@ test("compare sends the same request when the older row is clicked first", async
   expect(body.olderSnapshotId).toBe("snap-old");
   expect(body.newerSnapshotId).toBe("snap-new");
 });
+
+/**
+ * The compare result is per kind: the API returns `followers` and `following`
+ * diffs separately (never a merged gained/lost), and the screen must render
+ * them as two labelled sections. A following-only person who left the
+ * following list must appear under *following* — never as follower movement.
+ */
+test("compare renders follower and following movement as separate kinds", async () => {
+  useUiStore.getState().setLanguage("en");
+  const compareResult = {
+    older: OLDER,
+    newer: NEWER,
+    followers: {
+      gained: [
+        {
+          profileId: "ig:6",
+          username: "erin",
+          displayName: null,
+          usernameInOlder: null,
+          usernameInNewer: "erin",
+        },
+      ],
+      lost: [],
+      unchangedCount: 3,
+    },
+    following: {
+      gained: [],
+      lost: [
+        {
+          profileId: "ig:5",
+          username: "dave",
+          displayName: null,
+          usernameInOlder: "dave",
+          usernameInNewer: null,
+        },
+      ],
+      unchangedCount: 1,
+    },
+  };
+  const { restore } = installFetchMock((url, method) => {
+    if (method === "GET" && url.pathname === "/api/snapshots") return json(200, [NEWER, OLDER]);
+    if (method === "POST" && url.pathname === "/api/snapshots/compare") return json(200, compareResult);
+    return json(500, {
+      error: { code: "UNMOCKED", message: `No mock for ${method} ${url.pathname}` },
+    });
+  });
+  restoreFetch = restore;
+
+  renderWithClient(<Snapshots />);
+
+  const boxes = await screen.findAllByRole("checkbox");
+  fireEvent.click(boxes[0]!);
+  fireEvent.click(boxes[1]!);
+  fireEvent.click(screen.getByRole("button", { name: /compare/i }));
+
+  // Both kind sections render with the movement terminology. The gained/lost
+  // list titles are sign-prefixed ("+ New followers", "− Lost followers", …),
+  // so match on the label substring.
+  await screen.findByText(/New followers/);
+  expect(screen.getByText(/Lost followers/)).toBeDefined();
+  expect(screen.getByText(/New follows/)).toBeDefined();
+  expect(screen.getByText(/Unfollows/)).toBeDefined();
+  // The gained follower and the following-loss each render under their kind.
+  expect(screen.getByText("@erin")).toBeDefined();
+  expect(screen.getByText("@dave")).toBeDefined();
+  // Per-kind unchanged counts.
+  expect(screen.getByText("3 unchanged")).toBeDefined();
+  expect(screen.getByText("1 unchanged")).toBeDefined();
+});

@@ -322,8 +322,6 @@ export const en = {
   "snap.source.manual": "Manual",
   "snap.pickOlder": "Older snapshot",
   "snap.pickNewer": "Newer snapshot",
-  "snap.gained": "Gained",
-  "snap.lost": "Lost",
   "snap.unchanged": "{count} unchanged",
   "snap.deleteSnapshot": "Delete snapshot",
   "snap.deleteBody": "Snapshots are the source of your analytics. Deleting cannot be undone.",

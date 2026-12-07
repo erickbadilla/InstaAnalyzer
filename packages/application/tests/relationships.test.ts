@@ -272,9 +272,14 @@ describe("Close Friends entries stay out of relationship analytics (ADR 0015)", 
       ctx.snapshots,
       ctx.profiles,
     ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
-    expect(result.gained).toHaveLength(0);
-    expect(result.lost).toHaveLength(0);
-    expect(result.unchangedCount).toBe(4); // alice, bob, carol, dave
+    // No movement in either direction; the extra list kind (close_friend /
+    // blocked) is orthogonal platform state and is excluded from both.
+    expect(result.followers.gained).toHaveLength(0);
+    expect(result.followers.lost).toHaveLength(0);
+    expect(result.followers.unchangedCount).toBe(3);
+    expect(result.following.gained).toHaveLength(0);
+    expect(result.following.lost).toHaveLength(0);
+    expect(result.following.unchangedCount).toBe(3);
   });
 });
 
@@ -352,9 +357,14 @@ describe("Blocked entries stay out of relationship analytics (ADR 0023)", () => 
       ctx.snapshots,
       ctx.profiles,
     ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
-    expect(result.gained).toHaveLength(0);
-    expect(result.lost).toHaveLength(0);
-    expect(result.unchangedCount).toBe(4); // alice, bob, carol, dave
+    // No movement in either direction; the extra list kind (close_friend /
+    // blocked) is orthogonal platform state and is excluded from both.
+    expect(result.followers.gained).toHaveLength(0);
+    expect(result.followers.lost).toHaveLength(0);
+    expect(result.followers.unchangedCount).toBe(3);
+    expect(result.following.gained).toHaveLength(0);
+    expect(result.following.lost).toHaveLength(0);
+    expect(result.following.unchangedCount).toBe(3);
   });
 });
 
@@ -400,11 +410,16 @@ describe("CompareSnapshotsUseCase", () => {
       olderSnapshotId: "snap1",
       newerSnapshotId: "snap2",
     });
-    // The diff spans both lists: alice lost, eve gained; bob/carol/dave
-    // unchanged (bob's rename is not movement, and dave is followed in both).
-    expect(result.lost.map((r) => r.profileId)).toEqual(["ig:1"]);
-    expect(result.gained.map((r) => r.profileId)).toEqual(["ig:5"]);
-    expect(result.unchangedCount).toBe(3);
+    // Per kind: alice left the FOLLOWERS list and eve joined it; the following
+    // list is unchanged (bob's rename is not movement, dave is followed in
+    // both). bob/carol are the unchanged followers; bob/carol/dave the
+    // unchanged follows.
+    expect(result.followers.lost.map((r) => r.profileId)).toEqual(["ig:1"]);
+    expect(result.followers.gained.map((r) => r.profileId)).toEqual(["ig:5"]);
+    expect(result.followers.unchangedCount).toBe(2);
+    expect(result.following.gained).toHaveLength(0);
+    expect(result.following.lost).toHaveLength(0);
+    expect(result.following.unchangedCount).toBe(3);
   });
 
   test("a mixed-source pair (export then collect) does not read shared people as movement", async () => {
@@ -440,11 +455,56 @@ describe("CompareSnapshotsUseCase", () => {
       ctx.snapshots,
       ctx.profiles,
     ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
-    // All four shared people reconcile to their stable ids and are unchanged:
-    // none appears as gained or lost.
-    expect(result.gained).toHaveLength(0);
-    expect(result.lost).toHaveLength(0);
-    expect(result.unchangedCount).toBe(4);
+    // All four shared people reconcile to their stable ids and are unchanged
+    // in BOTH directions: none appears as gained or lost in either kind.
+    expect(result.followers.gained).toHaveLength(0);
+    expect(result.followers.lost).toHaveLength(0);
+    expect(result.followers.unchangedCount).toBe(3);
+    expect(result.following.gained).toHaveLength(0);
+    expect(result.following.lost).toHaveLength(0);
+    expect(result.following.unchangedCount).toBe(3);
+  });
+
+  test("a following-only person leaving the following list is never follower movement", async () => {
+    // The merged-compare bug this replaces: dave is someone the account
+    // FOLLOWS but who never followed back (following-only in snap1). When he
+    // leaves the following list, a merged followers ∪ following diff reports
+    // him as undifferentiated "lost" — which reads as losing a follower.
+    // Per kind, he can only ever be FOLLOWING movement.
+    const ctx = relationshipContext();
+    const snap2 = {
+      id: "snap2",
+      accountId: "acc1",
+      source: "instagram_export" as const,
+      sourceLabel: "data2.zip",
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 3,
+      followingCount: 2,
+      createdAt: "2026-02-01T00:00:00.000Z",
+    };
+    ctx.snapshots.create(snap2);
+    // dave (ig:4) — following-only — is gone; the followers are untouched.
+    ctx.snapshots.insertEntries("snap2", [
+      { snapshotId: "snap2", profileId: "ig:1", username: "alice", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:2", username: "bob", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:3", username: "carol", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:2", username: "bob", kind: "following" },
+      { snapshotId: "snap2", profileId: "ig:3", username: "carol", kind: "following" },
+    ]);
+
+    const result = await new CompareSnapshotsUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+      ctx.profiles,
+    ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
+    // dave is NOT follower movement — he was never a follower.
+    expect(result.followers.gained).toHaveLength(0);
+    expect(result.followers.lost).toHaveLength(0);
+    expect(result.followers.unchangedCount).toBe(3);
+    // He is following movement, and only there.
+    expect(result.following.lost.map((r) => r.profileId)).toEqual(["ig:4"]);
+    expect(result.following.gained).toHaveLength(0);
+    expect(result.following.unchangedCount).toBe(2);
   });
 
   test("rejects snapshots of different accounts", async () => {
