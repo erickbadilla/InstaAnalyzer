@@ -44,3 +44,12 @@ export {
 
 export { resolveAppDataDir, ensureAppDataLayout, pathExists } from "./filesystem/app-data";
 export type { AppDataLayout } from "./filesystem/app-data";
+
+export {
+  embeddedAssetDir,
+  embeddedAssetPath,
+  findEmbeddedAsset,
+  isCompiledExecutable,
+  isEmbeddedVirtualPath,
+} from "./filesystem/embedded-assets";
+export type { EmbeddedFile } from "./filesystem/embedded-assets";

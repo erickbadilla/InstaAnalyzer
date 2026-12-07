@@ -84,3 +84,45 @@ compatibility for the unvalidated platforms.
 slopes — +49.6 MB/min pre-crash and +93.9 MB/min post-crash — so memory does not fully stabilize
 within a long run, even though per-cycle steady state is flat (~160 MB after close). This is
 recorded as an open issue, not a resolved one; do not claim memory stability.
+
+## Amendment (2026-12-06): portable embedded-asset resolution; Windows startup failure under investigation
+
+**Trigger.** The Windows x64 executable exits silently with code 0 (empty stdout/stderr) while
+`BUN_BE_BUN=1` executes JavaScript from the same binary — the embedded runtime is intact, so the
+failure is below the JavaScript layer (bundled-entrypoint execution), not in application code.
+The macOS ARM64 executable works.
+
+**Decision — embedded assets are located through Bun's native APIs, never hardcoded virtual
+paths.** `Bun.isStandaloneExecutable` (a cheap runtime flag — unlike `Bun.embeddedFiles.length > 0`
+it materializes no Blobs) is the compiled-mode signal; `Bun.embeddedFiles` (each entry a `Blob`
+carrying its embedded `name`: directory assets keep their base name as the first segment, file
+assets their bare basename) locates assets portably. `packages/infrastructure`'s
+`filesystem/embedded-assets.ts` is the single place that turns an asset name into bytes or a
+virtual path: `resolveAgentRuntime()` reads the payload tarball's bytes straight from the Blob
+(no virtual path involved — ADR 0020's extraction decision is unchanged), and `resolveStaticDir()`
+returns the embedded dashboard's virtual directory derived from the entry names. `cliName()` is
+now synchronous on `Bun.isStandaloneExecutable` — usage text no longer resolves or extracts the
+payload. Two portability facts drove this: under `--bytecode`, `import.meta.url`/`import.meta.dir`
+point at the build machine's source path (a non-bytecode compiled executable virtualizes them to
+`/$bunfs/root`), and `node:path`'s win32 helpers rewrite `/$bunfs/...` into `\$bunfs\...`, which
+`Bun.file` cannot read — `serveStatic` therefore joins virtual bases with POSIX semantics
+(`apps/api/src/static.ts`, `resolveStaticTarget`).
+
+**Bytecode mode stays the default — but is now under active isolation.** The Windows failure is
+suspected to be a Bun compiler regression in `--bytecode` + `bun-windows-x64` (bytecode mode runs
+clean on darwin, with and without bytecode). `scripts/build-executable.mjs` gains `--no-bytecode`
+(investigation/fallback flag). CI: `ci.yml` adds a **Windows executable smoke test** (native
+windows-latest runner, shipped config; `scripts/smoke-exe.mjs` asserts non-empty output and exit
+codes for `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP
+serving); `compatibility.yml` adds a **bytecode isolation** job (manual dispatch) that builds
+Windows with and without bytecode and records which variant smokes clean. Per the standing rule,
+bytecode is not disabled until that run demonstrates it causes the failure; the no-bytecode build
+is the verified fallback.
+
+**Startup diagnostics.** `IGPM_STARTUP_TRACE=1` prints startup stages to stderr (module-eval →
+dispatch → command-done → exit code). No trace lines at all means the process died before the
+entry module was evaluated — below the JS layer; a partial trace localises the stop inside the
+application.
+
+**Status.** Windows remains **unverified** until the native smoke job passes there; the silent-exit
+root cause is not yet confirmed.

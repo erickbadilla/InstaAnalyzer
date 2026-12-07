@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { findEmbeddedAsset, isCompiledExecutable } from "../filesystem/embedded-assets";
+
 /**
  * Where the Playwright agent comes from at runtime (ADR 0019/0020).
  *
@@ -13,11 +15,13 @@ import { fileURLToPath } from "node:url";
  *    the pure-JS `playwright`/`playwright-core` packages are embedded in the
  *    executable as a single tarball (`agent-payload.tar.gz`, basename of the
  *    `--asset` path). The parent process (the compiled executable running in
- *    normal mode) reads the embedded tarball via `Bun.file`, extracts it to a
- *    writable cache directory, and spawns the same executable with
- *    `BUN_BE_BUN=1` so the child runs as the Bun CLI and executes the extracted
- *    agent script from its absolute filesystem path. The child never accesses
- *    `$bunfs` — extraction happens in the parent, agent execution in the child.
+ *    normal mode) locates the tarball through `Bun.embeddedFiles` — portable
+ *    on every platform, with no hardcoded virtual-filesystem path — reads its
+ *    bytes, extracts them to a writable cache directory, and spawns the same
+ *    executable with `BUN_BE_BUN=1` so the child runs as the Bun CLI and
+ *    executes the extracted agent script from its absolute filesystem path.
+ *    The child never accesses the embedded filesystem — extraction happens in
+ *    the parent, agent execution in the child.
  *
  * The extraction is keyed on a SHA-256 of the embedded tarball bytes: if the
  * cache directory holds the same payload, it is reused; otherwise it is
@@ -25,7 +29,9 @@ import { fileURLToPath } from "node:url";
  * no stale payload lingers. The cache directory is disposable — deleting it
  * just forces a re-extract on next launch.
  */
-const EMBEDDED_TARBALL = "/$bunfs/root/agent-payload.tar.gz";
+
+/** Embedded asset name of the agent payload — keep in sync with scripts/build-executable.mjs. */
+const AGENT_PAYLOAD_ASSET = "agent-payload.tar.gz";
 
 function homeDirectory(): string {
   const home = process.env.HOME ?? process.env.USERPROFILE;
@@ -90,28 +96,29 @@ export async function extractAgentPayload(bytes: Uint8Array, root: string): Prom
 /**
  * Resolve the agent runtime (path + mode) for this process.
  *
- * The reliable signal for compiled vs dev mode is whether the embedded tarball
- * is readable: in the compiled binary (normal-mode parent) `Bun.file` reads
- * `/$bunfs/root/agent-payload.tar.gz`; in a source checkout it throws, and the
- * agent beside this module is used. Note that `import.meta.url` cannot be
- * trusted in the compiled binary (it points at the build machine's source path),
- * so it is only used as the dev-mode fallback.
+ * Compiled mode is signalled by `Bun.isStandaloneExecutable` — a cheap runtime
+ * flag that materializes no assets — and the payload itself is located through
+ * `Bun.embeddedFiles`, so no virtual-filesystem path is hardcoded and the
+ * lookup works on every platform. In a source checkout the agent beside this
+ * module is used. Note that `import.meta.url` cannot be trusted in the
+ * compiled binary (under `--bytecode` it points at the build machine's source
+ * path), so it is only used as the dev-mode fallback.
  */
 export async function resolveAgentRuntime(): Promise<AgentRuntime> {
-  let bytes: Uint8Array | null;
-  try {
-    bytes = await Bun.file(EMBEDDED_TARBALL).bytes();
-  } catch {
-    bytes = null; // Not the compiled binary — fall through to the source checkout.
-  }
-
-  if (bytes !== null) {
+  if (isCompiledExecutable()) {
+    const payload = findEmbeddedAsset(AGENT_PAYLOAD_ASSET);
+    if (payload === undefined) {
+      throw new Error(
+        "The agent payload is not embedded in this executable — reinstall the app",
+      );
+    }
+    const bytes = new Uint8Array(await payload.arrayBuffer());
     const agentPath = await extractAgentPayload(bytes, cacheRoot());
     return { agentPath, compiled: true };
   }
 
   // Source checkout (`bun start`): the agent beside this module. The compiled
-  // binary never reaches this branch (its tarball read succeeded above).
+  // binary never reaches this branch (it resolved the embedded payload above).
   const sourceRelative = fileURLToPath(new URL("./playwright-agent.mjs", import.meta.url));
   if (existsSync(sourceRelative)) return { agentPath: sourceRelative, compiled: false };
 

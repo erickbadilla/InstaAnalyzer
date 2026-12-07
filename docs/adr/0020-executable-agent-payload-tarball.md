@@ -59,3 +59,15 @@ releases), so it can travel inside the single binary instead.
 - The build script requires `tar` (present on macOS/Linux and GitHub Actions runners); the zip
   itself is written by a pure-JS writer (`scripts/zip-utils.mjs`) — no external `zip` binary required.
 - The cache directory is disposable and never holds user data — it is the app's own payload.
+
+## Amendment (2026-12-06): payload located via `Bun.embeddedFiles` — no hardcoded virtual path
+
+The extraction decision above is unchanged; only the **lookup mechanism** changed. The compiled
+parent previously read the hardcoded `/$bunfs/root/agent-payload.tar.gz` through `Bun.file` — a
+path shape that is not portable to Windows (see the ADR 0019 amendment, 2026-12-06, for the full
+portability rationale: bytecode-mode `import.meta` virtualization and win32 `node:path` mangling).
+Now `resolveAgentRuntime()` detects compiled mode with `Bun.isStandaloneExecutable` and locates
+the tarball through `Bun.embeddedFiles` (matching the asset name, basename-tolerant), reading its
+bytes straight from the Blob — no virtual-filesystem path is involved at all. The SHA-256-stamped
+cache extraction, the `BUN_BE_BUN=1` co-process chain, and the source-checkout dev path are
+untouched.

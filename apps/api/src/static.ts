@@ -1,9 +1,15 @@
 // `node:path` is used for lexical path normalization only (no I/O) — Bun
 // has no `Bun.path` equivalent, and the Bun-native-first policy lists the
 // fs/http/crypto/child_process/sqlite modules, not `path`.
-import { resolve, sep, join } from "node:path";
+//
+// Two lexicons: embedded virtual paths (`/$bunfs/...`, Bun's internal
+// scheme — uniform on every platform) are POSIX-shaped and must keep POSIX
+// semantics, because the win32 helpers rewrite them to `\$bunfs\...`, a
+// real-filesystem path `Bun.file` cannot read. Real directories use the
+// platform's own semantics.
+import { posix, win32 } from "node:path";
 
-import { sessionCookie } from "@instaanalyzer/infrastructure";
+import { isEmbeddedVirtualPath, sessionCookie } from "@instaanalyzer/infrastructure";
 
 import type { AppDependencies } from "./deps";
 
@@ -16,6 +22,26 @@ function hasFileExtension(pathname: string): boolean {
 
 function errorBody(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
+}
+
+/** The platform's own lexical path semantics (win32 on Windows, posix elsewhere). */
+const NATIVE_LEXICON = process.platform === "win32" ? win32 : posix;
+
+/** The lexical path module suited to a static base (see the import note). */
+function lexiconFor(base: string): typeof posix {
+  return isEmbeddedVirtualPath(base) ? posix : NATIVE_LEXICON;
+}
+
+/**
+ * Resolve a request pathname against the static base, rejecting traversal.
+ * Returns null when the target escapes the base. Exported for unit tests.
+ */
+export function resolveStaticTarget(base: string, pathname: string): string | null {
+  const lexical = lexiconFor(base);
+  const root = lexical.resolve(base);
+  const target = lexical.resolve(root, "." + pathname);
+  if (target !== root && !target.startsWith(root + lexical.sep)) return null;
+  return target;
 }
 
 /**
@@ -51,9 +77,10 @@ export async function serveStatic(deps: AppDependencies, request: Request): Prom
     return errorBody(400, "BAD_REQUEST", "Invalid path");
   }
 
-  const base = resolve(deps.staticDir);
-  const target = resolve(base, "." + pathname);
-  if (target !== base && !target.startsWith(base + sep)) {
+  const lexical = lexiconFor(deps.staticDir);
+  const root = lexical.resolve(deps.staticDir);
+  const target = resolveStaticTarget(deps.staticDir, pathname);
+  if (target === null) {
     return errorBody(403, "FORBIDDEN", "Path not accessible");
   }
 
@@ -61,7 +88,7 @@ export async function serveStatic(deps: AppDependencies, request: Request): Prom
   let isDocument = false;
   if (!(await file.exists()) && !hasFileExtension(pathname)) {
     // Client-side route (e.g. /accounts): fall back to the app shell.
-    const shell = Bun.file(join(base, "index.html"));
+    const shell = Bun.file(lexical.join(root, "index.html"));
     if (await shell.exists()) {
       file = shell;
       isDocument = true;

@@ -89,7 +89,7 @@ export async function browserCommand(
   if (sub === "install") {
     return installChromium();
   }
-  const name = await cliName();
+  const name = cliName();
   if (sub !== "reset") {
     console.error(`usage: ${name} browser install | reset <account> [--yes]`);
     return 1;

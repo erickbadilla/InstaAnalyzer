@@ -46,7 +46,7 @@ export async function doctorCommand(): Promise<number> {
   const layout = await ensureAppDataLayout(root);
   // Mode-aware command prefix: the compiled binary is invoked as
   // `InstaAnalyzer`, a source checkout as `bun`.
-  const name = await cliName();
+  const name = cliName();
   const installCommand = `${name} browser install`;
   const session = new PlaywrightBrowserSession({ profilesDir: layout.browserProfilesDir });
   const agentProbe = await session.probe().catch(() => null);

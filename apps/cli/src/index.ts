@@ -18,8 +18,15 @@ import { cliName } from "./cli-name";
 import { browserCommand } from "./commands/browser";
 import { dataCommand } from "./commands/data";
 import { doctorCommand } from "./commands/doctor";
+import { installStartupDiagnostics, startupTrace } from "./startup-trace";
 import { startCommand } from "./commands/start";
 import { statusCommand } from "./commands/status";
+
+// First statements of the entry module: if these never print (with tracing
+// enabled), the process died before the module graph was evaluated — the
+// failure is below the JavaScript layer, not in application code.
+installStartupDiagnostics();
+startupTrace("module-eval");
 
 function parseFlags(
   args: string[],
@@ -68,14 +75,16 @@ Usage:
   ${name} help                                   This help
 
 Environment:
-  IGPM_PORT      Port for the local server (default 4321)
-  IGPM_DATA_DIR  Override the data directory (default: platform location)
-  NO_COLOR       Disable colored output`);
+  IGPM_PORT           Port for the local server (default 4321)
+  IGPM_DATA_DIR       Override the data directory (default: platform location)
+  IGPM_STARTUP_TRACE  Print startup stages to stderr (diagnostics)
+  NO_COLOR            Disable colored output`);
 }
 
 async function main(): Promise<number> {
   const [command, ...rest] = process.argv.slice(2);
-  const name = await cliName();
+  const name = cliName();
+  startupTrace(`dispatch command=${command ?? "help"}`);
 
   switch (command ?? "help") {
     case "start": {
@@ -123,6 +132,7 @@ async function main(): Promise<number> {
 
 void main()
   .then((code) => {
+    startupTrace(`command-done code=${String(code)}`);
     process.exitCode = code;
   })
   .catch((error: unknown) => {

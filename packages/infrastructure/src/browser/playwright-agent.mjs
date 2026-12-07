@@ -144,6 +144,14 @@
  *    followers-not-followed. Close Friends is the platform's whitelist OVER
  *    the following list (the long-standing web model; the mobile app's
  *    follower-based picker is a different surface this agent never sees).
+ *  - RE-VERIFIED 2026-12-06 (read-only census, fresh persistent-profile run):
+ *    STILL following-based — the user questioned the 2026-11-22 result, so it
+ *    was re-checked. 203 rows rendered; 203/203 (100%) are in the account's
+ *    following snapshot (2026-12-05: 239 followed); ZERO page rows are
+ *    followers-not-followed; 45 page rows are followed-not-followers; 54 real
+ *    followers are absent from the page. Hydration ~2.4s. The pool model is
+ *    unchanged (this run rendered 203 rows, a few above the 200 recorded
+ *    2026-11-22 — the ~200 render cap is approximate, not a hard 200).
  *  - The page renders AT MOST 200 rows — a hard render cap, verified: the
  *    account follows 237, the page shows 200, and scrolling the settings
  *    panel's container (the inner app-shell div, NOT the window: the window
