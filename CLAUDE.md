@@ -32,24 +32,33 @@ Chromium is absent).
   Linux) into `dist-exe/` as zips: the binary only. The dashboard is embedded via `--asset`;
   the Playwright agent + pure-JS `playwright`/`playwright-core` are embedded as a single
   `agent-payload.tar.gz` (~4 MB compressed) that is extracted to a platform cache directory
-  on first use (keyed on a SHA-256 stamp). Bytecode mode (`--bytecode`). No Bun install
-  needed at runtime.
+  on first use (keyed on a SHA-256 stamp). Bytecode mode (`--bytecode`; `--no-bytecode`
+  builds the source-embedding variant — the Windows-startup-failure isolation fallback,
+  ADR 0019 amendment 2026-12-06). No Bun install needed at runtime.
 - CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
   lint → unit tests (backend + frontend) → dashboard build. Branch protection on `main`
-  should require the **Unit tests (backend + frontend)** check.
+  should require the **Unit tests (backend + frontend)** check. A **Windows executable
+  smoke test** job (native windows-latest runner) builds the shipped bytecode config and
+  asserts non-empty output + exit codes for `version`/`help`/`doctor`, the compiled
+  co-process chain, and embedded-dashboard HTTP serving (`scripts/smoke-exe.mjs`).
 - Releases (`.github/workflows/release.yml`) publish the zips to repo releases on `v*` tag
   push (version stamped from the tag).
 - Compatibility (`.github/workflows/compatibility.yml`) — builds each platform's target on its
-  own runner and smoke-tests the binary (`version` + `doctor`, no Bun/Node.js setup in the test
-  step) on `v*` tag pushes and manual dispatch. Cross-compilation of all four targets is
-  verified; runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are
-  unverified until a full run passes there.
-- Gotcha: in a compiled binary `import.meta.url` points at the build machine's source path —
-  never resolve assets from `import.meta.url` in code that must work inside the executable.
-  Both asset lookups check existence and fall back to embedded paths: `resolveAgentRuntime()`
-  falls back from the source-relative candidate to the embedded tarball (extracted to a cache
-  directory), and `resolveStaticDir()` falls back to the embedded dashboard at
-  `/$bunfs/root/dist`.
+  own runner and smoke-tests the binary via `scripts/smoke-exe.mjs` (asserted output + exit
+  codes, no Bun/Node.js setup in the test step) on `v*` tag pushes and manual dispatch, plus a
+  **bytecode isolation** job (manual dispatch): builds Windows with and without `--bytecode`
+  and records which variant smokes clean. Cross-compilation of all four targets is verified;
+  runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are unverified
+  until a full run passes there.
+- Gotcha: in a `--bytecode`-compiled binary `import.meta.url`/`import.meta.dir` point at the
+  build machine's source path (a non-bytecode compiled executable virtualizes them to
+  `/$bunfs/root`) — never resolve assets from either. Embedded assets are located through
+  `Bun.embeddedFiles` + `Bun.isStandaloneExecutable` (`packages/infrastructure/src/filesystem/
+  embedded-assets.ts`): `resolveAgentRuntime()` reads the embedded tarball's bytes straight
+  from its Blob and extracts them to a cache directory; `resolveStaticDir()` returns the
+  embedded dashboard's virtual directory derived from the entry names. Never pass a
+  `/$bunfs/...` path through `node:path`'s win32 helpers — they rewrite it to `\$bunfs\...`,
+  which `Bun.file` cannot read (serveStatic joins virtual bases with POSIX semantics).
 - **Browser install** — `browser install` (both modes; compiled binary re-invokes itself with
   `BUN_BE_BUN=1`) downloads the pinned Playwright Chromium. It resolves the agent runtime
   parent-side (extracting the embedded payload first), then runs `node_modules/playwright/cli.js`
@@ -125,6 +134,14 @@ Chromium is absent).
 - **`$bunfs` is not mounted under `BUN_BE_BUN=1`** — the compiled agent child must never read
   embedded assets in place; it executes the extracted agent from its absolute filesystem path.
   Extraction happens in the parent (normal mode) before the child is spawned.
+- **A Windows executable that exits silently (code 0, no output) while `BUN_BE_BUN=1` still
+  executes JS** means the failure is *below* the JS layer — bytecode-compiled entrypoint
+  execution on windows-x64, not app code. Diagnose with `IGPM_STARTUP_TRACE=1`: zero trace
+  lines = the process died before module eval; a partial trace localizes the stop in the app.
+  The ci.yml Windows job tests the shipped bytecode config; the compatibility.yml isolation
+  job (manual dispatch) compares `--bytecode` vs `--no-bytecode` on a native runner. Bytecode
+  is not disabled until that run demonstrates it causes the failure (ADR 0019 amendment
+  2026-12-06).
 - **Live Instagram pages are client-rendered shells** — profile widgets hydrate
   ~300ms, story-page rows ~3.5s after `domcontentloaded`. Every post-navigation read
   must be a *bounded poll* (deadline + poll interval), never a one-shot read.

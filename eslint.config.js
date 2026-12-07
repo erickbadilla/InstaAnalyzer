@@ -47,4 +47,17 @@ export default tseslint.config(
       },
     },
   },
+  {
+    // scripts/ tooling runs under Bun (`bun scripts/…`), unlike the agent .mjs
+    // above: declare the Bun and web-standard globals no-undef needs.
+    files: ["scripts/**/*.mjs"],
+    languageOptions: {
+      globals: {
+        Bun: "readonly",
+        fetch: "readonly",
+        AbortSignal: "readonly",
+        TextDecoder: "readonly",
+      },
+    },
+  },
 );

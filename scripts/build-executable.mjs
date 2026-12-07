@@ -15,6 +15,7 @@
  * Usage:
  *   bun scripts/build-executable.mjs [--target=<bun-target>]... [--outdir=<dir>]
  *                                    [--version=<v>] [--skip-dashboard-build]
+ *                                    [--no-bytecode]
  *
  *   --target=<bun-target>  Cross-compile target (repeatable). Default: all of
  *                          bun-darwin-arm64, bun-darwin-x64, bun-linux-x64,
@@ -23,6 +24,9 @@
  *   --version=<v>          Version stamped into the artifact names
  *                          (default: root package.json version).
  *   --skip-dashboard-build  Reuse the existing apps/dashboard/dist.
+ *   --no-bytecode          Skip bytecode compilation (investigation flag —
+ *                          bytecode is the default; see the Windows startup
+ *                          failure investigation, ADR 0019 amendment).
  *
  * Output (per target):
  *   <outdir>/InstaAnalyzer-<version>-<platform>/
@@ -55,11 +59,14 @@ const selectedTargets = [];
 let outdir = "dist-exe";
 let version = null;
 let skipDashboardBuild = false;
+let bytecode = true;
 for (const arg of args) {
   if (arg.startsWith("--target=")) {
     selectedTargets.push(arg.slice("--target=".length));
   } else if (arg === "--skip-dashboard-build") {
     skipDashboardBuild = true;
+  } else if (arg === "--no-bytecode") {
+    bytecode = false;
   } else if (arg.startsWith("--outdir=")) {
     outdir = arg.slice("--outdir=".length);
   } else if (arg.startsWith("--version=")) {
@@ -154,22 +161,20 @@ try {
     rmSync(artifactDir, { recursive: true, force: true });
     mkdirSync(artifactDir, { recursive: true });
 
-    // Compile (bytecode mode, embedded dashboard + agent payload tarball).
+    // Compile (embedded dashboard + agent payload tarball; bytecode unless
+    // --no-bytecode was given).
     const outfile = join(artifactDir, binary);
-    const compile = spawnSync(
-      "bun",
-      [
-        "build",
-        "--compile",
-        "--bytecode",
-        `--target=${target}`,
-        "apps/cli/src/index.ts",
-        `--outfile=${outfile}`,
-        "--asset=apps/dashboard/dist",
-        `--asset=${relative(root, tarballPath)}`,
-      ],
-      { cwd: root, stdio: "inherit" },
-    );
+    const compileArgs = [
+      "build",
+      "--compile",
+      ...(bytecode ? ["--bytecode"] : []),
+      `--target=${target}`,
+      "apps/cli/src/index.ts",
+      `--outfile=${outfile}`,
+      "--asset=apps/dashboard/dist",
+      `--asset=${relative(root, tarballPath)}`,
+    ];
+    const compile = spawnSync("bun", compileArgs, { cwd: root, stdio: "inherit" });
     if (compile.status !== 0) {
       console.error(`Compile failed for ${target}`);
       process.exit(compile.status ?? 1);

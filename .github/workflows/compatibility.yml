@@ -5,10 +5,16 @@ name: Compatibility
 # Each cell builds its platform's target from source and runs the binary in a
 # clean environment — no Bun or Node.js installation step in the test phase (the
 # executable is self-contained; it re-invokes itself with BUN_BE_BUN=1 for the
-# Playwright co-process). This is a smoke test, not full runtime validation:
-# it verifies that the binary starts, reports its version and passes `doctor`
-# (required checks; agent-probe and Chromium are warnings only). Full browser
-# sessions are validated separately on macOS ARM64 (see ADR 0019).
+# Playwright co-process). The smoke test (scripts/smoke-exe.mjs) asserts
+# non-empty output and exit codes for `version`, `help` and `doctor`, the
+# compiled co-process chain (agent probe), and HTTP serving of the embedded
+# dashboard. This is a smoke test, not full runtime validation: agent-probe
+# and Chromium are warnings in `doctor` itself. Full browser sessions are
+# validated separately on macOS ARM64 (see ADR 0019).
+#
+# The windows-bytecode-isolation job builds the Windows target with and without
+# --bytecode and records which variant smokes clean — the on-demand diagnostic
+# for the Windows startup failure (the gating Windows job lives in ci.yml).
 #
 # GitHub-hosted runners preinstall Node.js — the clean-environment guarantee is
 # best-effort: the binary demonstrably does not invoke Node or Bun at all.
@@ -63,11 +69,73 @@ jobs:
           bun scripts/zip-utils.mjs extract dist-exe/InstaAnalyzer-*-${{ matrix.platform }}.zip smoke
           ls -la smoke/
 
-      - name: Smoke test — no Bun or Node.js in the test step
+      - name: Smoke test — asserted output and exit codes
+        # The binary is invoked directly; Bun only drives the assertion
+        # harness (scripts/smoke-exe.mjs) — the executable never calls it.
         shell: bash
         run: |
           set -euo pipefail
           BIN=smoke/InstaAnalyzer
           if [ -f smoke/InstaAnalyzer.exe ]; then BIN=smoke/InstaAnalyzer.exe; fi
-          "$BIN" version
-          "$BIN" doctor
+          bun scripts/smoke-exe.mjs --bin="$BIN"
+
+  # Bytecode isolation for the Windows startup failure (investigation).
+  #
+  # Builds the windows-x64 target twice on a real Windows runner — without and
+  # with --bytecode — and smoke-tests each. The no-bytecode build must pass
+  # (it is the shipping fallback); the bytecode build's result is recorded in
+  # the summary step rather than gating, so the job stays usable as an
+  # on-demand diagnostic (workflow_dispatch) alongside the gating
+  # windows-executable-smoke job in ci.yml (which tests the shipped config).
+  windows-bytecode-isolation:
+    name: Windows bytecode isolation
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun (build only)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build WITHOUT bytecode
+        run: bun scripts/build-executable.mjs --target=bun-windows-x64 --no-bytecode --outdir=dist-exe-nobc
+
+      - name: Smoke test (no bytecode — must pass)
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=$(echo dist-exe-nobc/InstaAnalyzer-*-windows-x64)
+          test -d "$DIR"
+          bun scripts/smoke-exe.mjs --dir="$DIR"
+
+      - name: Build WITH bytecode (the shipping default)
+        run: bun scripts/build-executable.mjs --target=bun-windows-x64 --outdir=dist-exe-bc --skip-dashboard-build
+
+      - name: Smoke test (bytecode — recorded, not gating)
+        id: bytecode-smoke
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          DIR=$(echo dist-exe-bc/InstaAnalyzer-*-windows-x64)
+          test -d "$DIR"
+          bun scripts/smoke-exe.mjs --dir="$DIR"
+
+      - name: Isolation summary
+        shell: bash
+        run: |
+          echo "bytecode variant smoke outcome: ${{ steps.bytecode-smoke.outcome }}"
+          if [ "${{ steps.bytecode-smoke.outcome }}" = "failure" ]; then
+            echo "RESULT: --bytecode is implicated in the Windows startup failure."
+            echo "Next step: pin the Windows target to --no-bytecode (or disable it"
+            echo "globally) per the ADR 0019 amendment — the no-bytecode build above"
+            echo "is the verified fallback."
+          else
+            echo "RESULT: bytecode is NOT the cause — the Windows failure lies"
+            echo "elsewhere; use IGPM_STARTUP_TRACE=1 on the binary to localise it."
+          fi

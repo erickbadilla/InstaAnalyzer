@@ -93,7 +93,8 @@ bun version | help
 ```
 
 Environment: `IGPM_PORT` (server port, default 4321), `IGPM_DATA_DIR` (override the data directory),
-`NO_COLOR`.
+`NO_COLOR`, `IGPM_STARTUP_TRACE` (set to `1`/`true` to print startup stages to stderr —
+diagnostics for executable startup failures).
 
 ## Getting your data into the app
 
@@ -145,10 +146,15 @@ targets (macOS arm64 + x64, Linux x64, Windows x64) from a single host — that 
 (Mach-O arm64/x64, ELF x86-64, PE32+ all build). Runtime validation is not: the compiled
 executable has been exercised end-to-end on **macOS ARM64 only** (doctor, `version`,
 `browser install`, empty-cache extraction, cache reuse, 100-cycle and 1,000-cycle launch/close
-runs, crash recovery, shutdown). The other three platforms are built and smoke-tested in CI
-([.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) — `version` +
-`doctor` on each runner, no Bun/Node.js setup in the test step) but have not been validated
-against live browser sessions; treat them as unverified until a full run passes there.
+runs, crash recovery, shutdown). The other three platforms are built and smoke-tested in CI —
+`.github/workflows/ci.yml` runs a **native Windows runner** gate and
+[.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) runs each platform on
+its own runner — asserting non-empty output and exit codes for `version`/`help`/`doctor`, the
+compiled co-process chain, and embedded-dashboard HTTP serving (`scripts/smoke-exe.mjs`, no
+Bun/Node.js setup in the test step). They have not been validated against live browser sessions;
+treat them as unverified until a full run passes there. **Known issue:** the Windows x64
+executable currently exits silently at startup (exit code 0, no output) — under investigation
+(see the ADR 0019 amendment, 2026-12-06); run with `IGPM_STARTUP_TRACE=1` to localize a stop.
 
 **Unresolved profiling concern (macOS ARM64):** the 1,000-cycle stress test shows positive RSS
 slopes — +49.6 MB/min pre-crash and +93.9 MB/min post-crash — so memory does not fully stabilize

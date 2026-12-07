@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   unit-tests:
@@ -32,3 +33,40 @@ jobs:
 
       - name: Build dashboard
         run: bun run build
+
+  # Native Windows validation of the shipped executable configuration.
+  #
+  # Builds the windows-x64 target on a real Windows runner (the shipping
+  # default: bytecode mode) and smoke-tests the binary there — no emulation,
+  # no cross-compile assumption. The smoke test asserts non-empty output and
+  # exit codes for version/help/doctor, the compiled co-process chain, and
+  # HTTP serving of the embedded dashboard (scripts/smoke-exe.mjs).
+  #
+  # If this job fails while the bytecode-isolation job in the Compatibility
+  # workflow shows the no-bytecode variant passing, --bytecode is implicated
+  # in the Windows startup failure — see the ADR 0019 amendment.
+  windows-executable-smoke:
+    name: Windows executable smoke test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun (build only — the binary is self-contained)
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build the Windows executable
+        run: bun scripts/build-executable.mjs --target=bun-windows-x64
+
+      - name: Smoke test — asserted output and exit codes
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR=$(echo dist-exe/InstaAnalyzer-*-windows-x64)
+          test -d "$DIR"
+          bun scripts/smoke-exe.mjs --dir="$DIR"

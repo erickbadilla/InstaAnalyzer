@@ -19,7 +19,7 @@ export async function statusCommand(): Promise<number> {
   } catch {
     section("Status");
     console.log(`  ${red("✗")} Server: not running (${baseUrl} refused the connection)`);
-    console.log(`  ${dim(`start it with: ${await cliName()} start`)}`);
+    console.log(`  ${dim(`start it with: ${cliName()} start`)}`);
     return 1;
   }
 
@@ -54,7 +54,7 @@ export async function statusCommand(): Promise<number> {
       ["Data", resolveAppDataDir()],
     ]);
   } else if (probe.status === 404) {
-    const name = await cliName();
+    const name = cliName();
     warn(
       "Server",
       name === "bun"

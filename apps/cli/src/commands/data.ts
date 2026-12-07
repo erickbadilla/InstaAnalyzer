@@ -19,7 +19,7 @@ export async function dataCommand(
   args: string[],
   flags: Record<string, string | undefined>,
 ): Promise<number> {
-  const name = await cliName();
+  const name = cliName();
   if (sub === "export") {
     const outputPath = args[0];
     if (!outputPath) {

@@ -316,6 +316,13 @@ includes the file imports cleanly without a Close Friends section.
 > logged-in session, no account-changing click). The agent file header carries the same census.
 > What a read-only census CANNOT verify: row-click commit semantics and the in-panel search's
 > settling behavior — the supervised flow's per-click read-backs cover the former live.
+>
+> **Re-verified 2026-12-06** (read-only census, fresh profile run — the user questioned the
+> 2026-11-22 result, so it was re-checked): the row pool is still FOLLOWING-based. 203 rows
+> rendered; 203/203 (100%) within the following snapshot (2026-12-05: 239 followed); zero
+> follower-not-followed rows on the page; 45 followed-not-followers present; 54 real followers
+> absent. No change to the model. (This run rendered 203 rows vs the 200 recorded 2026-11-22 —
+> the ~200 render cap is approximate.)
 
 - **Location (web):** `https://www.instagram.com/accounts/close_friends/` (also reachable via
   Settings → Privacy → Close Friends). Live-verified.

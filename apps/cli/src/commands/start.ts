@@ -63,7 +63,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // 4. Composition + server.
   const staticDir = await resolveStaticDir();
   if (!staticDir) {
-    const name = await cliName();
+    const name = cliName();
     warn(
       "Dashboard not built yet",
       name === "bun"
