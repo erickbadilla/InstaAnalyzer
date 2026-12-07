@@ -504,6 +504,16 @@ a:hover {
   color: var(--text-muted);
 }
 
+/* A tile that deep-links to its Relationships view (dashboard Overview). */
+.tile-link {
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.tile-link:hover {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
 /* ------------------------------- table ---------------------------------- */
 
 .table-wrap {

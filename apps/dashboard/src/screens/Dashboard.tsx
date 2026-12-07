@@ -36,8 +36,9 @@ const SOURCE_TONE: Record<SnapshotSource, BadgeTone> = {
 const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * Home screen (spec §8.4): the five relationship counts, the latest snapshot
- * (with a staleness warning), and shortcuts to recent activity.
+ * Home screen (spec §18.2, screen 3): the five relationship counts — each
+ * tile deep-links to its Relationships view — the latest snapshot (with a
+ * staleness warning), and shortcuts to recent activity.
  */
 export function Dashboard() {
   const t = useT();
@@ -119,11 +120,16 @@ export function Dashboard() {
         <Spinner label={t("common.loading")} />
       ) : (
         <div className="grid grid-5">
-          <Tile label={t("dash.followers")} value={counts.followers} />
-          <Tile label={t("dash.following")} value={counts.following} />
-          <Tile label={t("dash.mutual")} value={counts.mutual} accent />
-          <Tile label={t("dash.notFollowingBack")} value={counts.notFollowingBack} warn />
-          <Tile label={t("dash.fans")} value={counts.fans} />
+          <Tile to="/relationships/followers" label={t("dash.followers")} value={counts.followers} />
+          <Tile to="/relationships/following" label={t("dash.following")} value={counts.following} />
+          <Tile to="/relationships/mutual" label={t("dash.mutual")} value={counts.mutual} accent />
+          <Tile
+            to="/relationships/notFollowingBack"
+            label={t("dash.notFollowingBack")}
+            value={counts.notFollowingBack}
+            warn
+          />
+          <Tile to="/relationships/fans" label={t("dash.fans")} value={counts.fans} />
         </div>
       )}
 
@@ -226,19 +232,26 @@ export function Dashboard() {
   );
 }
 
+/** An Overview stat tile that deep-links to its Relationships view (spec §18.2). */
 function Tile({
+  to,
   label,
   value,
   accent = false,
   warn = false,
 }: {
+  to: string;
   label: string;
   value: number;
   accent?: boolean;
   warn?: boolean;
 }) {
   return (
-    <div className="card tile">
+    <Link
+      to={to}
+      className="card tile tile-link"
+      style={{ textDecoration: "none", color: "inherit" }}
+    >
       <div
         className="value"
         style={accent ? { color: "var(--accent)" } : warn ? { color: "var(--warning)" } : undefined}
@@ -246,7 +259,7 @@ function Tile({
         {formatCount(value)}
       </div>
       <div className="label">{label}</div>
-    </div>
+    </Link>
   );
 }
 

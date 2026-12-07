@@ -684,6 +684,12 @@ Use virtualized lists for large datasets.
 
 Do not automatically select users who are not currently represented by the active filter unless the user explicitly requests that behavior.
 
+Amendment (2026-12-07): the Dashboard home screen's five Overview stat tiles
+(Followers / Following / Mutual / Not following back / Fans) are clickable and
+deep-link to the corresponding relationship view (`#/relationships/<view>`); the
+Relationships screen adopts the view named by the URL on navigation (back/forward
+between two view URLs switches the active tab).
+
 ## 11.4 Import-Based Data Acquisition
 
 Support official Instagram user data exports.
