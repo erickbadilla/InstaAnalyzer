@@ -37,17 +37,19 @@ Chromium is absent).
   ADR 0019 amendment 2026-12-06). No Bun install needed at runtime.
 - CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
   lint → unit tests (backend + frontend) → dashboard build. Branch protection on `main`
-  should require the **Unit tests (backend + frontend)** check. A **Windows executable
-  smoke test** job (native windows-latest runner) builds the shipped bytecode config and
-  asserts non-empty output + exit codes for `version`/`help`/`doctor`, the compiled
-  co-process chain, and embedded-dashboard HTTP serving (`scripts/smoke-exe.mjs`).
+  should require the **Unit tests (backend + frontend)** check. Native **executable smoke
+  test** jobs (Windows, Linux runners — macOS stays build-verified via cross-compilation +
+  the tag-time compatibility matrix; macOS runners bill at 10× the Linux rate) build the
+  shipped bytecode config on real runners and assert non-empty output + exit codes for
+  `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP
+  serving (`scripts/smoke-exe.mjs`).
 - Releases (`.github/workflows/release.yml`) publish the zips to repo releases on `v*` tag
   push (version stamped from the tag).
 - Compatibility (`.github/workflows/compatibility.yml`) — builds each platform's target on its
   own runner and smoke-tests the binary via `scripts/smoke-exe.mjs` (asserted output + exit
   codes, no Bun/Node.js setup in the test step) on `v*` tag pushes and manual dispatch, plus a
-  **bytecode isolation** job (manual dispatch): builds Windows with and without `--bytecode`
-  and records which variant smokes clean. Cross-compilation of all four targets is verified;
+  **bytecode isolation** job (dispatch or `v*` tags — no event guard): builds Windows with
+  and without `--bytecode` and records which variant smokes clean. Cross-compilation of all four targets is verified;
   runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are unverified
   until a full run passes there.
 - Gotcha: in a `--bytecode`-compiled binary `import.meta.url`/`import.meta.dir` point at the
