@@ -12,9 +12,10 @@ This file is the orientation map for every coding session, and `docs/` carries t
 durable detail. **Keep them current in the same session as the change that makes
 them stale** — the `doc-sync` skill (`.claude/skills/doc-sync/`) maps each change
 type to its home document; invoke it after any non-trivial change. Local
-skills there: `doc-sync` (keep docs consistent), `verify` (targeted checks,
-then the full gate), `live-probe` (safe investigation of live Instagram DOM
-before writing agent selectors).
+skills there: `plan` (write a resumable plan file to `docs/plans/` BEFORE
+starting multi-step work), `doc-sync` (keep docs consistent), `verify`
+(targeted checks, then the full gate), `live-probe` (safe investigation of
+live Instagram DOM before writing agent selectors).
 
 ## The gate (run after any code change, from the repo root)
 
@@ -76,6 +77,7 @@ Chromium is absent).
 | System shape (processes, layers, data model, state machines) | `docs/architecture/README.md` |
 | What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
 | Security analysis (threat model, accepted risks) | `docs/security/review.md` |
+| In-flight work plans (resumable after a failed session) | `docs/plans/README.md` (index; the `plan` skill writes these) |
 | **Browser automation** | **`packages/infrastructure/src/browser/playwright-agent.mjs` — its file header is the map: live-DOM census (2026-11-18/19/20/22), hydration races, trusted-click mechanics, probe rationale. Read it before touching any agent code.** |
 
 ## Feature status (what exists, and how each runs)
