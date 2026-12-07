@@ -112,6 +112,16 @@ export function Relationships({ initialView }: { initialView?: ViewName }) {
   const [page, setPage] = useState(1);
   const [listModal, setListModal] = useState<{ name: string; kind: PrivacyListKind } | null>(null);
 
+  // A deep link always wins: the tab bar never writes the hash, so
+  // `initialView` only changes on real navigation (e.g. back/forward between
+  // two /relationships/:view URLs). Adjusted during render (the file's
+  // existing idiom) — an effect would cascade renders and trip the lint rule.
+  const [prevInitialView, setPrevInitialView] = useState(initialView);
+  if (initialView !== undefined && initialView !== prevInitialView) {
+    setPrevInitialView(initialView);
+    setView(initialView);
+  }
+
   // 300ms debounce on the search box before hitting the API.
   useEffect(() => {
     const handle = setTimeout(() => setDebouncedTerm(searchTerm), 300);
