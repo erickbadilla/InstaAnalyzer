@@ -29,6 +29,8 @@ export const OPERATION_TYPES = [
   "SHOW_STORY_TO_ACCOUNT",
   "SHOW_STORY_TO_SELECTION",
   "APPLY_CLOSE_FRIENDS_SELECTION",
+  "BLOCK_ACCOUNT",
+  "UNBLOCK_ACCOUNT",
 ] as const;
 export type OperationType = (typeof OPERATION_TYPES)[number];
 

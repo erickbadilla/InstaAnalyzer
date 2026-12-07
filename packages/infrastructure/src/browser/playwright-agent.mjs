@@ -196,6 +196,63 @@
  *    back after the click — the results can be arbitrary global accounts.
  *    Row clicks in the unfiltered list (people you follow) are the normal
  *    path; search is the fallback for a member the list does not render.
+ *
+ * The blocked-accounts settings page and the profile ⋯ menu (census
+ * 2026-12-07, accounts/blocked_accounts/ + profile pages — read-only,
+ * ADR 0023 Phase 0; the agent header and docs/feasibility §5.7 carry the
+ * same census):
+ *  - THE PAGE: direct navigation (no redirect, no login wall on a valid
+ *    session); the wbloks settings shell with a "Blocked accounts" panel
+ *    that scrolls in an INNER div (the window never scrolls). NO search box
+ *    in the panel (the sidebar's settings "Search" is a different input —
+ *    not an in-list filter) and NO counter: the panel's own text is the
+ *    heading alone. Hydration: the heading renders ~0.3 s but the ROWS
+ *    appear ~0.8-1.2 s after domcontentloaded behind a spinner — the
+ *    readiness gate must key on ROWS, never on the heading.
+ *  - ROWS CARRY NO ANCHORS: the username is a BOLD span (fontWeight 600,
+ *    black), the subtitle a gray span (fw 400, e.g. "Includes other
+ *    accounts they may have or create"), the avatar a background-image div
+ *    — the wbloks family again, with `pointer-events: none` on the inner
+ *    divs (the row is the clickable unit). The Unblock control is
+ *    div[role='button'] with aria-label "Unblock" (inner span fw 700).
+ *  - RENDER: all rows render at once (165 rendered on the census run);
+ *    incremental bottom-scrolls add nothing (no lazy-load). A cap above the
+ *    list length is unobserved — the CF page's ~200 render cap suggests one
+ *    may exist, and 165 < 200 cannot tell.
+ *  - BLOCKED ROWS ARE ABSENT FROM BOTH LISTS (full modal scans 2026-12-07:
+ *    212 follower + 239 following usernames, ZERO overlap with the 165
+ *    blocked) — blocking severs the follow both ways, so the blocked list
+ *    is disjoint from the two relationship directions. The app stores it as
+ *    a third snapshot channel and must never fold it into a direction.
+ *  - THE PROFILE ⋯ MENU (the block-state oracle): the anchor's accessible
+ *    text is "Options" (icon-only, NO aria-label) next to the username —
+ *    but the TAG VARIES BY PAGE VARIANT: on /eminem/ (Phase-5 live run,
+ *    2026-12-07) it is a `div[role='button']` (32×32, text from an inner
+ *    `svg[role='img']` titled "Options"), NOT a native `<button>`; a
+ *    button-only anchor query timed out there ("profile did not finish
+ *    rendering"). Anchor queries must match `button, div[role='button']`.
+ *    A trusted mouse click at a PREVIOUSLY
+ *    measured center did NOT open it (layout shift between measure and
+ *    click); an actionability-checked ElementHandle click opened it
+ *    reliably. The menu is a plain div with NO role="menu"/"menuitem" — the
+ *    profile's links widget IS role=menu and must never be confused with
+ *    it. Items are div[role='button'] with plain text: not-blocked → Block,
+ *    Restrict, Report, Share to..., About this account; blocked → the same
+ *    with UNBLOCK first. A blocked profile ALSO shows a native <button>
+ *    "Unblock" in the action row (not-blocked shows Follow) — a second
+ *    read-back signal. Escape closes the menu.
+ *  - THE BLOCK/UNBLOCK "CONFIRM" DIALOGS — RESOLVED BY THE PHASE-5 LIVE RUN
+ *    (2026-12-07, supervised, @eminem round-trip, instrumented CONFIRM_DIALOG
+ *    returning the matched button text): NO confirmation dialog was ever
+ *    confirmed in either direction — the ⋯ menu's "Block" click and the
+ *    blocked-page row's "Unblock" click BOTH COMMIT DIRECTLY (the menu
+ *    read-back flipped to "Unblock" and the row vanished with no dialog
+ *    confirmed in between). The extraVerbs/settle machinery stays as a
+ *    safety net for dialog variants; the read-back remains the decider
+ *    (spec §12.5). If a future layout reintroduces dialogs, the matched
+ *    text now lands in the item result message — the history will show it.
+ *    The blocked list's EMPTY state is likewise unobserved (the census
+ *    account had 165/166 blocked accounts).
  */
 
 /*
@@ -299,6 +356,12 @@ const PROFILE_BASE = "https://www.instagram.com/";
 const HIDE_STORY_URL = "https://www.instagram.com/accounts/hide_story_and_live_from/";
 /** The account's "Close Friends" settings page (the closeFriends action target; ADR 0015). */
 const CLOSE_FRIENDS_URL = "https://www.instagram.com/accounts/close_friends/";
+/**
+ * The account's "Blocked accounts" settings page (the unblock action target
+ * and the collect run's third channel; ADR 0023). Direct navigation — no
+ * redirect, no login wall on a valid session (census 2026-12-07).
+ */
+const BLOCKED_ACCOUNTS_URL = "https://www.instagram.com/accounts/blocked_accounts/";
 
 /**
  * Pacing and bounds. Delays are randomized around a human rhythm — never a
@@ -1083,6 +1146,296 @@ const CF_ALL_ROWS = () => {
   return { rows, count: rows.length };
 };
 
+/* ------------------------------------------------------------------ */
+/* Blocked-accounts page + profile ⋯ menu (ADR 0023; census            */
+/* 2026-12-07 in the file header — every rule below comes from it)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * In-page: readiness gate for the blocked-accounts page. The heading
+ * ("Blocked accounts", ~0.3 s) renders far BEFORE the rows (~0.8–1.2 s,
+ * behind a spinner), so the gate keys on ROWS, never on the heading:
+ * `ready` is true once at least one row is visible, OR the deadline passed
+ * with the heading still present (a genuinely empty list renders no rows —
+ * the empty state was not observable in the census, so a heading-without-
+ * rows timeout is reported `ready` with `rows: 0` and the caller may treat
+ * it as an empty capture; a page that never showed the heading is the WRONG
+ * page — `ready: false`).
+ *
+ * A row's anchor is its Unblock control: `div[role='button']` with
+ * aria-label "Unblock" (the census's only per-row semantic anchor; the rows
+ * carry NO profile links — the wbloks family with `pointer-events: none`
+ * inner divs).
+ */
+const BLOCKED_PAGE_STATE = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const heading = [...document.querySelectorAll("h1, h2, h3, [role='heading']")]
+    .filter(isVisible)
+    .some((h) => normalize(h.textContent) === "blocked accounts");
+  const rows = [...document.querySelectorAll("div[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock")
+    .filter(isVisible).length;
+  return { heading, rows };
+};
+
+/**
+ * In-page: every row of the blocked-accounts page (the collect run's third
+ * channel and the unblock pass's scan).
+ *
+ * The rows carry no anchors, so the row IS the clickable unit around the
+ * Unblock control (census): climb from each visible `div[role='button']`
+ * (aria-label "Unblock") to the narrowest ancestor that holds exactly one
+ * Unblock control and is at least a row tall (≥40px); the username is the
+ * BOLD span (fontWeight ≥ 600) OUTSIDE any role=button element — the
+ * control's own inner span is fw 700 and would read as "unblock", and the
+ * gray subtitle span is fw 400. A token that does not look like a username
+ * is reported `null` (unclassifiable — never a target).
+ *
+ * No coordinates are returned: the caller re-locates a row to click it
+ * through BLOCKED_ROW_FIND at fresh pixels (the list re-renders on every
+ * commit, exactly like the story and CF pages).
+ */
+const BLOCKED_ALL_ROWS = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const USERNAME = /^[a-z0-9._]{1,30}$/;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const controls = [...document.querySelectorAll("div[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock")
+    .filter(isVisible);
+  const rows = [];
+  const seen = new Set();
+  for (const control of controls) {
+    // Climb to the row: exactly one Unblock control inside, ≥40px tall.
+    let row = control;
+    let matched = false;
+    for (let d = 0; d < 10 && row.parentElement; d += 1) {
+      row = row.parentElement;
+      const r = row.getBoundingClientRect();
+      if (r.height < 40) continue;
+      const inside = [...row.querySelectorAll("div[role='button']")].filter(
+        (b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock",
+      ).length;
+      if (inside === 1) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) continue;
+    const bold = [...row.querySelectorAll("span")]
+      .filter((s) => !s.closest("div[role='button']"))
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .map((s) => normalize(s.textContent).replace(/^@/, ""));
+    const username = bold.find((t) => USERNAME.test(t)) || bold.find((t) => t !== "") || null;
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    // The full CollectedPerson shape: the blocked page's rows carry no
+    // display name or follow state worth reading (blocking is its own
+    // state), so both are null rather than absent.
+    rows.push({ username, displayName: null, following: null });
+  }
+  return { rows, count: rows.length };
+};
+
+/**
+ * In-page: locate ONE row of the blocked-accounts page by username (exact
+ * normalized match — the list is global, never "first row") and return the
+ * CENTER of its Unblock control, scrolled into view. The control is the
+ * click target (a real `role='button'` with a label; the row itself is not
+ * the unit here — the census recorded the control as the actionable
+ * element).
+ */
+const BLOCKED_ROW_FIND = (target) => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const wanted = normalize(target).replace(/^@/, "");
+  const none = { found: false, cx: null, cy: null, rows: 0 };
+  if (!wanted) return none;
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const controls = [...document.querySelectorAll("div[role='button']")]
+    .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock")
+    .filter(isVisible);
+  for (const control of controls) {
+    let row = control;
+    let matched = false;
+    for (let d = 0; d < 10 && row.parentElement; d += 1) {
+      row = row.parentElement;
+      const r = row.getBoundingClientRect();
+      if (r.height < 40) continue;
+      const inside = [...row.querySelectorAll("div[role='button']")].filter(
+        (b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock",
+      ).length;
+      if (inside === 1) {
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) continue;
+    const isTarget = [...row.querySelectorAll("span")]
+      .filter((s) => !s.closest("div[role='button']"))
+      .filter((s) => Number(getComputedStyle(s).fontWeight) >= 600)
+      .some((s) => normalize(s.textContent) === wanted);
+    if (!isTarget) continue;
+    // Bring the row into the visible viewport (a read gesture) so the
+    // trusted click lands on rendered pixels.
+    control.scrollIntoView({ block: "center" });
+    const r = control.getBoundingClientRect();
+    return {
+      found: true,
+      cx: Math.round(r.x + r.width / 2),
+      cy: Math.round(r.y + r.height / 2),
+      rows: controls.length,
+    };
+  }
+  return { found: false, cx: null, cy: null, rows: controls.length };
+};
+
+/**
+ * In-page handles for the profile ⋯ menu (the block-state oracle; census
+ * 2026-12-07). The menu is a PLAIN div — no role="menu" (the profile's
+ * links widget IS role=menu and must never be confused with it); its items
+ * are `div[role='button']` with plain text. The anchor's accessible text is
+ * "Options" (icon-only, no aria-label) — but its TAG varies by page variant:
+ * the Phase-5 live run (2026-12-07, /eminem/) found a `div[role='button']`
+ * (32×32, no aria-label; the text comes from an inner `svg[role='img']`
+ * titled "Options"), NOT a native `<button>` — the Phase-0 census's word
+ * "button" was tag-imprecise, and a `button`-only query timed out on that
+ * page. Match BOTH; the menu's items never carry the text "options", so the
+ * widening cannot collide with them.
+ *
+ * These return the ELEMENT (via `page.evaluateHandle`) because the census
+ * showed a trusted mouse click at a previously measured center did NOT open
+ * the menu (layout shift between measure and click) while an
+ * actionability-checked ElementHandle click did — reliably, every time.
+ */
+const OPTIONS_BUTTON_HANDLE = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  for (const b of document.querySelectorAll("button, div[role='button']")) {
+    if (!isVisible(b)) continue;
+    const text = normalize(b.textContent);
+    const label = normalize(b.getAttribute("aria-label"));
+    if (text === "options" || label === "options") return b;
+  }
+  return null;
+};
+
+/** Same anchor test as OPTIONS_BUTTON_HANDLE, returning a serializable boolean. */
+const OPTIONS_BUTTON_PRESENT = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  for (const b of document.querySelectorAll("button, div[role='button']")) {
+    if (!isVisible(b)) continue;
+    const text = normalize(b.textContent);
+    const label = normalize(b.getAttribute("aria-label"));
+    if (text === "options" || label === "options") return true;
+  }
+  return false;
+};
+
+/** The menu item with the exact normalized text `arg.text` (element handle). */
+const MENU_ITEM_HANDLE = (arg) => {
+  const wanted = String((arg && arg.text) || "").toLowerCase();
+  if (wanted === "") return null;
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  for (const b of document.querySelectorAll("div[role='button']")) {
+    if (!isVisible(b)) continue;
+    if (normalize(b.textContent) === wanted) return b;
+  }
+  return null;
+};
+
+/**
+ * In-page: the open ⋯ menu's recognizable items (normalized texts). The
+ * census set: not-blocked → Block, Restrict, Report, Share to..., About
+ * this account; blocked → the same with UNBLOCK first. Matching is
+ * content-anchored on purpose (no role=menu exists to key on), and ONLY
+ * recognized items are returned — an unrecognized popup is never treated as
+ * the menu.
+ */
+const MENU_ITEMS = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const KNOWN = new Set(["block", "unblock", "restrict", "report", "share to...", "about this account"]);
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const items = [];
+  for (const b of document.querySelectorAll("div[role='button']")) {
+    if (!isVisible(b)) continue;
+    const text = normalize(b.textContent);
+    if (KNOWN.has(text) || text.startsWith("share to")) items.push(text);
+  }
+  return items;
+};
+
+/**
+ * The block state from a menu item list: "blocked" when UNBLOCK is present
+ * (it comes first when blocked), "not_blocked" when BLOCK is, `null` when
+ * the menu was not recognized (the caller reports `unknown` — never a
+ * guess; spec §12.5).
+ */
+function blockStateFromItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  if (items.includes("unblock")) return "blocked";
+  if (items.includes("block")) return "not_blocked";
+  return null;
+}
+
+/**
+ * In-page: does the profile's action row show the native "Unblock" BUTTON
+ * (blocked profiles do; not-blocked show "Follow" — census 2026-12-07)? A
+ * SECOND read-back signal, consulted only when the menu itself is
+ * unreadable. Native `<button>` only: the menu's items are divs.
+ */
+const NATIVE_UNBLOCK_BUTTON = () => {
+  const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  for (const b of document.querySelectorAll("button")) {
+    if (!isVisible(b)) continue;
+    const text = normalize(b.textContent);
+    if (text === "unblock" || normalize(b.getAttribute("aria-label")) === "unblock") return true;
+  }
+  return false;
+};
+
 /**
  * In-page row extraction (serialized into the browser): reads the profile
  * rows of the currently open list modal (the last visible dialog), falling
@@ -1490,6 +1843,7 @@ function jobStatus(accountId) {
       jobId: null,
       followers: null,
       following: null,
+      blocked: null,
       followersTotal: null,
       followingTotal: null,
     };
@@ -1502,6 +1856,11 @@ function jobStatus(accountId) {
     jobId: job.id,
     followers: job.followers ? job.followers.count : null,
     following: job.following ? job.following.count : null,
+    // ADR 0023: `null` when the run does not collect the page (targeted
+    // `lists` runs) or it has not been read yet; a NON-challenge failure of
+    // that one tab leaves it `null` with an explanatory `message` — the
+    // core lists never regress on it.
+    blocked: job.blocked ? job.blocked.count : null,
     followersTotal: job.followersTotal ?? null,
     followingTotal: job.followingTotal ?? null,
   };
@@ -1513,7 +1872,17 @@ function jobStatus(accountId) {
  * (`fresh: false`) so the application does not import the same data twice.
  */
 async function collect(args) {
-  const { accountId, force = false, lists = ["followers", "following"] } = args;
+  // A run WITHOUT explicit `lists` is the FULL run: the two relationship
+  // lists plus the blocked-accounts page as the third channel (ADR 0023).
+  // Explicit `lists` is a TARGETED run — those lists only, never the
+  // blocked page (a snapshot must always carry both relationship
+  // directions, so a blocked-only capture can never become the account's
+  // latest snapshot). Values outside the two lists are ignored (a garbage
+  // selection degrades to the full run, the pre-ADR-0023 behavior).
+  const requested = Array.isArray(args.lists)
+    ? args.lists.filter((l) => l === "followers" || l === "following")
+    : [];
+  const { accountId, force = false } = args;
   const session = sessions.get(accountId);
   if (!session || session.context.isClosed()) {
     throw new Error("No browser session is running for this account. Start the session first.");
@@ -1534,13 +1903,12 @@ async function collect(args) {
     fresh: true,
     message: null,
     startedAt: new Date().toISOString(),
-    lists:
-      lists.includes("followers") || lists.includes("following")
-        ? lists
-        : ["followers", "following"],
+    lists: requested.length > 0 ? requested : ["followers", "following"],
+    collectBlocked: requested.length === 0,
     self: null,
     followers: null,
     following: null,
+    blocked: null,
     followersTotal: null,
     followingTotal: null,
   };
@@ -1716,6 +2084,62 @@ async function runCollection(session, job, args) {
   }
   const secondScope = second ? { context: session.context, page: second } : null;
 
+  // -- the third channel: the blocked-accounts page (ADR 0023) ----------
+  // A full run reads the page in its OWN tab, side by side with the two
+  // lists. Failure isolation differs from the lists: a NON-challenge failure
+  // of this one tab leaves `job.blocked` null with an explanatory message —
+  // the core lists never regress on it. A platform-level end (challenge,
+  // login redirect) is shared through the same `stop` signal as the other
+  // tabs. The tab closes when the read settles, whatever the lists do.
+  let blockedTask = null;
+  if (job.collectBlocked && !session.context.isClosed() && !session.page.isClosed()) {
+    try {
+      blockedTask = await session.context.newPage();
+    } catch {
+      blockedTask = null; // The window was closing: the channel stays null.
+    }
+  }
+  const workBlocked = async () => {
+    if (!blockedTask) {
+      return { ended: "error", reason: "the collection tab for it could not be opened" };
+    }
+    const scope = { context: session.context, page: blockedTask };
+    const blockedUrl = args.blockedAccountsUrl || BLOCKED_ACCOUNTS_URL;
+    try {
+      await blockedTask.goto(blockedUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    } catch (error) {
+      return { ended: "error", reason: `could not open it: ${plainMessage(error)}` };
+    }
+    if (LOGIN_URL_RE.test(blockedTask.url())) {
+      stop.kind = stop.kind ?? "not_logged_in";
+      return { ended: "not_logged_in" };
+    }
+    if ((await describe(scope)).looksRestricted) {
+      stop.kind = stop.kind ?? "restricted";
+      return { ended: "restricted" };
+    }
+    const ready = await waitForBlockedPage(scope, args);
+    if (!ready.ok) {
+      return {
+        ended: "error",
+        reason: "it never rendered the 'Blocked accounts' panel — Instagram may have changed its layout",
+      };
+    }
+    // An empty list is a REAL state here (unlike the two lists, where a
+    // zero-row read errors): a user with no blocked accounts is normal.
+    if (ready.empty) return { ended: "ok", people: [] };
+    const scan = await blockedTask.evaluate(BLOCKED_ALL_ROWS).catch(() => null);
+    if (!scan || !Array.isArray(scan.rows)) {
+      return { ended: "error", reason: "its rows could not be read" };
+    }
+    return { ended: "ok", people: scan.rows };
+  };
+  const blockedPromise = blockedTask
+    ? workBlocked().finally(() => {
+        blockedTask.close().catch(() => {});
+      })
+    : null;
+
   const workList = async (scope, label) => {
     if (scope !== session) {
       // The second tab opens its own copy of the profile (a tab cannot share
@@ -1806,6 +2230,32 @@ async function runCollection(session, job, args) {
       return;
     }
     job[label] = { count: result.people.length, people: result.people };
+  }
+
+  // The third channel settles separately (ADR 0023): a platform-level end
+  // there is a hard stop like the lists'; a NON-challenge failure is
+  // isolated — the job stays `done` with `blocked` null and an explanatory
+  // message (the status message disambiguates a failed read from a
+  // genuinely empty one).
+  if (blockedPromise) {
+    const blockedResult = await blockedPromise;
+    if (blockedResult.ended === "restricted") {
+      job.state = "restricted";
+      job.message = RESTRICTION_MESSAGE;
+      return;
+    }
+    if (blockedResult.ended === "not_logged_in") {
+      job.state = "not_logged_in";
+      job.message =
+        "Instagram redirected to the login page — the browser is not logged in. " +
+        "Log in in the open browser window, then start the collection again.";
+      return;
+    }
+    if (blockedResult.ended === "ok") {
+      job.blocked = { count: blockedResult.people.length, people: blockedResult.people };
+    } else {
+      job.message = `The blocked-accounts page was not captured (${blockedResult.reason}); the relationship lists were collected.`;
+    }
   }
 
   if (job.state !== "running") return;
@@ -1966,6 +2416,22 @@ const ACTIONS = {
   /** Bounded post-click state-flip wait (the read-back; same shape as the story pass). */
   closeFriendsStatePollMs: 400,
   closeFriendsStateTimeoutMs: 8_000,
+  /**
+   * Blocked-accounts page bounds (the block/unblock actions and the collect
+   * run's third channel, ADR 0023 — census 2026-12-07: the heading renders
+   * ~0.3 s but the ROWS ~0.8–1.2 s behind a spinner, so the readiness gate
+   * keys on rows). `blockedTimeoutMs/PollMs` bound the page-hydration gate;
+   * `blockedStateTimeoutMs/PollMs` the post-click read-back (the row-absence
+   * poll after an unblock); `blockedMenuTimeoutMs/PollMs` the ⋯ menu open +
+   * item read (the block-state oracle — a trusted ElementHandle click per
+   * attempt, the census's only reliable opener).
+   */
+  blockedPollMs: 300,
+  blockedTimeoutMs: 15_000,
+  blockedStatePollMs: 400,
+  blockedStateTimeoutMs: 8_000,
+  blockedMenuPollMs: 300,
+  blockedMenuTimeoutMs: 5_000,
 };
 
 /**
@@ -2242,6 +2708,12 @@ const DIALOG_FINGERPRINTS = () => {
  */
 const CONFIRM_DIALOG = (arg) => {
   const known = new Set((arg && arg.known) || []);
+  // Action-specific affirmative verbs (ADR 0023): the base set covers the
+  // follow/story actions; a block/unblock run adds "unblock" (the base
+  // regex is word-anchored, so "Unblock" never matched "block"). The verbs
+  // only ever apply inside a dialog that appeared AFTER the click — a
+  // matching button in a stale popup is never touched.
+  const extraVerbs = Array.isArray(arg && arg.extraVerbs) ? arg.extraVerbs : [];
   const normalize = (t) => (t || "").toLowerCase().replace(/\s+/g, " ").trim();
   // Rect-based visibility on purpose: fixed-position modals report
   // `offsetParent === null`, so the old `offsetParent` test made real
@@ -2262,16 +2734,21 @@ const CONFIRM_DIALOG = (arg) => {
     if (known.has(String(dialogs[i].outerHTML).slice(0, 160))) continue;
     fresh = true;
     const buttons = [...dialogs[i].querySelectorAll("button, [role='button']")];
+    const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const verbs = ["confirm", "yes", "remove", "unfollow", "remove follower", "stop following", "block"]
+      .concat(extraVerbs.map((v) => String(v).toLowerCase()))
+      .map(escapeRe);
+    const pattern = new RegExp(`(^|\\s)(${verbs.join("|")})(\\s|$)`);
     for (const b of buttons) {
       const text = normalize(b.textContent);
       if (text === "") continue;
-      if (
-        /(^|\s)(confirm|yes|remove|unfollow|remove follower|stop following|block)(\s|$)/.test(
-          text,
-        )
-      ) {
+      if (pattern.test(text)) {
         b.click();
-        return { dialog: true, confirmed: true };
+        // `matched` carries the affirmative button's text so the caller can
+        // record WHICH confirmation it clicked (the census requirement of
+        // ADR 0023 Phase 5 — the operation history should say what was
+        // confirmed, never assume).
+        return { dialog: true, confirmed: true, matched: text };
       }
     }
   }
@@ -2458,21 +2935,27 @@ const ROW_CLICK = (username) => {
  * chain a second "Stop following?" confirmation — so confirming loops until
  * no dialog remains. A dialog whose buttons match no affirmative is never
  * touched; the bound ends the wait and the read-back decides (spec §12.5).
+ *
+ * Returns the affirmative button texts it clicked (in order) — the caller
+ * records them in the item result, so the durable history says WHICH
+ * confirmation was confirmed, never assumes (ADR 0023 Phase 5).
  */
-async function settleForDialog(session, known) {
+async function settleForDialog(session, known, extraVerbs = []) {
   const deadline = Date.now() + ACTIONS.dialogTimeoutMs;
   let confirmedAny = false;
+  const matched = [];
   for (;;) {
     const result = await session.page
-      .evaluate(CONFIRM_DIALOG, { known })
+      .evaluate(CONFIRM_DIALOG, { known, extraVerbs })
       .catch(() => ({ dialog: false, confirmed: false }));
     if (result.confirmed) {
       confirmedAny = true;
+      if (typeof result.matched === "string" && result.matched !== "") matched.push(result.matched);
       await sleep(500); // let the click resolve (the dialog closes or chains)
       continue;
     }
-    if (confirmedAny && !result.dialog) return; // everything resolved
-    if (Date.now() > deadline) return; // no dialogs, or one none of ours match: read-back decides
+    if (confirmedAny && !result.dialog) return matched; // everything resolved
+    if (Date.now() > deadline) return matched; // no dialogs, or one none of ours match: read-back decides
     await sleep(ACTIONS.dialogPollMs);
   }
 }
@@ -2730,6 +3213,399 @@ async function runUnfollowItem(session, item, args) {
     stateAfter: after,
     message:
       "The action was performed in the window but the button still shows following — " +
+      "verify the result in the open window.",
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Block / unblock (ADR 0023; census 2026-12-07 in the file header)    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Opens the profile ⋯ menu and reads its recognizable items — the
+ * block-state oracle (census 2026-12-07). The anchor button's accessible
+ * text is "Options"; a trusted mouse click at a previously measured center
+ * did NOT open it (layout shift between measure and click), so every
+ * attempt is an actionability-checked ElementHandle click, bounded and
+ * re-located per attempt. Returns the normalized item texts, or `null`
+ * when the menu never opened (the caller reports `unknown` — never a
+ * guess). Does NOT close the menu: the caller decides (the block click
+ * reuses the open menu; a read-only probe closes it with Escape).
+ */
+async function readBlockMenu(session, args) {
+  const pollMs = args.blockedMenuPollMs ?? ACTIONS.blockedMenuPollMs;
+  const timeoutMs = args.blockedMenuTimeoutMs ?? ACTIONS.blockedMenuTimeoutMs;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (session.page.isClosed()) return null;
+    let handle = null;
+    try {
+      handle = await session.page.evaluateHandle(OPTIONS_BUTTON_HANDLE);
+      const el = handle.asElement();
+      if (el) await el.click({ timeout: 5_000 });
+    } catch {
+      // The click failed (element detached mid-click): retry below.
+    } finally {
+      await handle?.dispose().catch(() => {});
+    }
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const items = await session.page.evaluate(MENU_ITEMS).catch(() => []);
+      if (Array.isArray(items) && items.length > 0) return items;
+      if (Date.now() >= deadline) break;
+      await sleep(pollMs);
+    }
+    await session.page.keyboard.press("Escape").catch(() => {}); // reset before retrying
+  }
+  return null;
+}
+
+/** Closes the ⋯ menu if it is open (a read gesture; never an action). */
+async function closeBlockMenu(session) {
+  await session.page.keyboard.press("Escape").catch(() => {});
+}
+
+/**
+ * Clicks the ⋯ menu item with exact text `text` ("block") via an
+ * actionability-checked ElementHandle click — the census's only reliable
+ * menu interaction. Returns whether the click landed.
+ */
+async function clickBlockMenuItem(session, text) {
+  let handle = null;
+  try {
+    handle = await session.page.evaluateHandle(MENU_ITEM_HANDLE, { text });
+    const el = handle.asElement();
+    if (!el) return false;
+    await el.click({ timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await handle?.dispose().catch(() => {});
+  }
+}
+
+/**
+ * The block state via the menu oracle, falling back to the profile's
+ * native "Unblock" action-row button when the menu is unreadable (both
+ * census 2026-12-07 signals; the menu is primary — it distinguishes
+ * "blocked" from "not blocked" even when the action row reads "Follow"
+ * for an account the viewer follows). Returns "blocked" | "not_blocked" |
+ * null (unreadable — the caller reports `unknown`).
+ */
+async function readBlockState(session, args) {
+  const items = await readBlockMenu(session, args);
+  const fromMenu = blockStateFromItems(items);
+  await closeBlockMenu(session);
+  if (fromMenu !== null) return fromMenu;
+  const native = await session.page.evaluate(NATIVE_UNBLOCK_BUTTON).catch(() => false);
+  return native === true ? "blocked" : null;
+}
+
+/**
+ * One BLOCK item (ADR 0023, modeled on runUnfollowItem): navigate to the
+ * target's profile (global search first, direct URL fallback — the same
+ * identity-verified path), read the state from the ⋯ menu, click "Block",
+ * confirm the dialog, and READ THE STATE BACK from the menu ("Unblock"
+ * present = blocked). No assumed success: an unreadable or unflipped state
+ * is `failed` with a verify-in-the-window message (spec §12.5).
+ */
+async function runBlockAccountItem(session, item, args) {
+  const base = args.profileBaseUrl || PROFILE_BASE;
+  const url = `${base}${item.username.replace(/^\//, "")}/`;
+  const mk = (partial) => ({
+    profileId: item.profileId,
+    username: item.username,
+    verified: false,
+    stateBefore: null,
+    stateAfter: null,
+    message: null,
+    ...partial,
+  });
+  const wanted = item.username.toLowerCase().replace(/^@/, "");
+
+  const nav = await navigateBySearch(session, item.username, args);
+  if (!nav.ok) {
+    try {
+      await session.page.goto(url, { waitUntil: "domcontentloaded", timeout: ACTIONS.navTimeoutMs });
+    } catch (error) {
+      return mk({ outcome: "failed", message: `Could not open the profile: ${plainMessage(error)}` });
+    }
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return mk({
+      outcome: "not_logged_in",
+      message: "The session was redirected to the login page.",
+    });
+  }
+  const snapshot = await describe(session);
+  if (snapshot.looksRestricted) {
+    return mk({ outcome: "restricted", message: RESTRICTION_MESSAGE });
+  }
+
+  // Identity before the first account-changing gesture (the same rule as
+  // the unfollow item): the page must show the intended handle.
+  const handle = await session.page.evaluate(CURRENT_HANDLE).catch(() => "");
+  if (handle !== wanted) {
+    return mk({
+      outcome: "failed",
+      message:
+        `The window shows /${handle || "…"} instead of /${wanted} — ` +
+        "check the open window before retrying this profile.",
+    });
+  }
+
+  // The menu oracle needs the profile hydrated; wait (bounded) for it.
+  const headerTimeoutMs = args.headerTimeoutMs ?? ACTIONS.headerTimeoutMs;
+  const deadline = Date.now() + headerTimeoutMs;
+  let ready = false;
+  for (;;) {
+    const found = await session.page.evaluate(OPTIONS_BUTTON_PRESENT).catch(() => false);
+    if (found) { ready = true; break; }
+    if (Date.now() >= deadline) break;
+    await sleep(args.headerPollMs ?? ACTIONS.headerPollMs);
+  }
+  if (!ready) {
+    return mk({
+      outcome: "failed",
+      message:
+        "The profile did not finish rendering within the wait — the page layout may have " +
+        "changed. Check the open window.",
+    });
+  }
+
+  const before = await readBlockState(session, args);
+  if (before === "blocked") {
+    return mk({
+      outcome: "already_done",
+      verified: true,
+      stateBefore: "blocked",
+      stateAfter: "blocked",
+      message: "Already blocked — nothing to do.",
+    });
+  }
+  if (before !== "not_blocked") {
+    return mk({
+      outcome: "failed",
+      stateBefore: "unknown",
+      message:
+        "The profile menu did not show a Block/Unblock state — the page layout may have " +
+        "changed. Nothing was clicked; check the open window.",
+    });
+  }
+
+  // Open the menu once, then click "Block" in it (the census: items are
+  // div[role='button'] with plain text; the ElementHandle click is the
+  // reliable interaction). Dialog fingerprints are taken BEFORE the
+  // account-changing click: only dialogs that appear after it may be
+  // confirmed.
+  const items = await readBlockMenu(session, args);
+  if (blockStateFromItems(items) !== "not_blocked") {
+    await closeBlockMenu(session);
+    return mk({
+      outcome: "failed",
+      stateBefore: "not_blocked",
+      message: "The profile menu could not be reopened for the click. Nothing was clicked.",
+    });
+  }
+  const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
+  const clicked = await clickBlockMenuItem(session, "block");
+  const matched = await settleForDialog(session, known, ["unblock"]);
+  await closeBlockMenu(session);
+
+  // Read the state back: the menu must now show "Unblock" (the adaptive
+  // settle — a fast flip is confirmed in the first read; the read-back
+  // still decides).
+  const after = await pollPageRead(
+    () => readBlockState(session, args),
+    (state) => state === "blocked",
+    ACTIONS.blockedStateTimeoutMs,
+    args.blockedStatePollMs ?? ACTIONS.blockedStatePollMs,
+  );
+
+  if (after === "blocked") {
+    return mk({
+      outcome: "succeeded",
+      verified: true,
+      stateBefore: "not_blocked",
+      stateAfter: "blocked",
+      message:
+        matched.length > 0
+          ? `Confirmed the dialog ("${matched.join('", "')}").`
+          : clicked
+            ? null
+            : "The state flipped without the menu click landing — likely a page refresh.",
+    });
+  }
+  return mk({
+    outcome: "failed",
+    stateBefore: "not_blocked",
+    stateAfter: after,
+    message:
+      "The action was performed in the window but the profile still shows not blocked — " +
+      "verify the result in the open window.",
+  });
+}
+
+/**
+ * Waits (bounded) for the blocked-accounts page to hydrate. Returns
+ * `{ ok: true, rows }` once rows are visible, or `{ ok: true, rows: 0,
+ * empty: true }` when the deadline passed with the heading still present
+ * (a genuinely empty list; the census could not observe the empty state, so
+ * this is the documented ambiguity), or `{ ok: false }` when the page never
+ * showed the heading (the wrong page — the caller reports an honest
+ * failure, never a guess).
+ */
+async function waitForBlockedPage(session, args) {
+  const pollMs = args.blockedPollMs ?? ACTIONS.blockedPollMs;
+  const timeoutMs = args.blockedTimeoutMs ?? ACTIONS.blockedTimeoutMs;
+  const deadline = Date.now() + timeoutMs;
+  let heading = false;
+  for (;;) {
+    const state = await session.page.evaluate(BLOCKED_PAGE_STATE).catch(() => null);
+    if (state) {
+      heading = heading || state.heading;
+      if (state.rows > 0) return { ok: true, rows: state.rows, empty: false };
+    }
+    if (Date.now() >= deadline) {
+      return heading ? { ok: true, rows: 0, empty: true } : { ok: false };
+    }
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * One UNBLOCK item (ADR 0023): the blocked-accounts page is REUSED across
+ * the run (the same page the whole run works on — no per-item navigation):
+ * locate the row by EXACT username, click its "Unblock" control, confirm
+ * the dialog, and read the state back by ROW ABSENCE (the list re-renders
+ * on every commit — the row leaving is the flip). A row that is not on the
+ * page at all is `already_done` (nothing to unblock). The menu oracle is
+ * the fallback when the row read is unreadable at the deadline (0 rows —
+ * a layout change cannot be distinguished from a vanished list).
+ */
+async function runUnblockAccountItem(session, item, args) {
+  const mk = (partial) => ({
+    profileId: item.profileId,
+    username: item.username,
+    verified: false,
+    stateBefore: null,
+    stateAfter: null,
+    message: null,
+    ...partial,
+  });
+
+  // The blocked-accounts page is REUSED across the run (the plan's page
+  // reuse): each item navigates only when the window has drifted elsewhere
+  // (a successful unblock re-renders the list in place — the URL stays).
+  const blockedUrl = args.blockedAccountsUrl || BLOCKED_ACCOUNTS_URL;
+  const onBlockedPage = session.page.url().startsWith(blockedUrl.split("?")[0]);
+  if (!onBlockedPage) {
+    try {
+      await session.page.goto(blockedUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: ACTIONS.navTimeoutMs,
+      });
+    } catch (error) {
+      return mk({ outcome: "failed", message: `Could not open the blocked list: ${plainMessage(error)}` });
+    }
+  }
+
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return mk({
+      outcome: "not_logged_in",
+      message: "The session was redirected to the login page.",
+    });
+  }
+  const snapshot = await describe(session);
+  if (snapshot.looksRestricted) {
+    return mk({ outcome: "restricted", message: RESTRICTION_MESSAGE });
+  }
+
+  const ready = await waitForBlockedPage(session, args);
+  if (!ready.ok) {
+    return mk({
+      outcome: "failed",
+      message:
+        "The blocked-accounts page did not render its list — the page layout may have " +
+        "changed. Check the open window.",
+    });
+  }
+  if (ready.empty) {
+    return mk({
+      outcome: "already_done",
+      verified: true,
+      stateBefore: "not_blocked",
+      stateAfter: "not_blocked",
+      message: "The blocked list rendered empty — nothing to unblock.",
+    });
+  }
+
+  const found = await session.page.evaluate(BLOCKED_ROW_FIND, item.username).catch(() => null);
+  if (!found || !found.found) {
+    return mk({
+      outcome: "already_done",
+      verified: true,
+      stateBefore: "not_blocked",
+      stateAfter: "not_blocked",
+      message: "Not on the blocked list — nothing to unblock.",
+    });
+  }
+
+  const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
+  await session.page.mouse.click(found.cx, found.cy);
+  const matched = await settleForDialog(session, known, ["unblock"]);
+
+  // Read-back: the row must be ABSENT (the list re-renders on commit).
+  const after = await pollPageRead(
+    () => session.page.evaluate(BLOCKED_ROW_FIND, item.username).catch(() => ({ found: true, rows: 0 })),
+    (read) => !read.found,
+    ACTIONS.blockedStateTimeoutMs,
+    args.blockedStatePollMs ?? ACTIONS.blockedStatePollMs,
+  );
+
+  if (!after.found) {
+    return mk({
+      outcome: "succeeded",
+      verified: true,
+      stateBefore: "blocked",
+      stateAfter: "not_blocked",
+      message:
+        matched.length > 0 ? `Confirmed the dialog ("${matched.join('", "')}").` : null,
+    });
+  }
+  // Ambiguous deadline: the row read sees 0 rows (a layout change cannot be
+  // distinguished from a vanished list) — consult the profile ⋯ menu as the
+  // second oracle before declaring failure.
+  if (after.rows === 0) {
+    const base = args.profileBaseUrl || PROFILE_BASE;
+    try {
+      await session.page.goto(
+        `${base}${item.username.replace(/^\//, "")}/`,
+        { waitUntil: "domcontentloaded", timeout: ACTIONS.navTimeoutMs },
+      );
+      const handle = await session.page.evaluate(CURRENT_HANDLE).catch(() => "");
+      if (handle === item.username.toLowerCase().replace(/^@/, "")) {
+        const state = await readBlockState(session, args);
+        if (state === "not_blocked") {
+          return mk({
+            outcome: "succeeded",
+            verified: true,
+            stateBefore: "blocked",
+            stateAfter: "not_blocked",
+            message: "Confirmed via the profile menu (the list row could not be re-read).",
+          });
+        }
+      }
+    } catch {
+      // The fallback oracle failed too: the honest failure below stands.
+    }
+  }
+  return mk({
+    outcome: "failed",
+    stateBefore: "blocked",
+    stateAfter: "blocked",
+    message:
+      "The action was performed in the window but the row is still on the blocked list — " +
       "verify the result in the open window.",
   });
 }
@@ -4450,23 +5326,31 @@ async function runActionRun(session, job, args) {
       return;
     }
 
-    // A Close Friends apply runs as a whole-list pass (the dispatch above);
-    // a closeFriends item in this per-item loop means a mixed run the
-    // application never produces — refuse it rather than let the fallback
-    // ternary mis-route it to another action.
-    if (item.action === "closeFriends") {
+    // Whole-list passes dispatch above; a pass action in this per-item loop
+    // means a mixed run the application never produces — refuse it rather
+    // than let a fallback mis-route it to another action.
+    if (item.action === "closeFriends" || item.action === "includeStory") {
       job.state = "error";
       job.message =
-        "A Close Friends apply must run as a whole-list pass; this run mixes actions and cannot be performed.";
+        `A ${item.action} run must run as a whole-list pass; this run mixes actions and cannot be performed.`;
       return;
     }
 
-    const result =
-      item.action === "unfollow"
-        ? await runUnfollowItem(session, item, args)
-        : item.action === "hideStory"
-          ? await runHideStoryItem(session, item, args)
-          : await runRemoveFollowerItem(session, item, args);
+    // Explicit dispatch (no fallback ternary): an unknown action is a
+    // programming error the run reports, never a silent mis-route (the old
+    // trailing `removeFollower` fallback would have run the WRONG action on
+    // a block/unblock item).
+    let result;
+    if (item.action === "unfollow") result = await runUnfollowItem(session, item, args);
+    else if (item.action === "hideStory") result = await runHideStoryItem(session, item, args);
+    else if (item.action === "removeFollower") result = await runRemoveFollowerItem(session, item, args);
+    else if (item.action === "block") result = await runBlockAccountItem(session, item, args);
+    else if (item.action === "unblock") result = await runUnblockAccountItem(session, item, args);
+    else {
+      job.state = "error";
+      job.message = `Unknown action kind "${item.action}" — the run was not performed.`;
+      return;
+    }
     job.results.push(result);
 
     if (result.outcome === "restricted") {
@@ -4527,6 +5411,11 @@ function collectResult(args) {
     self: job.self,
     followers: job.followers ?? { count: 0, people: [] },
     following: job.following ?? { count: 0, people: [] },
+    // ADR 0023: the third channel. A targeted `lists` run or a non-challenge
+    // failure of the blocked tab yields an EMPTY list here (the status
+    // `message` disambiguates a failed read from a genuinely empty one);
+    // the ingest writes no `blocked` entries from it.
+    blocked: job.blocked ?? { count: 0, people: [] },
     followersTotal: job.followersTotal ?? null,
     followingTotal: job.followingTotal ?? null,
     capturedAt: job.startedAt,

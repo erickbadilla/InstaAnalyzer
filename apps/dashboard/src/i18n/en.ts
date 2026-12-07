@@ -13,6 +13,7 @@ export const en = {
   "nav.movement": "Movement",
   "nav.operations": "Operations",
   "nav.privacy": "Privacy lists",
+  "nav.blocked": "Blocked",
   "nav.accounts": "Accounts",
   "nav.browser": "Browser",
   "nav.settings": "Settings",
@@ -109,6 +110,8 @@ export const en = {
   "ops.type.SHOW_STORY_TO_ACCOUNT": "Show story",
   "ops.type.SHOW_STORY_TO_SELECTION": "Show stories (selection)",
   "ops.type.APPLY_CLOSE_FRIENDS_SELECTION": "Close Friends (selection)",
+  "ops.type.BLOCK_ACCOUNT": "Block",
+  "ops.type.UNBLOCK_ACCOUNT": "Unblock",
   "ops.status.draft": "Draft",
   "ops.status.ready": "Ready",
   "ops.status.awaiting_confirmation": "Awaiting confirmation",
@@ -223,6 +226,33 @@ export const en = {
   "priv.empty": "No lists yet",
   "priv.emptyBody":
     "Create lists of people to exclude from — or include in — your stories, or manage your Close Friends.",
+
+  // Blocked (block / unblock — ADR 0023)
+  "blocked.title": "Blocked accounts",
+  "blocked.intro":
+    "Block collected followers or following — or type any username — and unblock people from your stored blocked list. Both run in your visible browser, one account at a time, at a human pace; you start each run and can stop it any time.",
+  "blocked.sync": "Sync lists (incl. blocked)",
+  "blocked.syncing": "Collecting from the browser…",
+  "blocked.syncProgress":
+    "{followers} followers · {following} following · {blocked} blocked so far",
+  "blocked.lastCollected": "Last collected {date}",
+  "blocked.blockTitle": "Block accounts",
+  "blocked.blockBody":
+    "Pick people from your lists, or add usernames by hand. Blocking is the most destructive action in the app: it severs the relationship both ways — they can't see your content or message you, and you can't see theirs or message them. They are not notified, but they may notice.",
+  "blocked.blockHint":
+    "The run opens each profile in your visible browser and reads the result back — a change that doesn't stick is reported as failed.",
+  "blocked.blockSelected": "Block selected ({count})",
+  "blocked.usernamesLabel": "Or add usernames by hand",
+  "blocked.usernamesPlaceholder": "username (no @ needed)",
+  "blocked.usernamesAdd": "Add",
+  "blocked.usernamesRemove": "Remove @{name}",
+  "blocked.unblockTitle": "Unblock accounts",
+  "blocked.unblockBody":
+    "Unblocking runs against the live blocked-accounts page — the stored list below is only this picker's cache. Unblocking does NOT restore any follow: the person can see your public content and message you again, but they would have to follow you again themselves.",
+  "blocked.unblockSelected": "Unblock selected ({count})",
+  "blocked.emptyStored": "Nothing stored as blocked yet",
+  "blocked.emptyStoredBody":
+    "Run “Sync lists” to capture the blocked-accounts page, then pick people here to unblock.",
 
   // Accounts
   "acc.title": "Accounts",

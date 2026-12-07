@@ -61,12 +61,16 @@ export function createRelationshipSnapshot(
  * The relationship kinds one snapshot can hold. `close_friend` is the
  * point-in-time Close Friends people page of legacy export snapshots (ADR
  * 0015) — a third people list of
- * the same class as follower/following. It is deliberately NOT a view/analysis
- * kind (see RelationshipKind in relationships.ts, which stays binary): Close
- * Friends membership is platform state the product reads, not a derived view
- * of the two relationship directions.
+ * the same class as follower/following. `blocked` is the point-in-time
+ * blocked-accounts page of browser collections (ADR 0023) — the same class
+ * again: platform state the product reads, captured alongside the two
+ * relationship directions so unblock can work from stored data. Both extra
+ * kinds are deliberately NOT view/analysis kinds (see RelationshipKind in
+ * relationships.ts, which stays binary, and MovementKind, which stays
+ * binary): they must never fold into a relationship direction or appear as
+ * follower movement.
  */
-export type RelationshipEntryKind = "follower" | "following" | "close_friend";
+export type RelationshipEntryKind = "follower" | "following" | "close_friend" | "blocked";
 
 /** A single follower or following relationship within a snapshot. */
 export interface RelationshipEntry {

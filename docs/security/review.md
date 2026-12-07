@@ -292,6 +292,37 @@ The page facts above are the live census of 2026-11-22 (the agent file header; f
 §5.6); if the layout drifts, the pass degrades to honest `failed`/`not_found` results rather
 than acting on a misread page.
 
+## 12. Block / unblock: the most destructive supervised action (ADR 0023)
+
+Block severs the follow both ways and hides all content both ways — wider and harder to undo
+than any other supervised action (unfollow removes one direction; story/CF changes are list-
+scoped). Its security properties are §9's (per-run consent, visibility, stoppability,
+challenge-stop, read-back), with block-specific additions:
+
+- **Consent wording discloses the blast radius.** The `blockAccount` capability descriptor (and
+  the dashboard's confirmation) states, before the run: blocking removes the follow both ways,
+  hides all of your content and all of theirs from each other, and is reversible only per person
+  via unblock. The user's execute click is consent to THAT wording, not to "remove a follower".
+- **Batch block-rate carries the same challenge risk as every supervised run** — same mitigations
+  (human 1–3 s pace, 500-item cap, challenge hard-stop, no retries of failed account-changing
+  requests). No copy claims these make blocking "safe" for the account (spec §16.3).
+- **The stored blocked list is a cache, never the truth.** Unblock always executes against the
+  live blocked-accounts page; a failed blocked-tab read is reported through the run's note and
+  never silently empty (a silently empty list would make the unblock picker look "all clear").
+- **Read-back is honest in both directions.** Block: the ⋯ menu is read BEFORE the click
+  (already blocked → `already_done`, never re-clicked) and after it (bounded poll for "Unblock").
+  Unblock: row-absence polling; a missing row is resolved by the ⋯ menu oracle — "Block" present
+  → `already_done`, "Unblock" present → `not_found` — never a success claimed for a row that was
+  not seen to change.
+- **The confirm dialogs are fingerprint-gated, not guessed.** Their fingerprints are not
+  probeable read-only (opening one is the account-changing click); an unrecognized dialog FAILS
+  the item — the agent never clicks through a dialog it cannot fingerprint. Settled by the first
+  supervised live run (2026-12-07): **no confirm dialog exists in either direction** — the ⋯
+  menu's "Block" and the blocked-page row's "Unblock" each commit directly on click (feasibility
+  §5.7). The fingerprint gate stays as a safety net for layout variants, and a matched
+  affirmative button's text is recorded in the item result, so any dialog that reappears is
+  surfaced in the durable history instead of being silently clicked.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
@@ -305,6 +336,7 @@ than acting on a misread page.
 | Account restriction during a supervised run     | The residual platform risk the user accepted in asking for action automation (ADR 0013). Mitigated, not eliminated: explicit per-run consent; every click visible in the user's own window; human pace; the first challenge halts the run and requires the user's review; stoppable at any time; the purely user-guided flow always remains available. No "safe rate" is claimed (spec §16.3). |
 | Story inclusion's global blast radius           | One inclusion run hides **every** follower of the account — a wider side effect than the per-item actions. Accepted because: the consent screen states exactly that before the run starts; the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change (member unhides and non-member hides alike) is read back before being claimed; and the outcome is reversible — the same page, or a re-run with a different list, reconciles idempotently (ADR 0014). |
 | Close Friends apply's list-wide blast radius    | One apply sets the account's **entire global** Close Friends list to exactly the list's members — and any content already shared to the Close Friends audience is re-scoped to the new membership immediately. Accepted because: the consent states exactly that before the run starts (the named removals from the export preview when available, a count otherwise); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change is read back, and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the outcome is re-reconcilable — a list seeded from the previous Close Friends snapshot state (§13.5.5) re-applied restores it (ADR 0015). |
+| Block's both-ways blast radius                   | Block hides **all** content both ways and severs the follow both ways — the most destructive action in the product, and unlike the inclusion/CF reconciliations its side effect is not re-reconcilable in bulk (unblock is per person). Accepted because: the consent descriptor discloses exactly that before the run starts (§12); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every item is read back (menu state before AND after the click; row-absence polling for unblock) and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the action is reversible per person through the supervised unblock flow (ADR 0023). The batch block-rate challenge risk is the same accepted residual risk as any supervised run ("Account restriction during a supervised run", above). |
 
 ## Verification
 

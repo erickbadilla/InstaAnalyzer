@@ -560,6 +560,7 @@ if (chromiumInstalled) {
     let loginUrl = "";
     let challengeUrl = "";
     let homeUrl = "";
+    let blockedUrl = "";
 
     beforeAll(async () => {
       root = await mkdtemp(join(tmpdir(), "igpm-collect-test-"));
@@ -639,6 +640,14 @@ if (chromiumInstalled) {
       loginUrl = `file://${join(root, "login.html")}`;
       challengeUrl = `file://${join(root, "challenge.html")}`;
       homeUrl = `file://${join(root, "home.html")}`;
+      // The blocked-accounts page (ADR 0023): a FULL collect opens it as
+      // the third channel's tab. Without this override the tab would
+      // navigate to the real instagram.com — the fixtures are hermetic.
+      await writeFile(
+        join(root, "blocked.html"),
+        blockedFixture(["blocked.one", "blocked_two", "user.three"]),
+      );
+      blockedUrl = `file://${join(root, "blocked.html")}`;
       session = new PlaywrightBrowserSession({
         profilesDir: join(root, "profiles"),
         startUrl: homeUrl,
@@ -646,6 +655,7 @@ if (chromiumInstalled) {
         launchTimeoutMs: 30_000,
         collectionUrls: { profileUrl },
         collectionDelaysMs: { min: 40, max: 90 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
     });
 
@@ -714,6 +724,15 @@ if (chromiumInstalled) {
       // New-layout button (no aria-pressed): the state is the button text.
       expect(result!.following.people[0]!.following).toBe(false); // i=0 → "Follow"
       expect(result!.following.people[1]!.following).toBe(true); // i=1 → "Following"
+
+      // The third channel (ADR 0023): a FULL collect reads the
+      // blocked-accounts page too — the fixture's rows, in page order.
+      expect(result!.blocked.count).toBe(3);
+      expect(result!.blocked.people.map((p) => p.username)).toEqual([
+        "blocked.one",
+        "blocked_two",
+        "user.three",
+      ]);
     }, 60_000);
 
     test("a repeat collect is reported as consumed, not re-run", async () => {
@@ -736,6 +755,86 @@ if (chromiumInstalled) {
       expect(status.fresh).toBe(true);
     }, 60_000);
 
+    test("a non-challenge blocked-tab failure leaves the job done with blocked null (ADR 0023)", async () => {
+      // The third channel's failure isolation: a blocked page that never
+      // renders its panel does NOT regress the core lists — the job stays
+      // `done`, `blocked` stays null (status) / an empty list (result), and
+      // the message explains the failed read.
+      await writeFile(
+        join(root, "blocked-nopanel.html"),
+        blockedFixture([], { noPanel: true }),
+      );
+      const blockedSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-blkfail"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl },
+        collectionDelaysMs: { min: 40, max: 90 },
+        actionUrls: { blockedAccountsUrl: `file://${join(root, "blocked-nopanel.html")}` },
+      });
+      await blockedSession.launch("acc-blkfail");
+      try {
+        const started = await blockedSession.collectRelationships("acc-blkfail");
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 60_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          status = await blockedSession.collectStatus("acc-blkfail");
+        }
+        expect(status.state).toBe("done");
+        expect(status.blocked).toBeNull();
+        expect(status.message ?? "").toMatch(/blocked-accounts page was not captured/);
+        const result = await blockedSession.collectResult("acc-blkfail");
+        expect(result).not.toBeNull();
+        // The lists never regress on the failed third channel.
+        expect(result!.followers.people.length).toBeGreaterThan(0);
+        expect(result!.following.people.length).toBeGreaterThan(0);
+        // The result carries an EMPTY blocked list (the status `message` is
+        // what disambiguates a failed read from a genuinely empty one).
+        expect(result!.blocked.count).toBe(0);
+        expect(result!.blocked.people).toEqual([]);
+      } finally {
+        await blockedSession.dispose();
+      }
+    }, 90_000);
+
+    test("a challenge in the blocked tab hard-stops the collect run", async () => {
+      // Platform-level ends are NOT isolated like the non-challenge ones:
+      // a challenge anywhere is a hard stop (spec §16.3 — never retry a
+      // restricted request; the user resolves it and resumes).
+      await writeFile(
+        join(root, "blocked-challenge.html"),
+        "<!doctype html><html><head><title>Challenge</title></head>" +
+          "<body><p>We've detected unusual activity. Confirm it's you.</p></body></html>",
+      );
+      const blockedSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-blkchal"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl },
+        collectionDelaysMs: { min: 40, max: 90 },
+        actionUrls: { blockedAccountsUrl: `file://${join(root, "blocked-challenge.html")}` },
+      });
+      await blockedSession.launch("acc-blkchal");
+      try {
+        const started = await blockedSession.collectRelationships("acc-blkchal");
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 60_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          status = await blockedSession.collectStatus("acc-blkchal");
+        }
+        expect(status.state).toBe("restricted");
+        expect(status.message ?? "").toMatch(/challenge|security|restriction/i);
+      } finally {
+        await blockedSession.dispose();
+      }
+    }, 90_000);
+
     test("a login redirect reports not_logged_in", async () => {
       const loginSession = new PlaywrightBrowserSession({
         profilesDir: join(root, "profiles-login"),
@@ -744,6 +843,7 @@ if (chromiumInstalled) {
         launchTimeoutMs: 30_000,
         collectionUrls: { profileUrl: loginUrl },
         collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
       try {
         await loginSession.launch("acc-l");
@@ -768,6 +868,7 @@ if (chromiumInstalled) {
         launchTimeoutMs: 30_000,
         collectionUrls: { profileUrl: challengeUrl },
         collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
       try {
         await challengeSession.launch("acc-ch");
@@ -797,6 +898,7 @@ if (chromiumInstalled) {
         launchTimeoutMs: 30_000,
         collectionUrls: { profileUrl: deferredProfileUrl },
         collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
       try {
         await deferredSession.launch("acc-d");
@@ -843,6 +945,7 @@ if (chromiumInstalled) {
         collectionUrls: { profileUrl: nostatsProfileUrl },
         collectionDelaysMs: { min: 20, max: 40 },
         collectionHeaderWaitMs: { timeout: 1_000, poll: 100 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
       try {
         await noStatsSession.launch("acc-n");
@@ -873,6 +976,7 @@ if (chromiumInstalled) {
         collectionUrls: { profileUrl: ghostProfileUrl },
         collectionDelaysMs: { min: 20, max: 40 },
         collectionDialogWaitMs: { timeout: 1_000, poll: 100 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
       });
       try {
         await ghostSession.launch("acc-ghostc");
@@ -1587,6 +1691,223 @@ function closeFriendsFixture(
 </body></html>`;
 }
 
+interface BlockedFixtureOptions {
+  /**
+   * The rows mount ~400ms after load behind a spinner — the live shell race
+   * (census 2026-12-07: the heading renders ~0.3s, the ROWS ~0.8–1.2s).
+   * The agent's readiness gate keys on ROWS, never on the heading, so the
+   * bounded poll must catch the late mount.
+   */
+  ghostRows?: boolean;
+  /** The heading renders but no rows ever do (a genuinely empty list). */
+  noRows?: boolean;
+  /** The page never renders the panel at all (a wrong-page / layout change). */
+  noPanel?: boolean;
+}
+
+/**
+ * A fixture of Instagram's blocked-accounts settings page (census
+ * 2026-12-07, accounts/blocked_accounts/): a "Blocked accounts" heading and
+ * one row per blocked person. The wbloks row family again — the username is
+ * a BOLD `<span>` (fontWeight ≥ 600, NOT a link), the subtitle a gray span
+ * (fontWeight 400), and the row's only semantic anchor is its Unblock
+ * control: `div[role='button']` with aria-label "Unblock" whose inner span
+ * is fontWeight 700. The rows carry NO profile anchors, and every row is
+ * rendered at once (no lazy load — the live page renders all rows).
+ *
+ * The row IS the clickable unit around the control: the agent climbs from
+ * each control to the narrowest ancestor holding exactly one Unblock
+ * control and at least a row tall (≥40px), which is what this fixture's
+ * row layout (min-height 60px, one control per row) exercises.
+ */
+function blockedFixture(usernames: string[], opts: BlockedFixtureOptions = {}): string {
+  return `<!doctype html><html><head><title>Blocked accounts</title></head>
+<body style="margin:0">
+<main style="padding:16px">
+  ${opts.noPanel ? "" : "<h2>Blocked accounts</h2>"}
+  <p>You blocked ${usernames.length} account${usernames.length === 1 ? "" : "s"}.</p>
+  <div id="spinner" style="width:24px;height:24px;border:3px solid #eee;border-top-color:#363bff;border-radius:50"></div>
+  <div id="list" style="margin-top:8px"></div>
+</main>
+<script>
+  const NAMES = ${JSON.stringify(usernames)};
+  const OPTS = ${JSON.stringify({
+    ghostRows: opts.ghostRows ?? false,
+    noRows: opts.noRows ?? false,
+    noPanel: opts.noPanel ?? false,
+  })};
+  const list = document.getElementById("list");
+  const spinner = document.getElementById("spinner");
+
+  function makeRow(u) {
+    // The row: ≥40px tall (the agent's climb bound), one Unblock control
+    // inside, a bold username span OUTSIDE any role=button element, and a
+    // gray subtitle span. No anchors anywhere in the row.
+    const row = document.createElement("div");
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;" +
+      "min-height:60px;padding:4px 8px;border-bottom:1px solid #eee;";
+    row.dataset.u = u;
+    const left = document.createElement("div");
+    left.style.cssText = "display:flex;flex-direction:column;min-width:0;";
+    const name = document.createElement("span");
+    name.style.fontWeight = "600";
+    name.textContent = u;
+    const sub = document.createElement("span");
+    sub.style.fontWeight = "400";
+    sub.style.color = "rgb(111,118,128)";
+    sub.textContent = u.replace(".", " ");
+    left.appendChild(name);
+    left.appendChild(sub);
+    // The Unblock control: role=button + aria-label, inner span fw 700
+    // (the census's per-row semantic anchor). Clicking it "commits": the
+    // row leaves the DOM and the list re-renders (the live re-render).
+    const control = document.createElement("div");
+    control.setAttribute("role", "button");
+    control.setAttribute("aria-label", "Unblock");
+    control.style.cssText = "padding:8px 12px;cursor:pointer;flex:none;";
+    const label = document.createElement("span");
+    label.style.fontWeight = "700";
+    label.textContent = "Unblock";
+    control.appendChild(label);
+    control.addEventListener("click", () => {
+      row.remove();
+      if (list.children.length === 0) spinner.style.display = "none";
+    });
+    row.appendChild(left);
+    row.appendChild(control);
+    return row;
+  }
+
+  function initial() {
+    spinner.style.display = "none";
+    if (OPTS.noPanel || OPTS.noRows) return;
+    for (const u of NAMES) list.appendChild(makeRow(u));
+  }
+
+  if (OPTS.ghostRows) {
+    // The live shell race (census 2026-12-07): the heading is up at ~0.3s
+    // but the rows render ~0.8–1.2s behind the spinner; the fixture
+    // compresses it to 400ms so the bounded poll is exercised.
+    setTimeout(initial, 400);
+  } else {
+    initial();
+  }
+</script>
+</body></html>`;
+}
+
+/**
+ * A fixture of a profile page with the ⋯ OPTIONS menu (the block-state
+ * oracle; census 2026-12-07). The menu is a PLAIN div (no role=menu — the
+ * agent's MENU_ITEMS keys on content, not role) of `div[role='button']`
+ * items with plain text: not-blocked → Block first; blocked → UNBLOCK
+ * first. The ⋯ anchor re-enacts the LIVE variant (Phase-5 probe 2026-12-07,
+ * /eminem/): a `div[role='button']` (32×32) whose accessible text "Options"
+ * comes from an inner svg title — NOT a native `<button>` (the tag varies by
+ * page variant; the agent's anchor query matches both). Clicking "Block"
+ * opens a confirmation dialog (role=dialog)
+ * whose affirmative button flips the state — the menu re-renders with
+ * UNBLOCK and the native action-row button flips "Follow" → "Unblock"
+ * (the second, fallback read-back signal).
+ *
+ * Kinds:
+ * - `notBlocked`: the happy path — menu Block → dialog → flips to blocked.
+ * - `blocked`: UNBLOCK from the start — a block run must report
+ *   `already_done` without clicking anything.
+ * - `stuck`: the dialog's button matches no affirmative verb and the state
+ *   never flips — the read-back must FAIL the item, never assume success.
+ * - `challenge`: a restriction screen — the run stops for user review.
+ * - `unknownMenu`: the ⋯ button exists but the menu holds no recognized
+ *   item — the state is unreadable, which is a failed item, never a guess.
+ * - `noMenu`: the profile renders without any ⋯ button — the bounded
+ *   hydration wait expires and the item fails explicitly.
+ */
+function blockProfileFixture(
+  kind: "notBlocked" | "blocked" | "stuck" | "challenge" | "unknownMenu" | "noMenu",
+): string {
+  if (kind === "challenge") {
+    return (
+      "<!doctype html><html><head><title>Challenge</title></head>" +
+      "<body><p>We've detected unusual activity. Confirm it's you.</p></body></html>"
+    );
+  }
+  const blocked = kind === "blocked";
+  // The live anchor shape (census 2026-12-07, /eminem/): div[role=button],
+  // 32×32, accessible text from the inner svg title — no aria-label, and a
+  // div (not a native button). Geometry matters: the agent's isVisible gate
+  // needs a non-zero rect.
+  const optsButton =
+    kind === "noMenu"
+      ? ""
+      : '<div id="opts" role="button" style="width:32px;height:32px;cursor:pointer;">' +
+        '<svg role="img" aria-label="Options" width="16" height="16"><title>Options</title></svg></div>';
+  return `<!doctype html><html><head><title>Fixture Profile</title></head>
+<body><main>
+  <h1>Fixture</h1>
+  <div id="actions"><button id="native">${blocked ? "Unblock" : "Follow"}</button></div>
+  ${optsButton}
+</main>
+<div id="menu" style="display:none;position:fixed;left:120px;top:60px;background:#fff;border:1px solid #ccc;z-index:20;"></div>
+<script>
+  const KIND = ${JSON.stringify(kind)};
+  let blocked = ${blocked};
+  const menu = document.getElementById("menu");
+  const native = document.getElementById("native");
+  const opts = document.getElementById("opts");
+
+  function renderMenu() {
+    menu.innerHTML = "";
+    const items =
+      KIND === "unknownMenu"
+        ? ["Log out"]
+        : blocked
+          ? ["Unblock", "Restrict", "Report", "Share to...", "About this account"]
+          : ["Block", "Restrict", "Report", "Share to...", "About this account"];
+    for (const text of items) {
+      const item = document.createElement("div");
+      item.setAttribute("role", "button");
+      item.style.cssText = "padding:10px 16px;cursor:pointer;font-weight:600;";
+      item.textContent = text;
+      item.addEventListener("click", () => onItem(text));
+      menu.appendChild(item);
+    }
+  }
+  function onItem(text) {
+    if (text.toLowerCase() !== "block") return; // Restrict/Report are out of scope.
+    menu.style.display = "none";
+    const d = document.createElement("div");
+    d.setAttribute("role", "dialog");
+    d.style.cssText =
+      "display:block;position:fixed;left:30%;top:30%;background:#fff;" +
+      "border:1px solid #ccc;padding:16px;z-index:30;";
+    d.innerHTML =
+      KIND === "stuck"
+        ? "<p>Something went wrong.</p><button id='c'>Not now</button>"
+        : "<p>Block this account?</p><button id='c'>Block</button>";
+    document.body.appendChild(d);
+    d.querySelector("#c").addEventListener("click", () => {
+      if (KIND !== "stuck") {
+        blocked = true;
+        native.textContent = "Unblock";
+        renderMenu(); // the menu re-renders in the blocked state
+      }
+      d.remove();
+    });
+  }
+  if (opts) {
+    opts.addEventListener("click", () => {
+      renderMenu();
+      menu.style.display = menu.style.display === "none" ? "block" : "none";
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") menu.style.display = "none";
+  });
+</script>
+</body></html>`;
+}
+
 if (chromiumInstalled) {
   describe("Playwright supervised actions (Chromium fixtures)", () => {
     let root: string;
@@ -1632,6 +1953,18 @@ if (chromiumInstalled) {
         profileId: `p-${username}-${i}`,
         username,
         action: "closeFriends",
+      }));
+    const block = (...usernames: string[]): BrowserActionItem[] =>
+      usernames.map((username, i) => ({
+        profileId: `p-${username}-${i}`,
+        username,
+        action: "block",
+      }));
+    const unblock = (...usernames: string[]): BrowserActionItem[] =>
+      usernames.map((username, i) => ({
+        profileId: `p-${username}-${i}`,
+        username,
+        action: "unblock",
       }));
 
     /**
@@ -1713,7 +2046,20 @@ if (chromiumInstalled) {
       // The Close Friends settings page (route "closefriends"), rewritten
       // per closeFriends test.
       profilePages.closefriends = closeFriendsFixture(["nobody"], []);
+      // The block-action profile pages (routes per ADR 0023 test), each a
+      // kind of the ⋯ menu oracle; rewritten state is per-route so tests
+      // do not interfere.
+      profilePages.blockable = blockProfileFixture("notBlocked");
+      profilePages.blockedy = blockProfileFixture("blocked");
+      profilePages.blockstuck = blockProfileFixture("stuck");
+      profilePages.blockunknown = blockProfileFixture("unknownMenu");
+      profilePages.blockchuck = blockProfileFixture("challenge");
+      profilePages.blocknomenu = blockProfileFixture("noMenu");
+      // The blocked-accounts settings page (route "blocked", the unblock
+      // target), rewritten per unblock test.
+      profilePages.blocked = blockedFixture(["nobody"]);
       loginRedirects.add("frank");
+      loginRedirects.add("blockkris");
       session = new PlaywrightBrowserSession({
         profilesDir: join(root, "profiles"),
         startUrl: `file://${join(root, "home.html")}`,
@@ -1723,8 +2069,21 @@ if (chromiumInstalled) {
           profileBaseUrl: profileBase,
           hideStoryUrl: `${profileBase}hidestory/`,
           closeFriendsUrl: `${profileBase}closefriends/`,
+          blockedAccountsUrl: `${profileBase}blocked/`,
         },
         actionDelaysMs: { min: 50, max: 100 },
+        // The block/unblock waits shrunk for the suite: production uses the
+        // agent's human defaults (15s page gate, 8s read-back, the ⋯ menu
+        // oracle bounds). Positive branches exit on the first probe; only
+        // the never-resolves branches cost these bounds.
+        actionBlocked: {
+          timeout: 3_000,
+          poll: 100,
+          stateTimeout: 2_000,
+          statePoll: 100,
+          menuTimeout: 2_000,
+          menuPoll: 100,
+        },
         // The hideStory waits shrunk for the suite: production uses the
         // agent's human defaults (15s hydration, 8s filter/save round-trips).
         // Branches that resolve positively exit on the first probe; only the
@@ -2943,6 +3302,188 @@ if (chromiumInstalled) {
       }
     }, 60_000);
 
+    // --- block (ADR 0023): the ⋯ menu oracle ---------------------------
+
+    test("blocks a profile whose menu shows Block: the read-back verifies", async () => {
+      const started = await session.startActionRun("acc-act", block("blockable"));
+      expect(started.state).toBe("running");
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "blockable",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "not_blocked",
+        stateAfter: "blocked",
+      });
+    }, 60_000);
+
+    test("an already-blocked profile is already_done, never clicked", async () => {
+      await session.startActionRun("acc-act", block("blockedy"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "blockedy",
+        outcome: "already_done",
+        verified: true,
+        stateBefore: "blocked",
+        stateAfter: "blocked",
+      });
+    }, 60_000);
+
+    test("a mixed block run settles per item (one succeeds, one is already blocked)", async () => {
+      await session.startActionRun("acc-act", block("blockable", "blockedy"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({ outcome: "succeeded", verified: true });
+      expect(status.results[1]).toMatchObject({
+        username: "blockedy",
+        outcome: "already_done",
+        verified: true,
+      });
+    }, 60_000);
+
+    test("a block that doesn't stick is failed with a verify-in-the-window message", async () => {
+      // The dialog's button matches no affirmative verb, so the agent
+      // waits out its dialog bound and then reads the state back — which
+      // never flipped. No assumed success: `failed`, never `succeeded`.
+      await session.startActionRun("acc-act", block("blockstuck"));
+      const status = await poll(session, "acc-act", terminal, 45_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "blockstuck",
+        outcome: "failed",
+        verified: false,
+        stateBefore: "not_blocked",
+        stateAfter: "not_blocked",
+      });
+      expect(status.results[0]!.message ?? "").toMatch(
+        /still shows not blocked|verify .* open window/i,
+      );
+    }, 60_000);
+
+    test("an unrecognized profile menu fails the item, never a guess", async () => {
+      // The ⋯ button exists but the menu holds no recognized item: the
+      // state is unreadable → `failed` with stateBefore "unknown", and no
+      // account-changing click was performed.
+      await session.startActionRun("acc-act", block("blockunknown"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "blockunknown",
+        outcome: "failed",
+        verified: false,
+        stateBefore: "unknown",
+      });
+      expect(status.results[0]!.message ?? "").toMatch(/menu did not show|layout/i);
+    }, 60_000);
+
+    test("a login redirect stops the block run", async () => {
+      await session.startActionRun("acc-act", block("blockkris"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("not_logged_in");
+      expect(status.message ?? "").toMatch(/log in/i);
+    }, 60_000);
+
+    test("a profile without the ⋯ menu fails with an explicit bounded error", async () => {
+      // A second session with the header wait shrunk to ~1s: the
+      // never-renders branch is exercised quickly in tests.
+      const fast = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-blockfast"),
+        startUrl: `file://${join(root, "home.html")}`,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        actionUrls: { profileBaseUrl: profileBase },
+        actionDelaysMs: { min: 50, max: 100 },
+        actionHeaderWaitMs: { timeout: 1_000, poll: 100 },
+      });
+      await fast.launch("acc-blockfast");
+      try {
+        await fast.startActionRun("acc-blockfast", block("blocknomenu"));
+        const status = await poll(fast, "acc-blockfast", terminal, 30_000);
+        expect(status.state).toBe("done");
+        expect(status.results[0]).toMatchObject({
+          username: "blocknomenu",
+          outcome: "failed",
+          verified: false,
+        });
+        expect(status.results[0]!.message ?? "").toMatch(/did not finish rendering|layout/i);
+      } finally {
+        await fast.dispose();
+      }
+    }, 60_000);
+
+    // --- unblock (ADR 0023): the blocked-accounts page -------------------
+
+    test("unblocks a row on the blocked page: row absence verifies", async () => {
+      profilePages.blocked = blockedFixture(["b1", "b2", "b3"]);
+      await session.startActionRun("acc-act", unblock("b1"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "b1",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "blocked",
+        stateAfter: "not_blocked",
+      });
+    }, 60_000);
+
+    test("an unblock run reuses the blocked page across items", async () => {
+      // Page reuse (the plan's design): a successful unblock re-renders the
+      // list in place — the second item must NOT need a fresh navigation.
+      profilePages.blocked = blockedFixture(["b2x", "b3x"]);
+      await session.startActionRun("acc-act", unblock("b2x", "b3x"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results.map((r) => r.outcome)).toEqual(["succeeded", "succeeded"]);
+      expect(status.results.map((r) => r.username)).toEqual(["b2x", "b3x"]);
+    }, 60_000);
+
+    test("a username not on the blocked list is already_done", async () => {
+      profilePages.blocked = blockedFixture(["b2y"]);
+      await session.startActionRun("acc-act", unblock("ghostb"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "ghostb",
+        outcome: "already_done",
+        verified: true,
+      });
+      expect(status.results[0]!.message ?? "").toMatch(/not on the blocked list/i);
+    }, 60_000);
+
+    test("an empty blocked list is already_done, not a failure", async () => {
+      // A genuinely empty list is a REAL state for the blocked page (the
+      // two relationship lists treat zero rows as an error; the blocked
+      // capture does not).
+      profilePages.blocked = blockedFixture(["nobody"], { noRows: true });
+      await session.startActionRun("acc-act", unblock("b9"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "b9",
+        outcome: "already_done",
+        verified: true,
+      });
+      expect(status.results[0]!.message ?? "").toMatch(/rendered empty/i);
+    }, 60_000);
+
+    test("a blocked page that never renders fails explicitly", async () => {
+      // No "Blocked accounts" heading at all: a wrong page / layout change
+      // is a failed item — never an already_done guess.
+      profilePages.blocked = blockedFixture([], { noPanel: true });
+      await session.startActionRun("acc-act", unblock("b1"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("done");
+      expect(status.results[0]).toMatchObject({
+        username: "b1",
+        outcome: "failed",
+        verified: false,
+      });
+      expect(status.results[0]!.message ?? "").toMatch(/did not render|layout/i);
+    }, 60_000);
+
     test("closing the window turns a running run into an error", async () => {
       await session.launch("acc-close");
       await session.startActionRun("acc-close", unfollow("dave", "harry"));
@@ -2952,11 +3493,11 @@ if (chromiumInstalled) {
       expect(status.message ?? "").toMatch(/window was closed/i);
     }, 60_000);
 
-    // This test must stay last in the file: a restricted run stops on the
-    // challenge page on purpose (the user has to review it — spec §16.3),
-    // leaving the shared window there. Every run checks the current page for
-    // restrictions before its first item, so a later test on "acc-act" would
-    // stop on that stale page.
+    // These two tests must stay last in the file: a restricted run stops on
+    // the challenge page on purpose (the user has to review it — spec
+    // §16.3), leaving the shared window there. Every run checks the current
+    // page for restrictions before its first item, so a later test on
+    // "acc-act" would stop on that stale page.
     test("a challenge stops the run for user review", async () => {
       await session.startActionRun("acc-act", unfollow("alice", "erin"));
       const status = await poll(session, "acc-act", terminal, 30_000);
@@ -2964,6 +3505,13 @@ if (chromiumInstalled) {
       expect(status.message ?? "").toMatch(/challenge|security|restriction/i);
       expect(status.results[0]).toMatchObject({ username: "alice", outcome: "succeeded" });
       expect(status.results[1]).toMatchObject({ username: "erin", outcome: "restricted" });
+    }, 60_000);
+
+    test("a challenge stops the block run for user review", async () => {
+      await session.startActionRun("acc-act", block("blockchuck"));
+      const status = await poll(session, "acc-act", terminal, 30_000);
+      expect(status.state).toBe("restricted");
+      expect(status.message ?? "").toMatch(/challenge|security|restriction/i);
     }, 60_000);
   });
 }

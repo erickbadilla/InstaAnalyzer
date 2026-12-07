@@ -918,6 +918,49 @@ follow toggle. This extends "never assume that opening a profile … proves that
 succeeded" to the navigation step itself — the profile the action is about must be read back, not
 inferred from the click that was intended to reach it.
 
+## 12.6 Block (supervised)
+
+The user can select accounts to block from their collected followers/following lists, or by
+entering usernames as free text.
+
+The application prepares a `BLOCK_ACCOUNT` operation. Blocking severs the follow both ways and
+hides all content both ways — the most destructive action in the product — so the confirmation
+must disclose that blast radius before the run starts (security review §12).
+
+Provide:
+
+- Target account information: snapshot-selected profiles or free-text usernames.
+- Supervised visible-window execution, per item (ADR 0023): the profile's ⋯ menu is read for
+  the block-state oracle before any click ("Block" → proceed, "Unblock" → already done), a
+  confirm dialog appearing after the click is accepted by fingerprint match only (none was
+  observed live 2026-12-07 — the menu click commits directly; the machinery is a safety net),
+  and the menu is read back after the click.
+- Free-text usernames resolved to local profiles at prepare time (created when missing);
+  invalid usernames are rejected at prepare, never at execution.
+- Operation tracking with the §12.5 verification tiers.
+
+Never block outside a supervised visible run.
+
+## 12.7 Unblock (supervised)
+
+The user can select accounts to unblock from the stored blocked list.
+
+The application prepares an `UNBLOCK_ACCOUNT` operation. Execution runs against the LIVE
+blocked-accounts page — the stored list is a sync cache for the picker, never the execution
+source: the row is located by exact username, its Unblock control gets a trusted click, a
+confirm dialog appearing after the click is accepted by fingerprint match only (none was
+observed live 2026-12-07 — the row click commits directly), and row absence is polled as the
+read-back.
+
+- The blocked list is collected as the third channel of the full collect and stored as
+  snapshot entries of kind `blocked`; it is never folded into a follower/following view or into
+  follower movement.
+- A row absent from the live page is resolved by the profile ⋯ menu oracle, honestly: "Block"
+  present → already done; "Unblock" present → not found.
+- A failed blocked-tab read is reported through the run's note, never silently empty.
+
+Never unblock outside a supervised visible run.
+
 ---
 
 # 13. Story Privacy Management
@@ -1343,6 +1386,12 @@ It does not imply that Instagram provides a permitted implementation of every me
 
 Unsupported operations must return explicit typed results rather than silently succeeding.
 
+Amendment (2026-12-07, ADR 0023): the operation-type union gains `BLOCK_ACCOUNT` and
+`UNBLOCK_ACCOUNT`; both are per-item (never reconciliation) and supervised, and the capability
+descriptor union gains `blockAccount` / `unblockAccount`. Free-text block targets enter through
+`PrepareOperationCommand.usernames` and are honored **only** for `BLOCK_ACCOUNT` — preparing
+another type with usernames is a conflict, not a silent ignore.
+
 ---
 
 # 16. Browser Integration with Playwright
@@ -1360,6 +1409,16 @@ The browser adapter may handle:
 - Detecting unavailable or unexpected pages.
 - Assisting user navigation.
 - Supporting local browser fixture testing.
+
+Amendment (2026-12-07, ADR 0023): the read scope explicitly includes the blocked-accounts
+settings page — the user's own blocked rows (username + presence of the Unblock control) — and
+the presence of profile ⋯ menu items ("Block" / "Unblock") as block-state read-back. Both are
+the user's own visible data in the user's own session; nothing else about other accounts' pages
+is read. The block/unblock confirm dialogs' fingerprints were settled by the first supervised
+live run (same day): **no confirm dialog was observed in either direction** — the ⋯ menu's
+"Block" and the row's "Unblock" each commit directly on click; a dialog that ever appears is
+accepted only by fingerprint match, and the matched button's text is recorded in the item
+result (feasibility §5.7).
 
 ## 16.2 Selector Architecture
 

@@ -56,6 +56,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       jobId: null,
       followers: null,
       following: null,
+      blocked: null,
       followersTotal: null,
       followingTotal: null,
     };
@@ -71,6 +72,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       jobId: null,
       followers: null,
       following: null,
+      blocked: null,
       followersTotal: null,
       followingTotal: null,
     };

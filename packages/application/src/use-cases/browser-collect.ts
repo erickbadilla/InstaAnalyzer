@@ -161,8 +161,13 @@ function toImportCommand(accountId: string, result: BrowserCollectResult): Impor
   const parsedExport: ParsedExport = {
     followers: result.followers.people.map(toRecord),
     following: result.following.people.map(toRecord),
-    // The browser collection reads the two relationship lists only; Close
-    // Friends entries exist only in legacy export-era snapshots (ADR 0015).
+    // The blocked-accounts page is the third channel of a *full* collect
+    // (ADR 0023); a targeted `lists` run carries an empty list here. It is
+    // platform state — never folded into views/movement (the ingest use case
+    // writes it under its own entry kind).
+    blocked: result.blocked.people.map(toRecord),
+    // Close Friends entries exist only in legacy export-era snapshots
+    // (ADR 0015); the browser collection does not read them.
     closeFriends: [],
     self: result.self
       ? { pk: null, username: result.self, fullName: null, profilePicUrl: null, isPrivate: null }

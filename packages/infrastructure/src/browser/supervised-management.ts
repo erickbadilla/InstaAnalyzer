@@ -26,6 +26,8 @@ export class SupervisedBrowserManagement implements RelationshipManagementPort {
     hideStoryFromSelection: CapabilityDescriptor;
     showStoryToSelection: CapabilityDescriptor;
     applyCloseFriendsSelection: CapabilityDescriptor;
+    blockAccount: CapabilityDescriptor;
+    unblockAccount: CapabilityDescriptor;
   }> {
     return {
       unfollow: {
@@ -79,6 +81,29 @@ export class SupervisedBrowserManagement implements RelationshipManagementPort {
             "list exactly the selected people; everyone else is removed, which changes who " +
             "can see existing content shared to the Close Friends audience. You start it " +
             "and can stop it at any time; large lists run in resumable passes.",
+      },
+      blockAccount: {
+        supported: true,
+        mode: "supervised",
+        description:
+          "Performed in your own visible browser session from each person's profile " +
+          "menu, one account at a time, at a human pace, with a read-back check after " +
+          "each block. BLOCKING IS THE MOST DESTRUCTIVE ACTION IN THE APP: it severs " +
+          "the relationship BOTH WAYS — the person can no longer see your content, " +
+          "message you, or follow you, and you stop following them; they are not " +
+          "notified, but they can tell. The app stops immediately if Instagram shows " +
+          "a challenge. You start it and can stop it at any time.",
+      },
+      unblockAccount: {
+        supported: true,
+        mode: "supervised",
+        description:
+          "Performed in your own visible browser session on your blocked-accounts " +
+          "page, one account at a time, at a human pace, with a read-back check after " +
+          "each unblock. Unblocking does NOT restore any follow: the person can see " +
+          "your public content and message you again, but they would have to follow " +
+          "you again themselves. The app stops immediately if Instagram shows a " +
+          "challenge. You start it and can stop it at any time.",
       },
     };
   }

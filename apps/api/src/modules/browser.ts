@@ -48,6 +48,14 @@ const capabilitiesHandler = async (deps: AppDependencies) => {
       "Close Friends reconciliation is not executed automatically; it can be prepared and " +
         "guided in Instagram.",
     ),
+    blockAccount: userGuided(
+      "Blocking is not executed automatically; it can be prepared and guided in Instagram. " +
+        "Note that blocking severs the relationship both ways.",
+    ),
+    unblockAccount: userGuided(
+      "Unblocking is not executed automatically; it can be prepared and guided on the " +
+        "blocked-accounts page in Instagram.",
+    ),
   };
 };
 

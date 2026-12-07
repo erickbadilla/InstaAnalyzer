@@ -68,6 +68,12 @@ export {
   GetRelationshipAnalysisUseCase,
   ListRelationshipViewUseCase,
 } from "./use-cases/relationships";
+export { ListBlockedAccountsUseCase } from "./use-cases/blocked";
+export type {
+  BlockedAccountRow,
+  ListBlockedAccountsCommand,
+  ListBlockedAccountsResult,
+} from "./use-cases/blocked";
 export {
   DeleteSnapshotUseCase,
   GetSnapshotUseCase,

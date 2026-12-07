@@ -170,6 +170,48 @@ export function useRelationshipView(p: RelationshipViewParams) {
   });
 }
 
+export interface BlockedListParams {
+  accountId: string | null;
+  searchTerm?: string;
+  page: number;
+  pageSize?: number;
+  snapshotId?: string | null;
+}
+
+/**
+ * The blocked-accounts list (ADR 0023): the unblock picker's data source —
+ * the `blocked` entries of the latest snapshot. The stored list is only the
+ * picker's cache (an unblock run executes against the live page), so the
+ * caller labels the snapshot's staleness.
+ */
+export function useBlockedList(p: BlockedListParams) {
+  return useQuery({
+    queryKey: [
+      "blocked",
+      p.accountId,
+      p.snapshotId ?? "",
+      p.searchTerm ?? "",
+      p.page,
+      p.pageSize ?? 50,
+    ],
+    queryFn: () =>
+      call(
+        api("/api/blocked/list", {
+          method: "GET",
+          query: {
+            accountId: p.accountId!,
+            ...(p.snapshotId ? { snapshotId: p.snapshotId } : {}),
+            ...(p.searchTerm ? { searchTerm: p.searchTerm } : {}),
+            page: p.page,
+            ...(p.pageSize ? { pageSize: p.pageSize } : {}),
+          },
+        }),
+      ),
+    enabled: p.accountId !== null,
+    placeholderData: keepPreviousData,
+  });
+}
+
 /** Server-side "select all matching the current filter" (spec §11.3). */
 export function useSelectViewSelection() {
   const qc = useQueryClient();
@@ -307,6 +349,8 @@ export function usePrepareOperation() {
       accountId: string;
       type: OperationType;
       profileIds: readonly string[];
+      /** Free-text usernames — BLOCK_ACCOUNT only (ADR 0023). */
+      usernames?: readonly string[];
       title?: string;
       privacyListId?: string;
     }) =>
@@ -317,6 +361,7 @@ export function usePrepareOperation() {
             accountId: input.accountId,
             type: input.type,
             profileIds: [...input.profileIds],
+            ...(input.usernames ? { usernames: [...input.usernames] } : {}),
             ...(input.title ? { title: input.title } : {}),
             ...(input.privacyListId ? { privacyListId: input.privacyListId } : {}),
           },
@@ -675,6 +720,8 @@ export function useCollectFromBrowser() {
       qc.invalidateQueries({ queryKey: ["snapshots"] });
       qc.invalidateQueries({ queryKey: ["relationships"] });
       qc.invalidateQueries({ queryKey: ["movement"] });
+      // A full collect captures the blocked-accounts page too (ADR 0023).
+      qc.invalidateQueries({ queryKey: ["blocked"] });
     },
     onError: () => qc.invalidateQueries({ queryKey: ["browser", "collect"] }),
   });

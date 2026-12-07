@@ -81,6 +81,8 @@ const ACTION_BY_TYPE: Record<OperationType, BrowserActionKind> = {
   SHOW_STORY_TO_ACCOUNT: "includeStory",
   SHOW_STORY_TO_SELECTION: "includeStory",
   APPLY_CLOSE_FRIENDS_SELECTION: "closeFriends",
+  BLOCK_ACCOUNT: "block",
+  UNBLOCK_ACCOUNT: "unblock",
 };
 
 const CANCEL_POLL_MS = 1_000;
@@ -216,8 +218,14 @@ export class ExecuteOperationUseCase {
         limit: 100,
         offset: 0,
       });
+      // Only a `running` sibling can own the in-flight run: run ids are
+      // numbered per agent PROCESS but tracked in the operation payload, so
+      // they recycle across agent restarts — a stale id on a completed or
+      // cancelled operation (observed live 2026-12-07: a November
+      // operation's payload collided with a fresh agent's run 3) must never
+      // claim a live run.
       const owner = siblings.operations.find(
-        (s) => s.id !== op.id && trackedRunId(s) === run.runId,
+        (s) => s.id !== op.id && s.status === "running" && trackedRunId(s) === run.runId,
       );
       if (owner) {
         if (originalStatus !== "running") {

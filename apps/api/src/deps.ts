@@ -18,6 +18,7 @@ import type {
   GetSnapshotUseCase,
   ImportInstagramExportUseCase,
   ListAccountsUseCase,
+  ListBlockedAccountsUseCase,
   ListMovementRowsUseCase,
   ListImportHistoryUseCase,
   ListOperationsUseCase,
@@ -63,6 +64,8 @@ export interface AppDependencies {
   readonly compareSnapshots: CompareSnapshotsUseCase;
   readonly getFollowerMovement: GetFollowerMovementUseCase;
   readonly listMovementRows: ListMovementRowsUseCase;
+  /** The blocked-accounts list (the unblock picker's source, ADR 0023). */
+  readonly listBlockedAccounts: ListBlockedAccountsUseCase;
   readonly listSnapshots: ListSnapshotsUseCase;
   readonly getSnapshot: GetSnapshotUseCase;
   readonly deleteSnapshot: DeleteSnapshotUseCase;

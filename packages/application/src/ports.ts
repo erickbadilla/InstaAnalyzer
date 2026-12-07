@@ -63,6 +63,12 @@ export interface ProfileRepository {
   getById(id: string): Promise<InstagramProfile | null>;
   getByIds(ids: readonly string[]): Promise<Map<string, InstagramProfile>>;
   search(query: ProfileSearchQuery): Promise<{ profiles: InstagramProfile[]; total: number }>;
+  /**
+   * Exact (case-insensitive) username lookup — the free-text block-target
+   * resolution (ADR 0023). Deterministic on duplicates: the username index
+   * is not unique, so the implementation picks `ORDER BY id LIMIT 1`.
+   */
+  getByUsername(username: string): Promise<InstagramProfile | null>;
   /** Records the moment profiles were observed (collection/snapshot). */
   touchLastSeen(ids: readonly string[], at: string): Promise<void>;
 }
@@ -79,9 +85,11 @@ export interface SnapshotRepository {
   countByAccount(accountId: string): Promise<number>;
   /**
    * All entries of a snapshot, optionally one entry kind. The kind includes
-   * `close_friend` (legacy export snapshots' CF people page) in addition to the two
-   * relationship directions — callers that reason about follower/following
-   * views must filter it out explicitly.
+   * `close_friend` (legacy export snapshots' CF people page, ADR 0015) and
+   * `blocked` (the blocked-accounts page capture, ADR 0023) in addition to
+   * the two relationship directions — callers that reason about
+   * follower/following views must filter them out explicitly (positively,
+   * by follower/following kind, never by excluding the known extras).
    */
   listEntries(snapshotId: string, kind?: RelationshipEntryKind): Promise<RelationshipEntry[]>;
   countEntries(snapshotId: string, kind?: RelationshipEntryKind): Promise<number>;
@@ -98,6 +106,19 @@ export interface SnapshotRepository {
       searchTerm?: string;
       sort?: "username" | "profileId";
       order?: "asc" | "desc";
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: RelationshipEntry[]; total: number }>;
+  /**
+   * Paged listing of a snapshot's `blocked` entries (the blocked-accounts
+   * page capture, ADR 0023) — the unblock picker's data source. Search is a
+   * case-insensitive substring match on the captured username.
+   */
+  listBlockedEntriesPage(
+    snapshotId: string,
+    query: {
+      searchTerm?: string;
       limit: number;
       offset: number;
     },
@@ -135,6 +156,14 @@ export interface ParsedExport {
    * followers or following.
    */
   closeFriends: ParsedPersonRecord[];
+  /**
+   * The blocked-accounts page capture (ADR 0023): filled by browser
+   * collections (a FULL run always collects it; targeted `lists` runs pass
+   * an empty array), empty for any other producer. Same class as
+   * `closeFriends`: platform state, never a relationship direction —
+   * consumers must never fold it into followers or following.
+   */
+  blocked: ParsedPersonRecord[];
   /** The account's own record (used to refresh the account row). */
   self: ParsedPersonRecord | null;
   /** When the source data was generated, if present. */
@@ -263,6 +292,13 @@ export interface BrowserCollectStatus {
   /** Rows read so far (live while the collection runs). */
   followers: number | null;
   following: number | null;
+  /**
+   * Rows read from the blocked-accounts page so far (ADR 0023). `null` when
+   * the run does not collect it (targeted `lists` runs) or it has not been
+   * read yet; a NON-challenge failure of that one tab leaves it `null` with
+   * an explanatory `message` — the core lists never regress on it.
+   */
+  blocked: number | null;
   /** The profile header's counts (what the user sees on their own profile);
    * `null` until the profile page revealed them. */
   followersTotal: number | null;
@@ -276,6 +312,13 @@ export interface BrowserCollectResult {
   self: string | null;
   followers: CollectedList;
   following: CollectedList;
+  /**
+   * The blocked-accounts page capture (ADR 0023). A full run always carries
+   * it; a targeted `lists` run, or a non-challenge failure of the blocked
+   * tab, carries an empty list (the status `message` disambiguates a failed
+   * read from a genuinely empty one).
+   */
+  blocked: CollectedList;
   /** The profile header's counts, when the page revealed them. */
   followersTotal: number | null;
   followingTotal: number | null;
@@ -284,7 +327,13 @@ export interface BrowserCollectResult {
 }
 
 export interface BrowserCollectOptions {
-  /** Collect only one list instead of both. */
+  /**
+   * Collect only these lists instead of the full run. Targeted runs never
+   * include the blocked-accounts page (ADR 0023): a snapshot must always
+   * carry the two relationship directions, so a blocked-only capture can
+   * never become the account's latest snapshot. A run WITHOUT explicit
+   * `lists` collects followers + following + blocked.
+   */
   lists?: readonly ("followers" | "following")[];
   /** Force a new run even if one already completed. */
   force?: boolean;
@@ -296,13 +345,15 @@ export interface BrowserCollectOptions {
   username?: string;
 }
 
-/** The kind of external action a supervised run performs (spec §12/§13.5). */
+/** The kind of external action a supervised run performs (spec §12/§13.5/§12.6). */
 export type BrowserActionKind =
   | "unfollow"
   | "removeFollower"
   | "hideStory"
   | "includeStory"
-  | "closeFriends";
+  | "closeFriends"
+  | "block"
+  | "unblock";
 
 /** One target of a supervised action run (the username is the platform identity). */
 export interface BrowserActionItem {
@@ -330,15 +381,25 @@ export type BrowserStoryState = "visible" | "hidden" | "unknown";
 export type BrowserCloseFriendsState = "in_list" | "not_in_list" | "unknown";
 
 /**
+ * Block state as read back after a `block` / `unblock` action (ADR 0023):
+ * whether the person is blocked, read from the profile's ⋯ menu ("Block" vs
+ * "Unblock" item) or the blocked-accounts page's row presence. `unknown` =
+ * the menu/row state was not recognized; the agent reports `null` then.
+ */
+export type BrowserBlockState = "blocked" | "not_blocked" | "unknown";
+
+/**
  * The external state a read-back can report, across all action kinds:
  * follow-state for unfollow/remove-follower, story-visibility for the story
- * actions, CF-list membership for `closeFriends`. The field is per-action
- * data, so it is this union, not one family.
+ * actions, CF-list membership for `closeFriends`, block state for
+ * block/unblock. The field is per-action data, so it is this union, not one
+ * family.
  */
 export type BrowserActionStateValue =
   | BrowserFollowState
   | BrowserStoryState
-  | BrowserCloseFriendsState;
+  | BrowserCloseFriendsState
+  | BrowserBlockState;
 
 /** The outcome of one supervised action, with honest verification (spec §12.5/§15). */
 export interface BrowserActionResult {
@@ -491,6 +552,8 @@ export interface RelationshipManagementPort {
     hideStoryFromSelection: CapabilityDescriptor;
     showStoryToSelection: CapabilityDescriptor;
     applyCloseFriendsSelection: CapabilityDescriptor;
+    blockAccount: CapabilityDescriptor;
+    unblockAccount: CapabilityDescriptor;
   }>;
   /**
    * Performs one action. `username` is the platform identity (the local

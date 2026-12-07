@@ -95,12 +95,15 @@ async function buildAnalysis(
   const followers = new Set<string>();
   const following = new Set<string>();
   for (const entry of entries) {
-    // `close_friend` entries (the export's CF people page) are a third list,
-    // not a relationship direction: the analysis is over followers/following
-    // only, so they are read for their own purposes, not folded into either
-    // direction here.
-    if (entry.kind === "close_friend") continue;
-    (entry.kind === "follower" ? followers : following).add(entry.username);
+    // Only the two relationship directions fold into the analysis.
+    // `close_friend` (the export's CF people page) and `blocked` (the
+    // blocked-accounts page capture, ADR 0023) are platform state of the
+    // same class — read for their own purposes, never folded into either
+    // direction. POSITIVE filters: a future kind cannot leak in by falling
+    // through an else branch (the ternary this replaces let `blocked` fold
+    // into following).
+    if (entry.kind === "follower") followers.add(entry.username);
+    else if (entry.kind === "following") following.add(entry.username);
   }
   return { entries, analysis: analyzeRelationships({ followers, following }) };
 }
@@ -233,15 +236,19 @@ export class CompareSnapshotsUseCase {
     const olderMap = new Map<string, string>();
     const newerMap = new Map<string, string>();
     for (const entry of olderEntries) {
-      // The comparison spans followers ∪ following; `close_friend` entries
-      // are a third, orthogonal list (the export's CF people page) and must
-      // not appear as movement here.
-      if (entry.kind === "close_friend") continue;
-      olderMap.set(entry.profileId, entry.username);
+      // The comparison spans followers ∪ following; `close_friend` (the
+      // export's CF people page) and `blocked` (the blocked-accounts page
+      // capture, ADR 0023) are orthogonal platform state and must not
+      // appear as movement here. Positive filters for the same reason as
+      // buildAnalysis: no future kind may leak in.
+      if (entry.kind === "follower" || entry.kind === "following") {
+        olderMap.set(entry.profileId, entry.username);
+      }
     }
     for (const entry of newerEntries) {
-      if (entry.kind === "close_friend") continue;
-      newerMap.set(entry.profileId, entry.username);
+      if (entry.kind === "follower" || entry.kind === "following") {
+        newerMap.set(entry.profileId, entry.username);
+      }
     }
 
     const diff = diffSnapshots(olderMap, newerMap);

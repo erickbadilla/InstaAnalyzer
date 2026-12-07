@@ -14,6 +14,7 @@ export const es: Record<MsgKey, string> = {
   "nav.movement": "Movimiento",
   "nav.operations": "Operaciones",
   "nav.privacy": "Listas de privacidad",
+  "nav.blocked": "Bloqueados",
   "nav.accounts": "Cuentas",
   "nav.browser": "Navegador",
   "nav.settings": "Ajustes",
@@ -111,6 +112,8 @@ export const es: Record<MsgKey, string> = {
   "ops.type.SHOW_STORY_TO_ACCOUNT": "Mostrar historia",
   "ops.type.SHOW_STORY_TO_SELECTION": "Mostrar historias (selección)",
   "ops.type.APPLY_CLOSE_FRIENDS_SELECTION": "Amigos cercanos (selección)",
+  "ops.type.BLOCK_ACCOUNT": "Bloquear",
+  "ops.type.UNBLOCK_ACCOUNT": "Desbloquear",
   "ops.status.draft": "Borrador",
   "ops.status.ready": "Listo",
   "ops.status.awaiting_confirmation": "Esperando confirmación",
@@ -224,6 +227,33 @@ export const es: Record<MsgKey, string> = {
   "priv.empty": "Aún no hay listas",
   "priv.emptyBody":
     "Crea listas de personas a las que excluir — o incluir — de tus historias, o gestiona tus Amigos cercanos.",
+
+  // Blocked (block / unblock — ADR 0023)
+  "blocked.title": "Cuentas bloqueadas",
+  "blocked.intro":
+    "Bloquea seguidores o seguidos Recolectados — o escribe cualquier nombre de usuario — y desbloquea personas desde tu lista de bloqueados almacenada. Ambos se ejecutan en tu navegador visible, una cuenta a la vez, a un ritmo humano; tú inicias cada ejecución y puedes detenerla en cualquier momento.",
+  "blocked.sync": "Sincronizar listas (incl. bloqueados)",
+  "blocked.syncing": "Recolectando desde el navegador…",
+  "blocked.syncProgress":
+    "{followers} seguidores · {following} seguidos · {blocked} bloqueados hasta ahora",
+  "blocked.lastCollected": "Última recolección {date}",
+  "blocked.blockTitle": "Bloquear cuentas",
+  "blocked.blockBody":
+    "Elige personas de tus listas, o agrega nombres de usuario a mano. Bloquear es la acción más destructiva de la app: corta la relación en ambas direcciones — no pueden ver tu contenido ni enviarte mensajes, y tú no puedes ver el suyo ni enviarles mensajes. No son notificados, pero pueden notarlo.",
+  "blocked.blockHint":
+    "La ejecución abre cada perfil en tu navegador visible y lee el resultado — un cambio que no se aplica se reporta como fallido.",
+  "blocked.blockSelected": "Bloquear seleccionados ({count})",
+  "blocked.usernamesLabel": "O agrega nombres de usuario a mano",
+  "blocked.usernamesPlaceholder": "usuario (sin @)",
+  "blocked.usernamesAdd": "Agregar",
+  "blocked.usernamesRemove": "Quitar @{name}",
+  "blocked.unblockTitle": "Desbloquear cuentas",
+  "blocked.unblockBody":
+    "Desbloquear se ejecuta contra la página en vivo de cuentas bloqueadas — la lista almacenada abajo es solo la caché de este selector. Desbloquear NO restaura ningún seguimiento: la persona puede ver tu contenido público y volver a enviarte mensajes, pero tendría que seguirte de nuevo.",
+  "blocked.unblockSelected": "Desbloquear seleccionados ({count})",
+  "blocked.emptyStored": "Aún no hay nada almacenado como bloqueado",
+  "blocked.emptyStoredBody":
+    "Ejecuta «Sincronizar listas» para capturar la página de cuentas bloqueadas, luego elige personas aquí para desbloquear.",
 
   // Accounts
   "acc.title": "Cuentas",

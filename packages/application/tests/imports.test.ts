@@ -56,6 +56,7 @@ describe("ImportInstagramExportUseCase", () => {
           { pk: "3", username: "carol", fullName: "Carol", profilePicUrl: null, isPrivate: null },
         ],
         closeFriends: [],
+        blocked: [],
         self: { pk: "0", username: "me", fullName: "Me", profilePicUrl: null, isPrivate: true },
         exportedAt: "2026-11-01T12:00:00.000Z",
       },
@@ -102,6 +103,7 @@ describe("ImportInstagramExportUseCase", () => {
         // dave is in the CF list but in neither relationship direction — the
         // Close Friends list is a third, orthogonal list (ADR 0015).
         closeFriends: [alice, dave],
+        blocked: [],
         self: null,
         exportedAt: null,
       },
@@ -121,6 +123,41 @@ describe("ImportInstagramExportUseCase", () => {
     expect(daveProfile).not.toBeNull();
   });
 
+  test("imports the blocked-accounts capture as a third list (ADR 0023)", async () => {
+    const ctx = importSetup();
+    const dave: ParsedPersonRecord = {
+      pk: "9",
+      username: "dave",
+      fullName: "Dave",
+      profilePicUrl: null,
+      isPrivate: null,
+    };
+    const result = await ctx.useCase.execute({
+      accountId: "acc1",
+      sourceFileName: "x.zip",
+      export: {
+        followers: [alice],
+        following: [],
+        blocked: [dave],
+        closeFriends: [],
+        self: null,
+        exportedAt: null,
+      },
+    });
+    // Blocking is platform state, never a relationship direction.
+    expect(result.snapshot.followerCount).toBe(1);
+    expect(result.snapshot.followingCount).toBe(0);
+    expect(result.import.recordCount).toBe(2); // 1 follower + 1 blocked
+    const entries = await ctx.snapshots.listEntries(result.snapshot.id);
+    const byKind = (kind: string) =>
+      entries.filter((e) => e.kind === kind).map((e) => e.username);
+    expect(byKind("follower")).toEqual(["alice"]);
+    expect(byKind("blocked")).toEqual(["dave"]);
+    // Blocked-only people get a profile row so the unblock picker can address them.
+    const daveProfile = await ctx.profiles.getById("ig:9");
+    expect(daveProfile).not.toBeNull();
+  });
+
   test("rejects an export that has only a Close Friends section (no relationship data)", async () => {
     const ctx = importSetup();
     await expect(
@@ -131,6 +168,7 @@ describe("ImportInstagramExportUseCase", () => {
           followers: [],
           following: [],
           closeFriends: [alice],
+          blocked: [],
           self: null,
           exportedAt: null,
         },
@@ -147,6 +185,7 @@ describe("ImportInstagramExportUseCase", () => {
         followers: [alice],
         following: [],
         closeFriends: [],
+        blocked: [],
         self: null,
         exportedAt: null,
       },
@@ -168,6 +207,7 @@ describe("ImportInstagramExportUseCase", () => {
         ],
         following: [],
         closeFriends: [],
+        blocked: [],
         self: null,
         exportedAt: null,
       },
@@ -188,6 +228,7 @@ describe("ImportInstagramExportUseCase", () => {
         followers: [alice, { ...alice, username: "ALICE" }],
         following: [alice],
         closeFriends: [],
+        blocked: [],
         self: null,
         exportedAt: null,
       },
@@ -208,6 +249,7 @@ describe("ImportInstagramExportUseCase", () => {
           followers: [],
           following: [],
           closeFriends: [],
+          blocked: [],
           self: null,
           exportedAt: null,
         },
@@ -225,6 +267,7 @@ describe("ImportInstagramExportUseCase", () => {
           followers: [alice],
           following: [],
           closeFriends: [],
+          blocked: [],
           self: null,
           exportedAt: null,
         },
@@ -241,6 +284,7 @@ describe("ImportInstagramExportUseCase", () => {
         followers: [alice],
         following: [],
         closeFriends: [],
+        blocked: [],
         self: {
           pk: "0",
           username: "Me_Renamed",

@@ -447,6 +447,99 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_items_operation ON operation_items (operation_id);
     `,
   },
+  {
+    // Block / unblock (ADR 0023): two CHECK lists grow by their new values.
+    // SQLite cannot widen a CHECK in place, so each affected table is rebuilt
+    // (the migration-2/3 pattern). Table dependencies drive the order:
+    // relationship_entries is a leaf (nothing FKs into it) and goes first;
+    // operations and its items follow, children staged in a plain table
+    // because their FK points at the table being replaced:
+    //   1. relationship_entries: kind + 'blocked' (the blocked-accounts
+    //      page capture of the full collect — a third list, never a
+    //      relationship direction);
+    //   2. operations: type + 'BLOCK_ACCOUNT' and 'UNBLOCK_ACCOUNT' (both
+    //      supervised per-item runs).
+    version: 5,
+    name: "block_unblock_schema",
+    up: `
+      CREATE TABLE relationship_entries_new (
+        snapshot_id TEXT NOT NULL REFERENCES relationship_snapshots (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('follower', 'following', 'close_friend', 'blocked')),
+        PRIMARY KEY (snapshot_id, profile_id, kind),
+        UNIQUE (snapshot_id, kind, username)
+      );
+      INSERT INTO relationship_entries_new
+        SELECT snapshot_id, profile_id, username, kind FROM relationship_entries;
+      DROP TABLE relationship_entries;
+      ALTER TABLE relationship_entries_new RENAME TO relationship_entries;
+      CREATE INDEX idx_entries_snapshot_kind ON relationship_entries (snapshot_id, kind);
+      CREATE INDEX idx_entries_username ON relationship_entries (snapshot_id, username);
+
+      CREATE TABLE operation_items_data (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO operation_items_data
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items;
+      DROP TABLE operation_items;
+
+      CREATE TABLE operations_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN (
+          'UNFOLLOW_ACCOUNT',
+          'REMOVE_FOLLOWER',
+          'HIDE_STORY_FROM_ACCOUNT',
+          'HIDE_STORY_FROM_SELECTION',
+          'SHOW_STORY_TO_ACCOUNT',
+          'SHOW_STORY_TO_SELECTION',
+          'APPLY_CLOSE_FRIENDS_SELECTION',
+          'BLOCK_ACCOUNT',
+          'UNBLOCK_ACCOUNT'
+        )),
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT
+      );
+      INSERT INTO operations_new
+        SELECT id, account_id, type, status, verification_status, title, payload, created_at, updated_at, started_at, completed_at
+        FROM operations;
+      DROP TABLE operations;
+      ALTER TABLE operations_new RENAME TO operations;
+      CREATE INDEX idx_operations_account ON operations (account_id, created_at DESC);
+
+      CREATE TABLE operation_items (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL REFERENCES operations (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (operation_id, profile_id)
+      );
+      INSERT INTO operation_items
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items_data;
+      DROP TABLE operation_items_data;
+      CREATE INDEX idx_items_operation ON operation_items (operation_id);
+    `,
+  },
 ];
 
 /**

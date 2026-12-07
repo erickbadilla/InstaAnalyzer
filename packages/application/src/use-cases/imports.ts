@@ -71,11 +71,16 @@ export class ImportInstagramExportUseCase {
     const account = await this.accounts.getById(input.accountId);
     if (!account) throw ApplicationError.accountNotFound(input.accountId);
 
-    const { followers, following, closeFriends } = input.export;
-    if (followers.length === 0 && following.length === 0) {
-      throw ApplicationError.invalidImportData("no follower or following records found", {
-        source: input.sourceFileName,
-      });
+    const { followers, following, closeFriends, blocked } = input.export;
+    // A data set is valid when it carries at least one of the three lists.
+    // (A blocked-only capture cannot become the account's latest snapshot —
+    // targeted `lists` runs never collect blocked, and a full run always
+    // carries both relationship directions; ADR 0023.)
+    if (followers.length === 0 && following.length === 0 && blocked.length === 0) {
+      throw ApplicationError.invalidImportData(
+        "no follower, following, or blocked records found",
+        { source: input.sourceFileName },
+      );
     }
 
     return this.uow.run(async () => {
@@ -86,6 +91,7 @@ export class ImportInstagramExportUseCase {
       const followerEntries: RelationshipEntry[] = [];
       const followingEntries: RelationshipEntry[] = [];
       const closeFriendEntries: RelationshipEntry[] = [];
+      const blockedEntries: RelationshipEntry[] = [];
       const seenProfiles = new Set<string>();
       const stats = { valid: 0, invalid: 0, duplicates: 0 };
 
@@ -145,6 +151,11 @@ export class ImportInstagramExportUseCase {
       if (closeFriends.length > 0) {
         buildEntries(closeFriends, "close_friend", closeFriendEntries);
       }
+      // The blocked-accounts page capture (ADR 0023) is the same class: a
+      // snapshot-scoped list of its own kind, never a relationship direction.
+      if (blocked.length > 0) {
+        buildEntries(blocked, "blocked", blockedEntries);
+      }
 
       const snapshot = createRelationshipSnapshot(snapshotId, {
         accountId: account.id,
@@ -161,6 +172,7 @@ export class ImportInstagramExportUseCase {
         ...finalizeEntries(followerEntries),
         ...finalizeEntries(followingEntries),
         ...finalizeEntries(closeFriendEntries),
+        ...finalizeEntries(blockedEntries),
       ];
 
       await this.snapshots.create(snapshot);
@@ -187,7 +199,7 @@ export class ImportInstagramExportUseCase {
         sourceFileName: input.sourceFileName,
         sourceFormat: input.snapshotSource === "browser" ? "browser_session" : "instagram_data",
         snapshotId,
-        recordCount: followers.length + following.length + closeFriends.length,
+        recordCount: followers.length + following.length + closeFriends.length + blocked.length,
         validCount: stats.valid,
         invalidCount: stats.invalid,
         duplicateCount: stats.duplicates,

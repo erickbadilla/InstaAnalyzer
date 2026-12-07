@@ -640,6 +640,43 @@ table.grid-table {
   color: var(--violet);
 }
 
+/* --------------------------- username chips ------------------------------ */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.chip-remove {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: 50%;
+}
+.chip-remove:hover {
+  color: var(--danger);
+}
+
+/* Consent wording for the destructive actions (block discloses the
+   both-ways severance — spec §12.6). */
+.consent-danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 /* ------------------------------- misc ----------------------------------- */
 
 .avatar {

@@ -226,6 +226,48 @@ export class SqliteSnapshotRepository implements SnapshotRepository {
     return { entries: rows.map(mapEntry), total };
   }
 
+  async listBlockedEntriesPage(
+    snapshotId: string,
+    query: {
+      searchTerm?: string;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: RelationshipEntry[]; total: number }> {
+    // The unblock picker's data source (ADR 0023). Search is a
+    // case-insensitive substring match on the CAPTURED username only (the
+    // port contract); SQLite's LIKE is ASCII-case-insensitive by default.
+    const like =
+      query.searchTerm && query.searchTerm.trim() !== ""
+        ? `%${query.searchTerm.trim().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`
+        : null;
+
+    const whereParts: string[] = ["e.snapshot_id = ?", "e.kind = 'blocked'"];
+    const params: (string | number)[] = [snapshotId];
+    if (like) {
+      whereParts.push("e.username LIKE ? ESCAPE '\\'");
+      params.push(like);
+    }
+    const where = whereParts.join(" AND ");
+
+    const total = (
+      this.db
+        .query(`SELECT COUNT(*) AS count FROM relationship_entries e WHERE ${where}`)
+        .get(...params) as { count: number }
+    ).count;
+
+    const rows = this.db
+      .query(
+        `SELECT e.* FROM relationship_entries e
+         WHERE ${where}
+         ORDER BY e.username ASC, e.profile_id ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, query.limit, query.offset) as unknown as EntryRow[];
+
+    return { entries: rows.map(mapEntry), total };
+  }
+
   async insertEntries(snapshotId: string, entries: readonly RelationshipEntry[]): Promise<void> {
     if (entries.length === 0) return;
     const insert = this.db.query(

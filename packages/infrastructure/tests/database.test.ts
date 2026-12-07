@@ -35,9 +35,9 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 4 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal.
-    expect(context.schemaVersion()).toBe(4);
+    // 5 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal, block/unblock (ADR 0023).
+    expect(context.schemaVersion()).toBe(5);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -107,9 +107,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2 + v3 + v4 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v5 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(4);
+        expect(upgraded.schemaVersion()).toBe(5);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -235,9 +235,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4 (the only unapplied migration)
+      const upgraded = createDatabaseContext(path); // runs v4 + v5 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(4);
+        expect(upgraded.schemaVersion()).toBe(5);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -272,6 +272,107 @@ describe("migrations", () => {
             )
             .run(account.id, nowIso(), nowIso()),
         ).toThrow();
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v5 migration widens two CHECK constraints for block/unblock
+  // (ADR 0023): `relationship_entries.kind` accepts `blocked`, and
+  // `operations.type` accepts `BLOCK_ACCOUNT` / `UNBLOCK_ACCOUNT`. Both
+  // tables are rebuilt (SQLite cannot widen a CHECK in place), so the
+  // replay verifies the existing rows survived the rebuild too.
+  test("v4 → v5 upgrade accepts blocked entries and block operations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v5-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v4 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 4)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+
+      const account = makeAccount("V5", "v5_user");
+      const profile = makeProfile("un:v5", "v5_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO instagram_profiles (id, username, display_name, profile_pic_url, is_private, last_seen_at, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+      ).run(profile.id, profile.username, nowIso(), nowIso());
+
+      // Pre-existing data that must survive the rebuilds: a snapshot with
+      // entries, and an operation with items.
+      const snapshot = createRelationshipSnapshot(generateId(), {
+        accountId: account.id,
+        source: "manual",
+        sourceLabel: "v4 seed",
+        followerCount: 1,
+        followingCount: 0,
+      });
+      db.query(
+        "INSERT INTO relationship_snapshots (id, account_id, source, source_label, follower_count, following_count, captured_at, created_at) VALUES (?, ?, 'manual', 'v4 seed', 1, 0, ?, ?)",
+      ).run(snapshot.id, account.id, snapshot.capturedAt, nowIso());
+      db.query(
+        "INSERT INTO relationship_entries (snapshot_id, profile_id, username, kind) VALUES (?, ?, 'v5_user', 'follower')",
+      ).run(snapshot.id, profile.id);
+      const op = createOperation(generateId(), {
+        accountId: account.id,
+        type: "UNFOLLOW_ACCOUNT",
+        title: "Unfollow 1",
+      });
+      db.query(
+        "INSERT INTO operations (id, account_id, type, status, verification_status, title, payload, created_at, updated_at) VALUES (?, ?, 'UNFOLLOW_ACCOUNT', 'ready', 'unverified', 'Unfollow 1', '{}', ?, ?)",
+      ).run(op.id, account.id, nowIso(), nowIso());
+      const item = createOperationItem(generateId(), op.id, profile.id);
+      db.query(
+        "INSERT INTO operation_items (id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at) VALUES (?, ?, ?, 'pending', 'unverified', 0, NULL, ?)",
+      ).run(item.id, op.id, profile.id, nowIso());
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v5 (the only unapplied migration)
+      try {
+        expect(upgraded.schemaVersion()).toBe(5);
+
+        // Existing rows survived both rebuilds.
+        const entries = await upgraded.snapshots.listEntries(snapshot.id);
+        expect(entries.map((e) => e.kind)).toEqual(["follower"]);
+        expect((await upgraded.operations.getById(op.id))!.type).toBe("UNFOLLOW_ACCOUNT");
+        expect((await upgraded.operations.getItems(op.id)).map((i) => i.id)).toEqual([item.id]);
+
+        // The widened CHECKs accept the new values.
+        await upgraded.snapshots.insertEntries(snapshot.id, [
+          { snapshotId: snapshot.id, profileId: "un:v5", username: "v5_user", kind: "blocked" },
+        ]);
+        const blocked = await upgraded.snapshots.listEntries(snapshot.id, "blocked");
+        expect(blocked.map((e) => e.username)).toEqual(["v5_user"]);
+
+        for (const type of ["BLOCK_ACCOUNT", "UNBLOCK_ACCOUNT"] as const) {
+          const blockOp = createOperation(generateId(), {
+            accountId: account.id,
+            type,
+            title: `${type} 1`,
+          });
+          await upgraded.operations.create(blockOp, [
+            createOperationItem(generateId(), blockOp.id, "un:v5"),
+          ]);
+          expect((await upgraded.operations.getById(blockOp.id))!.type).toBe(type);
+        }
       } finally {
         upgraded.close();
       }
@@ -352,6 +453,19 @@ describe("profiles repository", () => {
     });
     expect(all.total).toBeGreaterThanOrEqual(3);
     expect(all.profiles).toHaveLength(2);
+  });
+
+  test("getByUsername is exact and case-insensitive (free-text block targets, ADR 0023)", async () => {
+    await context.profiles.upsertMany([
+      makeProfile("un:bg1", "blockfinder.one"),
+      makeProfile("un:bg2", "blockfinder.two"),
+    ]);
+    // Exact match, any casing — a substring never matches.
+    const found = await context.profiles.getByUsername("BLOCKFINDER.ONE");
+    expect(found).not.toBeNull();
+    expect(found!.id).toBe("un:bg1");
+    expect(await context.profiles.getByUsername("finder")).toBeNull();
+    expect(await context.profiles.getByUsername("nobody.here")).toBeNull();
   });
 });
 
@@ -467,6 +581,64 @@ describe("snapshot repository (derived views)", () => {
       offset: 0,
     });
     expect(otherView.total).toBe(1);
+  });
+
+  test("listBlockedEntriesPage returns only blocked entries, searched and paged (ADR 0023)", async () => {
+    const account = makeAccount("Blocked page test");
+    await context.accounts.create(account);
+    await context.profiles.upsertMany([
+      makeProfile("ig:10", "alice"),
+      makeProfile("un:bp1", "blocked.alpha"),
+      makeProfile("un:bp2", "BLOCKED.beta"),
+      makeProfile("un:bp3", "blocked.gamma"),
+      makeProfile("un:bp4", "other.delta"),
+    ]);
+    const snapshot = createRelationshipSnapshot(generateId(), {
+      accountId: account.id,
+      source: "browser",
+      sourceLabel: "seed",
+      followerCount: 1,
+      followingCount: 0,
+    });
+    await context.snapshots.create(snapshot);
+    await context.snapshots.insertEntries(snapshot.id, [
+      // Other kinds must never surface in the unblock picker's query.
+      { snapshotId: snapshot.id, profileId: "ig:10", username: "alice", kind: "follower" },
+      { snapshotId: snapshot.id, profileId: "un:bp1", username: "blocked.alpha", kind: "blocked" },
+      { snapshotId: snapshot.id, profileId: "un:bp2", username: "BLOCKED.beta", kind: "blocked" },
+      { snapshotId: snapshot.id, profileId: "un:bp3", username: "blocked.gamma", kind: "blocked" },
+      { snapshotId: snapshot.id, profileId: "un:bp4", username: "other.delta", kind: "blocked" },
+    ]);
+
+    // No search: username-sorted, total counts blocked only.
+    const all = await context.snapshots.listBlockedEntriesPage(snapshot.id, {
+      limit: 10,
+      offset: 0,
+    });
+    expect(all.total).toBe(4);
+    expect(all.entries.map((e) => e.username)).toEqual([
+      "BLOCKED.beta",
+      "blocked.alpha",
+      "blocked.gamma",
+      "other.delta",
+    ]);
+
+    // Case-insensitive substring on the CAPTURED username.
+    const filtered = await context.snapshots.listBlockedEntriesPage(snapshot.id, {
+      searchTerm: "ALPHA",
+      limit: 10,
+      offset: 0,
+    });
+    expect(filtered.total).toBe(1);
+    expect(filtered.entries[0]!.username).toBe("blocked.alpha");
+
+    // Paging: 3 per page, stable order across pages.
+    const page2 = await context.snapshots.listBlockedEntriesPage(snapshot.id, {
+      limit: 3,
+      offset: 3,
+    });
+    expect(page2.total).toBe(4);
+    expect(page2.entries.map((e) => e.username)).toEqual(["other.delta"]);
   });
 });
 

@@ -113,6 +113,23 @@ describe("SupervisedBrowserManagement", () => {
     expect(caps.showStoryToSelection.description).toMatch(/all of your future stories/i);
   });
 
+  test("reports block/unblock descriptors with the consent disclosures (ADR 0023)", async () => {
+    const management = new SupervisedBrowserManagement(new ScriptedBrowser());
+    const caps = await management.getCapabilities();
+    // Block is the most destructive action in the app: the descriptor must
+    // disclose the both-ways severance before the user consents.
+    expect(caps.blockAccount.mode).toBe("supervised");
+    expect(caps.blockAccount.supported).toBe(true);
+    expect(caps.blockAccount.description).toMatch(/BOTH WAYS/i);
+    expect(caps.blockAccount.description).toMatch(/most destructive/i);
+    expect(caps.blockAccount.description).toMatch(/challenge/i);
+    // Unblock must NOT promise the follow comes back — it does not.
+    expect(caps.unblockAccount.mode).toBe("supervised");
+    expect(caps.unblockAccount.supported).toBe(true);
+    expect(caps.unblockAccount.description).toMatch(/does NOT restore any follow/i);
+    expect(caps.unblockAccount.description).toMatch(/challenge/i);
+  });
+
   test("a read-back-verified success maps to a verified success", async () => {
     const browser = new ScriptedBrowser();
     browser.report = {

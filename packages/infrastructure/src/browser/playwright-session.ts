@@ -89,6 +89,8 @@ export interface PlaywrightBrowserSessionOptions {
     profileBaseUrl?: string;
     hideStoryUrl?: string;
     closeFriendsUrl?: string;
+    /** Overrides the blocked-accounts settings page (the unblock target). */
+    blockedAccountsUrl?: string;
   };
   /** Inter-item pacing for tests (milliseconds); production uses the human default. */
   actionDelaysMs?: { min?: number; max?: number };
@@ -175,6 +177,24 @@ export interface PlaywrightBrowserSessionOptions {
     stateTimeout?: number;
     statePoll?: number;
   };
+  /**
+   * Bounds for the blocked-accounts page (the block/unblock actions and the
+   * collect run's third channel, ADR 0023) for tests: `timeout`/`poll` bound
+   * the page-hydration gate (the census: the heading renders ~0.3 s but the
+   * rows ~0.8–1.2 s behind a spinner — the gate keys on rows),
+   * `stateTimeout`/`statePoll` the post-click read-back (the row-absence
+   * poll after an unblock), and `menuTimeout`/`menuPoll` the ⋯ menu open +
+   * item read (the block-state oracle). Production omits this; the agent's
+   * human defaults apply.
+   */
+  actionBlocked?: {
+    timeout?: number;
+    poll?: number;
+    stateTimeout?: number;
+    statePoll?: number;
+    menuTimeout?: number;
+    menuPoll?: number;
+  };
 }
 
 /**
@@ -260,6 +280,7 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         jobId: null,
         followers: null,
         following: null,
+        blocked: null,
         followersTotal: null,
         followingTotal: null,
       };
@@ -268,7 +289,11 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
       return await broker.request<BrowserCollectStatus>("collect", {
         accountId,
         force: options.force ?? false,
-        lists: options.lists ?? ["followers", "following"],
+        // Absent `lists` is the FULL run (the agent adds the blocked-accounts
+        // page as the third channel, ADR 0023); explicit lists are a targeted
+        // run that never carries it. The old adapter-side default would have
+        // silently downgraded every full run to targeted.
+        lists: options.lists,
         profileUrl: this.options.collectionUrls?.profileUrl,
         username: options.username,
         homeUrl: this.options.startUrl ?? DEFAULT_START_URL,
@@ -279,6 +304,9 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         dialogTimeoutMs: this.options.collectionDialogWaitMs?.timeout,
         dialogPollMs: this.options.collectionDialogWaitMs?.poll,
         parallelLists: this.options.collectionParallelLists,
+        // The third channel's page override (fixture tests point it at a
+        // local page; production omits it — the agent uses Instagram's own).
+        blockedAccountsUrl: this.options.actionUrls?.blockedAccountsUrl,
       });
     } catch (error) {
       return collectErrorStatus(safeMessage(error));
@@ -296,6 +324,7 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         jobId: null,
         followers: null,
         following: null,
+        blocked: null,
         followersTotal: null,
         followingTotal: null,
       };
@@ -366,6 +395,7 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         profileBaseUrl: this.options.actionUrls?.profileBaseUrl,
         hideStoryUrl: this.options.actionUrls?.hideStoryUrl,
         closeFriendsUrl: this.options.actionUrls?.closeFriendsUrl,
+        blockedAccountsUrl: this.options.actionUrls?.blockedAccountsUrl,
         homeUrl: this.options.startUrl ?? DEFAULT_START_URL,
         delayMinMs: options.delayMinMs ?? this.options.actionDelaysMs?.min,
         delayMaxMs: options.delayMaxMs ?? this.options.actionDelaysMs?.max,
@@ -400,6 +430,12 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         closeFriendsPollMs: this.options.actionCloseFriends?.poll,
         closeFriendsStateTimeoutMs: this.options.actionCloseFriends?.stateTimeout,
         closeFriendsStatePollMs: this.options.actionCloseFriends?.statePoll,
+        blockedTimeoutMs: this.options.actionBlocked?.timeout,
+        blockedPollMs: this.options.actionBlocked?.poll,
+        blockedStateTimeoutMs: this.options.actionBlocked?.stateTimeout,
+        blockedStatePollMs: this.options.actionBlocked?.statePoll,
+        blockedMenuTimeoutMs: this.options.actionBlocked?.menuTimeout,
+        blockedMenuPollMs: this.options.actionBlocked?.menuPoll,
       });
     } catch (error) {
       return actionErrorStatus(safeMessage(error));
@@ -573,6 +609,7 @@ function collectErrorStatus(message: string): BrowserCollectStatus {
     jobId: null,
     followers: null,
     following: null,
+    blocked: null,
     followersTotal: null,
     followingTotal: null,
   };
