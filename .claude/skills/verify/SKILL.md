@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Run the right checks for the changes made in this session. Use before declaring any code change complete — picks the targeted test/typecheck/build scope for what actually changed, then runs the full gate (typecheck + lint + test + build) as the final word, with the repo's cwd, log, and flaky-classifier discipline. Markdown-only changes skip the gate entirely.
+description: Run the right checks for the changes made in this session. Use before declaring any code change complete — picks the targeted test/typecheck/build scope for what actually changed, then runs the full gate (typecheck + lint + test + build) as the final word, with the repo's cwd, log, and flaky-classifier discipline. Markdown-only changes skip the gate entirely; changes under `openspec/` run `bunx openspec validate --all --strict` even when docs-only.
 ---
 
 # Verify — the right checks for the change, in order
@@ -15,6 +15,7 @@ description: Run the right checks for the changes made in this session. Use befo
 | `packages/shared/` | `bun run typecheck` + `bun test packages/shared/tests/` |
 | `apps/dashboard/` | `bun run typecheck` + `bun run build` + `bun test apps/dashboard/tests/` |
 | `apps/api/` or `apps/cli/` | `bun run typecheck` + `bun test apps/api/tests/` (if present) |
+| Anything under `openspec/` (specs, changes, config) | `bunx openspec validate --all --strict` — runs even for docs-only changes (the code gate still doesn't) |
 | Markdown/docs only | **Nothing.** No gate. |
 
 Iterate on these. They are the inner loop — fast enough to run after each

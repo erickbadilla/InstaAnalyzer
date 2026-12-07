@@ -1,0 +1,49 @@
+schema: spec-driven
+
+# Constraints that guide OpenSpec artifacts and workflows — only what an agent
+# cannot infer by reading the code. General project context (tech stack,
+# architecture, module status) lives in CLAUDE.md and docs/README.md, not here.
+context: |
+  InstaAnalyzer is a local-first Instagram analytics/cleanup tool (Bun + Elysia +
+  React 19 + bun:sqlite + a Playwright browser co-process). These security
+  invariants are absolute and must shape any design/task that touches them:
+  - Never collect or enter passwords; authentication is the user's manual act in
+    the visible window. No stealth, device spoofing, proxy rotation, or remote-debug.
+  - A challenge/restriction hard-stops the run; never auto-retry a restricted or
+    failed account-changing request.
+  - No assumed success: every account-changing click is read back; a change that
+    does not stick is reported failed with a "verify in the open window" message.
+  - The API is loopback-only with a per-startup token; data files are 0700/0600.
+  Requirements live in openspec/specs/<capability>/ (canonical source of truth).
+  docs/spec.md is a FROZEN historical archive — §N citations in ADRs resolve
+  there; never edit it. Decisions live in docs/adr/ (ADRs); live-Instagram DOM
+  facts live in the playwright-agent.mjs file header and docs/feasibility/.
+  Never silently rewrite history — amend or append. Every account-changing
+  feature (unfollow, remove-follower, block/unblock, hideStory, includeStory,
+  close-friends apply) runs supervised in a visible browser (ADR 0013) with
+  read-back verification.
+
+rules:
+  proposal:
+    - State whether the change touches account-changing behavior; if so, cite the
+      governing ADR and the supervised-execution + read-back invariants.
+    - One unit of work per change; keep the proposal focused.
+  specs:
+    - Requirements use SHALL language; every requirement has at least one
+      WHEN/THEN scenario.
+    - Cite ADRs for decisions rather than restating their rationale.
+  tasks:
+    - Every tasks.md ends with a "Resume notes" section — what was just attempted
+      and what the next session should do FIRST (cold-session recovery).
+    - Each task names the files it touches and is small enough to finish in one session.
+
+operations:
+  apply:
+    guidance:
+      - Account-changing tasks are read-back verified (no assumed success).
+      - Run targeted checks for the changed area, then the full gate (CLAUDE.md).
+  archive:
+    guidance:
+      - After archiving, run the doc-sync skill to sync the periphery (ADR index,
+        feasibility, security review, architecture, CLAUDE.md module status table);
+        archive only merges spec deltas.

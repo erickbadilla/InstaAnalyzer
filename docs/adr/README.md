@@ -1,5 +1,9 @@
 # Architecture Decision Records
 
+> **Note:** the `§N` citations inside these records point at the **frozen**
+> `docs/spec.md` historical archive. Living requirements are in
+> `openspec/specs/<capability>/spec.md` (see `docs/README.md`).
+
 | ADR | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-bun-native-first-runtime.md) | Bun-native-first runtime | accepted |
