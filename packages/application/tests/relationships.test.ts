@@ -278,6 +278,86 @@ describe("Close Friends entries stay out of relationship analytics (ADR 0015)", 
   });
 });
 
+describe("Blocked entries stay out of relationship analytics (ADR 0023)", () => {
+  const blockedEve = {
+    id: "ig:6",
+    username: "eve",
+    displayName: null,
+    profilePicUrl: null,
+    isPrivate: null,
+    lastSeenAt: "2026-01-01T00:00:00.000Z",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const blockedZoe = { ...blockedEve, id: "ig:7", username: "zoe" };
+
+  test("the blocked list changes no relationship view or count", async () => {
+    const ctx = relationshipContext();
+    ctx.profiles.upsertMany([blockedEve, blockedZoe]);
+    // The blocked capture is a third, platform-state list: without the
+    // exclusion, eve would leak into a direction partition somewhere.
+    ctx.snapshots.insertEntries("snap1", [
+      { snapshotId: "snap1", profileId: "ig:6", username: "eve", kind: "blocked" },
+    ]);
+
+    const { analysis } = await new GetRelationshipAnalysisUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+    ).execute("acc1");
+    expect(analysis.counts.followers).toBe(3);
+    expect(analysis.counts.following).toBe(3);
+    expect(analysis.mutual).toEqual(["bob", "carol"]);
+    expect(analysis.fans).toEqual(["alice"]);
+    expect(analysis.notFollowingBack).toEqual(["dave"]);
+
+    const view = await new ListRelationshipViewUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+      ctx.profiles,
+    ).execute({ accountId: "acc1", view: "following", page: 1, pageSize: 50 });
+    expect(view.rows.map((r) => r.username)).toEqual(["bob", "carol", "dave"]); // eve absent
+  });
+
+  test("blocked-list movement between snapshots is never reported as gain/loss", async () => {
+    const ctx = relationshipContext();
+    ctx.profiles.upsertMany([blockedEve, blockedZoe]);
+    ctx.snapshots.insertEntries("snap1", [
+      { snapshotId: "snap1", profileId: "ig:6", username: "eve", kind: "blocked" },
+    ]);
+    // The second snapshot keeps the same directions, but the blocked list
+    // moved: eve was unblocked, zoe was blocked. Neither is movement.
+    const snap2 = {
+      id: "snap2",
+      accountId: "acc1",
+      source: "instagram_export" as const,
+      sourceLabel: "data2.zip",
+      capturedAt: "2026-03-01T00:00:00.000Z",
+      followerCount: 3,
+      followingCount: 3,
+      createdAt: "2026-03-01T00:00:00.000Z",
+    };
+    ctx.snapshots.create(snap2);
+    ctx.snapshots.insertEntries("snap2", [
+      { snapshotId: "snap2", profileId: "ig:1", username: "alice", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:2", username: "bob", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:3", username: "carol", kind: "follower" },
+      { snapshotId: "snap2", profileId: "ig:2", username: "bob", kind: "following" },
+      { snapshotId: "snap2", profileId: "ig:3", username: "carol", kind: "following" },
+      { snapshotId: "snap2", profileId: "ig:4", username: "dave", kind: "following" },
+      { snapshotId: "snap2", profileId: "ig:7", username: "zoe", kind: "blocked" },
+    ]);
+
+    const result = await new CompareSnapshotsUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+      ctx.profiles,
+    ).execute({ accountId: "acc1", olderSnapshotId: "snap1", newerSnapshotId: "snap2" });
+    expect(result.gained).toHaveLength(0);
+    expect(result.lost).toHaveLength(0);
+    expect(result.unchangedCount).toBe(4); // alice, bob, carol, dave
+  });
+});
+
 describe("CompareSnapshotsUseCase", () => {
   test("reports gained/lost/unchanged between snapshots", async () => {
     const ctx = relationshipContext();

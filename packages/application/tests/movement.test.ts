@@ -274,6 +274,36 @@ describe("GetFollowerMovementUseCase", () => {
     expect(result.followers.lost.map((r) => r.profileId)).toEqual(["ig:2"]);
   });
 
+  test("blocked entries are excluded from movement", async () => {
+    const ctx = movementContext();
+    ctx.profiles.upsertMany([profile("ig:6", "blocked_ex"), profile("ig:7", "blocked_two")]);
+    ctx.snapshots.insertEntries("snap1", [
+      entry("snap1", "ig:6", "blocked_ex", "blocked"),
+    ]);
+    // The blocked list moves between snapshots (blocked_ex was unblocked,
+    // blocked_two was blocked); blocking is platform state, not a
+    // relationship direction, so its changes are never reported (ADR 0023).
+    ctx.snapshots.insertEntries("snap2", [
+      entry("snap2", "ig:7", "blocked_two", "blocked"),
+    ]);
+
+    const result = await new GetFollowerMovementUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+      ctx.profiles,
+    ).execute("acc1");
+    const allIds = [
+      ...result.followers.gained,
+      ...result.followers.lost,
+      ...result.following.gained,
+      ...result.following.lost,
+    ].map((r) => r.profileId);
+    expect(allIds).not.toContain("ig:6");
+    expect(allIds).not.toContain("ig:7");
+    // The per-kind movement is exactly what the fixture describes.
+    expect(result.followers.lost.map((r) => r.profileId)).toEqual(["ig:2"]);
+  });
+
   test("actionable bridge subsets per spec §11.5.4", async () => {
     const ctx = movementContext();
     const result = await new GetFollowerMovementUseCase(

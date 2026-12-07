@@ -58,6 +58,7 @@ Classification semantics used in the matrix:
 | k   | OAuth authentication                                                      | **Officially supported with restrictions** — user-level OAuth exists (Instagram Login / "Instagram API with Instagram Login" for any account; business accounts via Facebook/Instagram Login + Instagram Graph API). **However:** the grantable scopes cover profile info, media, and (business) engagement counts/comments/DMs/publishing only. **No scope grants follower/following lists, and no scope grants any relationship or privacy mutation.** OAuth therefore does **not** unblock this product's core features; it is at most a read channel for profile/media. App registration + review requirements apply. | Meta for Developers: Instagram Platform overview (`https://developers.facebook.com/docs/instagram-platform` [STABLE]); permissions list (`https://developers.facebook.com/docs/instagram-platform/permissions-list` [NEEDS-VERIFICATION]); Instagram Login product docs (`https://developers.facebook.com/docs/instagram-login` [NEEDS-VERIFICATION])                  | 2026-11-13 — scope coverage [NEEDS-VERIFICATION for the 2026 API generation]; no relationship-data scope [STABLE for all known generations] |
 | l   | Ensure specific people can see your stories (story **inclusion**)          | **Officially supported with restrictions — derived mechanism.** Instagram offers **no per-person "include" control**: story visibility is "all followers minus the global hidden list" of (g). Inclusion is therefore the **complement** of that list — hide every follower, then un-hide the included people. **Followers only** (non-followers cannot be included this way); the result is **global** (applies to all future stories). The app performs the complement as a supervised, human-paced, resumable whole-list reconciliation on the same settings page (ADR 0014) — the same page semantics as (g). | The mechanism is (g)'s; the absence of any include/whitelist control [STABLE — the product's story-privacy surface is the per-story audience level plus the single global hidden list]. | 2026-11-20 — complement derivation (product design, ADR 0014); underlying page semantics as (g) [STABLE until re-verified] |
 | m   | Close Friends list — read, add, remove (web page + export)                | **Officially supported with restrictions.** Instagram keeps **one global Close Friends list per account** — a whitelist defining the "Close Friends" audience level for content shared to it (membership does not affect content shared to "Followers"). It is managed in the standard web settings page (`accounts/close_friends/`), the **HTML export** contains a point-in-time Close Friends people page, and the list is capped (5,000 [NEEDS-VERIFICATION]). No API. **The web page layout is live-verified (census 2026-11-22, §5.6):** a checklist of the people the account FOLLOWS (per-row checkbox state; hard 200-row render cap — un-rendered targets are reached via the in-panel GLOBAL people search, which is not an in-list filter and can surface arbitrary accounts), immediate-commit affordance (no Done bar) — the ADR 0015 gate passes, and the app's Close Friends apply is a supervised, human-paced, resumable whole-list reconciliation on it (spec §13.5). | Instagram Help Center: "How to use Close Friends" (topic [NEEDS-VERIFICATION]); the import parser's fixtures already model the export's `connections/…/close_friends.html` (a fresh-export confirmation is on the §8 checklist). | 2026-11-21 — feature existence and audience-level semantics [STABLE]; list cap [NEEDS-VERIFICATION]; web-page layout [UNVERIFIED — census required]; export file [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-22 — web-page layout census complete [VERIFIED, §5.6]**: page composition = the following list (live followers-modal cross-check), 200-row RENDER cap [VERIFIED — the 5,000 membership cap remains [NEEDS-VERIFICATION], no on-page counter]; export file still [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-23 — the import parser now consumes the Close Friends file** (`close_friends.json` / `close_friends.html`, by basename; §4.2), so a fresh export is no longer a gate on the feature — only on the confidence of that one file's presence/shape |
+| n   | Block / unblock accounts (web)                                         | **Available as native Instagram manual workflow — one account at a time.** Instagram provides **no** bulk block/unblock UI and **no** bulk API. Native web flows: profile → ⋯ → **Block**, or the blocked-accounts settings page's per-row **Unblock** — both commit on click; **no confirm dialog was observed** in the live supervised runs (2026-12-07, §5.7). The app's batch capability is **supervised visible-browser execution** of those per-person flows with per-item read-back (ADR 0023): block via the profile ⋯ menu ("Block" vs "Unblock" item is the state oracle), unblock via rows on `accounts/blocked_accounts/`. The blocked list is collected as a third channel of the full collect and stored as snapshot data; blocked rows are absent from both relationship lists (full-modal cross-check, §5.7). | Instagram Help Center: "How to block someone on Instagram" (topic [NEEDS-VERIFICATION]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]; live-page census 2026-12-07 (§5.7). | 2026-12-07 — feature existence, blocked-page layout, and the ⋯ menu oracle in BOTH states [VERIFIED, §5.7]; blocked-list disjointness from followers/following [VERIFIED]; **supervised round-trip (block → re-collect → unblock) [VERIFIED — every step read back and externally verified; no confirm dialogs observed, both actions commit on click; the ⋯ anchor's tag varies by page variant (§5.7)]**; empty state + render cap above 166 [NEEDS-VERIFICATION]; bulk absence [STABLE] |
 
 ---
 
@@ -384,6 +385,59 @@ includes the file imports cleanly without a Close Friends section.
   settled to 46 global rows at ~3.5 s) or a silent empty list (no-match: 0 rows, no message
   text); a clear restores the full list in ~1.5 s. Bounded polls with a ~15 s deadline cover
   the observed range.
+
+### 5.7 Blocked-accounts page (`accounts/blocked_accounts`) and the profile ⋯ menu
+
+> **Live-verified by read-only census 2026-12-07** (ADR 0023 Phase 0; the account's own logged-in
+> session, no account-changing click) **and by the Phase-5 supervised round-trip the same day**
+> (block → re-collect → unblock against a real profile, every step read back and `externally
+> verified`; the instrumented runs also settled the confirm-dialog question — see below). The
+> agent file header carries the same census. Still unobserved: the blocked list's **empty state**
+> (the test account had 165/166 blocked accounts throughout).
+
+- **Location (web):** `https://www.instagram.com/accounts/blocked_accounts/` (also via the
+  settings sidebar's "Blocked"). Direct navigation — no redirect, no login wall on a valid
+  session. Live-verified.
+- **Page composition:** the wbloks settings shell (same family as §5.1/§5.6): "Settings" sidebar
+  plus a "Blocked accounts" panel that scrolls in an **inner div** (overflowY auto; the window
+  never scrolls). **NO search box in the panel** — the sidebar's settings "Search" is a different
+  input, not an in-list filter — and **no counter**: the panel's own text is the heading alone.
+- **Hydration:** the heading renders ~0.3 s but the rows appear ~0.8–1.2 s after
+  `domcontentloaded`, behind a spinner — a readiness gate must key on ROWS, never the heading.
+- **Row anatomy (NO anchors at all):** the username is a **bold span** (fontWeight 600, black);
+  the subtitle a gray span (fw 400 — e.g. "Includes other accounts they may have or create"); the
+  avatar a background-image div. Inner divs carry `pointer-events: none` (the row is the clickable
+  unit — the wbloks family of §5.1). The Unblock control is `div[role='button']` with
+  `aria-label="Unblock"` (inner span fw 700).
+- **Render cap:** all rows render at once (165 on the census run); incremental bottom-scrolls add
+  nothing (no lazy-load). Whether a cap exists above the list length is **unobserved** (the CF
+  page's ~200 render cap, §5.6, suggests one may exist; 165 < 200 cannot tell).
+- **Blocked rows are absent from both relationship lists:** full modal scans on the census day —
+  212 follower usernames + 239 following usernames, **zero overlap** with the 165 blocked.
+  Blocking severs the follow both ways, so the blocked list is disjoint from followers and
+  following; the app stores it as a third snapshot channel and never folds it into a direction.
+- **Profile ⋯ menu (the block-state oracle):** the anchor's accessible text is "Options"
+  (icon-only, NO aria-label) next to the username — but **the tag varies by page variant**: the
+  Phase-5 run (/eminem/, 2026-12-07) found a `div[role='button']` (32×32; the text comes from an
+  inner `svg[role='img']` titled "Options"), NOT a native `<button>` — a button-only anchor query
+  timed out there on the first supervised attempt. Anchor queries must match
+  `button, div[role='button']`. A trusted mouse click
+  at a PREVIOUSLY measured center did NOT open it (layout shift between measure and click); an
+  actionability-checked `ElementHandle.click()` opened it reliably. The menu is a plain div with
+  **NO `role="menu"`/`role="menuitem"`** — the profile's links widget IS `role=menu` and must
+  never be confused with it. Items are `div[role='button']` with plain text:
+  - not blocked: **Block**, Restrict, Report, Share to..., About this account.
+  - blocked: **Unblock**, Restrict, Report, Share to..., About this account.
+  A blocked profile ALSO shows a native `<button>` "Unblock" in the action row (a not-blocked
+  profile shows Follow) — a second read-back signal. Escape closes the menu.
+- **Confirm dialogs — NONE OBSERVED (resolved by the Phase-5 supervised run, 2026-12-07):** the
+  instrumented run (CONFIRM_DIALOG returning the matched button text) confirmed **zero dialogs in
+  either direction** — the ⋯ menu's "Block" click and the blocked-page row's "Unblock" click both
+  **commit directly** (the menu read-back flipped to "Unblock" and the row vanished with no
+  dialog confirmed in between; the round-trip ran twice per direction, all verified). The
+  app's dialog-settling machinery (verb-matched, post-click-only) stays as a safety net for
+  layout variants; the read-back remains the decider. If a future layout reintroduces dialogs,
+  the matched button text lands in the item result message — the durable history shows it.
 
 ---
 

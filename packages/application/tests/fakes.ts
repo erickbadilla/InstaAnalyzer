@@ -118,6 +118,13 @@ export class MemoryProfileRepository implements ProfileRepository {
       total,
     };
   }
+  async getByUsername(username: string): Promise<InstagramProfile | null> {
+    const target = username.toLowerCase();
+    for (const profile of this.rows.values()) {
+      if (profile.username.toLowerCase() === target) return profile;
+    }
+    return null;
+  }
   async touchLastSeen(ids: readonly string[], at: string): Promise<void> {
     for (const id of ids) {
       const profile = this.rows.get(id);
@@ -219,6 +226,28 @@ export class MemorySnapshotRepository implements SnapshotRepository {
       return av < bv ? -1 : av > bv ? 1 : 0;
     });
     if (query.order === "desc") matched.reverse();
+    const total = matched.length;
+    return {
+      entries: matched.slice(query.offset, query.offset + query.limit),
+      total,
+    };
+  }
+
+  async listBlockedEntriesPage(
+    snapshotId: string,
+    query: {
+      searchTerm?: string;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: RelationshipEntry[]; total: number }> {
+    const all = (this.entries.get(snapshotId) ?? []).filter((e) => e.kind === "blocked");
+    let matched = [...all];
+    const term = query.searchTerm?.toLowerCase();
+    if (term) {
+      matched = matched.filter((e) => e.username.toLowerCase().includes(term));
+    }
+    matched.sort((a, b) => a.username.toLowerCase() < b.username.toLowerCase() ? -1 : 1);
     const total = matched.length;
     return {
       entries: matched.slice(query.offset, query.offset + query.limit),
@@ -396,6 +425,18 @@ export class UserGuidedManagement implements RelationshipManagementPort {
         mode: "user_guided" as const,
         description:
           "The Close Friends list is configured on the account's Close Friends settings page; the app prepares and tracks the selection.",
+      },
+      blockAccount: {
+        supported: true,
+        mode: "user_guided" as const,
+        description:
+          "Blocking is performed in the account's own visible browser window; the app prepares the selection, executes each item, and reads the state back.",
+      },
+      unblockAccount: {
+        supported: true,
+        mode: "user_guided" as const,
+        description:
+          "Unblocking is performed on the account's blocked-accounts page in the visible browser window; the app prepares the selection and reads the state back.",
       },
     };
   }

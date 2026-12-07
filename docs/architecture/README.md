@@ -192,7 +192,7 @@ erDiagram
     text snapshot_id FK
     text profile_id FK
     text username
-    text kind "follower | following | close_friend"
+    text kind "follower | following | close_friend | blocked"
   }
   privacy_lists {
     text id PK

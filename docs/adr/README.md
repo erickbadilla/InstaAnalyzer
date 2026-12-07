@@ -24,12 +24,13 @@
 | [0020](0020-executable-agent-payload-tarball.md) | Executable agent payload embedded as a tarball, extracted to a cache directory at runtime | accepted (2026-12-01; supersedes in part 0019's "Sidecar layout" decision; payload located via Bun.embeddedFiles, 2026-12-06) |
 | [0021](0021-polyform-noncommercial-license.md) | PolyForm Noncommercial license — free to use, no commercial use or selling | accepted (2026-12-02) |
 | [0022](0022-remove-post-audience-feature.md) | Remove the post-audience feature (no per-person control exists for existing posts/Reels) | accepted (2026-12-06; supersedes in part 0011, 0013, 0015's post-audience boundaries) |
+| [0023](0023-block-unblock-supervised-operations.md) | Batch block and unblock as supervised per-item operations; the blocked list as a third snapshot channel | accepted (2026-12-07; census gate passed and the supervised round-trip live-verified the same day — spec §12.6/§12.7; extends 0013's supervised boundary) |
 
 Supersession chain for the browser boundary: 0008 (never automated) → 0013
 (supervised runs: unfollow, remove-follower, story exclusion) → 0014 (story
-inclusion) → 0015 (Close Friends apply). Post audience was prepared-and-
-guided throughout, then removed entirely (0022): every operation type is
-supervised.
+inclusion) → 0015 (Close Friends apply) → 0023 (block/unblock). Post audience
+was prepared-and-guided throughout, then removed entirely (0022): every
+operation type is supervised.
 
 Data-path chain: 0008/0010 (official export canonical) → 0013 (browser fast path
 added) → 0017 (browser collection sole data path).

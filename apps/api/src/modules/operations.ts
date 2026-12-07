@@ -30,6 +30,18 @@ const prepareBody = t.Object({
   // empty list removes everyone — ADR 0015); every other type is refused at
   // zero by the use case.
   profileIds: t.Array(t.String(), { minItems: 0, maxItems: 100_000 }),
+  /**
+   * Free-text usernames (ADR 0023) — honored for BLOCK_ACCOUNT ONLY: the
+   * use case resolves each to an existing profile or provisions a
+   * username-derived (`un:`) one; every other type refuses the field with a
+   * conflict. Bounds are loose here (the use case applies the platform's
+   * username rules); `profileIds` stays required so the two target sources
+   * are always both expressible (an empty `profileIds` with usernames is
+   * the free-text-only block).
+   */
+  usernames: t.Optional(
+    t.Array(t.String({ minLength: 1, maxLength: 64 }), { maxItems: 100_000 }),
+  ),
   title: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
   privacyListId: t.Optional(t.String()),
 });
@@ -123,6 +135,7 @@ export function operationsModule(deps: AppDependencies) {
             accountId: body.accountId,
             type: body.type,
             profileIds: body.profileIds,
+            ...(body.usernames !== undefined ? { usernames: body.usernames } : {}),
             ...(body.title !== undefined ? { title: body.title } : {}),
             ...(body.privacyListId !== undefined ? { privacyListId: body.privacyListId } : {}),
           });

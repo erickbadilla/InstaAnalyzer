@@ -331,6 +331,140 @@ describe("PrepareOperationUseCase", () => {
       }),
     ).rejects.toMatchObject({ code: "PRIVACY_LIST_LIMIT_EXCEEDED" });
   });
+
+  // ---------------------------------------------------------------------
+  // BLOCK_ACCOUNT / UNBLOCK_ACCOUNT (ADR 0023)
+  // ---------------------------------------------------------------------
+
+  function prepare(ctx: ReturnType<typeof opsContext>) {
+    return new PrepareOperationUseCase(
+      ctx.accounts,
+      ctx.snapshots,
+      ctx.profiles,
+      ctx.operations,
+      ctx.uow,
+      null,
+    );
+  }
+
+  test("blocks a target outside any snapshot relationship set (the guard is skipped)", async () => {
+    const ctx = opsContext();
+    // bob is a follower I do not follow — the relationship guard would
+    // normally refuse this, but blocking is platform state, not a
+    // relationship check (ADR 0023).
+    const op = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "BLOCK_ACCOUNT",
+      profileIds: ["un:bob"],
+    });
+    expect(op.status).toBe("ready");
+    const items = await ctx.operations.getItems(op.id);
+    expect(items.map((i) => i.profileId)).toEqual(["un:bob"]);
+    expect(items.every((i) => i.status === "pending")).toBe(true);
+  });
+
+  test("unblocks a stored blocked entry even when the snapshot has no such row", async () => {
+    const ctx = opsContext();
+    // The stored blocked list is a sync cache of the live page — the
+    // snapshot relationship guard never applies to UNBLOCK_ACCOUNT.
+    const op = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "UNBLOCK_ACCOUNT",
+      profileIds: ["un:carol"],
+    });
+    expect(op.status).toBe("ready");
+    const items = await ctx.operations.getItems(op.id);
+    expect(items.map((i) => i.profileId)).toEqual(["un:carol"]);
+  });
+
+  test("resolves block usernames to existing profiles and derives new ones", async () => {
+    const ctx = opsContext();
+    const op = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "BLOCK_ACCOUNT",
+      profileIds: [],
+      usernames: ["alice", "Mallory"],
+    });
+    expect(op.status).toBe("ready");
+    const items = await ctx.operations.getItems(op.id);
+    // "alice" resolves to the existing row; "Mallory" derives the
+    // `un:`-style id (the import parser's derivation) and is upserted.
+    expect(items.map((i) => i.profileId).sort()).toEqual(["un:alice", "un:mallory"]);
+    const created = await ctx.profiles.getById("un:mallory");
+    expect(created).not.toBeNull();
+    expect(created!.username).toBe("mallory");
+  });
+
+  test("usernames-only is a valid block batch; an empty block is refused", async () => {
+    const ctx = opsContext();
+    const op = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "BLOCK_ACCOUNT",
+      profileIds: [],
+      usernames: ["zack"],
+    });
+    expect(await ctx.operations.getItems(op.id)).toHaveLength(1);
+
+    await expect(
+      prepare(ctx).execute({ accountId: "acc1", type: "BLOCK_ACCOUNT", profileIds: [] }),
+    ).rejects.toMatchObject({ code: "PRIVACY_SELECTION_INCOMPLETE" });
+  });
+
+  test("de-duplicates usernames (case-insensitively) and merges them with profile ids", async () => {
+    const ctx = opsContext();
+    const op = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "BLOCK_ACCOUNT",
+      profileIds: ["un:alice"],
+      usernames: ["ALICE", "alice", "ZACK"],
+    });
+    const items = await ctx.operations.getItems(op.id);
+    expect(items.map((i) => i.profileId).sort()).toEqual(["un:alice", "un:zack"]);
+  });
+
+  test("refuses a block with an invalid username", async () => {
+    const ctx = opsContext();
+    await expect(
+      prepare(ctx).execute({
+        accountId: "acc1",
+        type: "BLOCK_ACCOUNT",
+        profileIds: [],
+        usernames: ["bad name!"],
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_USERNAME" });
+  });
+
+  test("refuses usernames on any operation type other than BLOCK_ACCOUNT", async () => {
+    const ctx = opsContext();
+    for (const type of ["UNFOLLOW_ACCOUNT", "REMOVE_FOLLOWER", "UNBLOCK_ACCOUNT"] as const) {
+      await expect(
+        prepare(ctx).execute({
+          accountId: "acc1",
+          type,
+          profileIds: ["un:alice"],
+          usernames: ["zack"],
+        }),
+      ).rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
+    }
+  });
+
+  test("names block operations with the default title or the caller's title", async () => {
+    const ctx = opsContext();
+    const auto = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "BLOCK_ACCOUNT",
+      profileIds: ["un:bob"],
+    });
+    expect(auto.title).toBe("Block 1 account");
+
+    const named = await prepare(ctx).execute({
+      accountId: "acc1",
+      type: "UNBLOCK_ACCOUNT",
+      profileIds: ["un:carol"],
+      title: "Let carol back in",
+    });
+    expect(named.title).toBe("Let carol back in");
+  });
 });
 
 describe("ConfirmOperationUseCase", () => {

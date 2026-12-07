@@ -1,13 +1,16 @@
-import { generateId } from "@instaanalyzer/shared";
+import { generateId, nowIso } from "@instaanalyzer/shared";
 import {
   CLOSE_FRIENDS_MAX_MEMBERS,
   createOperation,
   createOperationItem,
   deriveOperationStatus,
   normalizeUsername,
+  ProfileId,
+  ProfileUsername,
   transitionOperation,
 } from "@instaanalyzer/domain";
 import type {
+  InstagramProfile,
   Operation,
   OperationItem,
   OperationItemStatus,
@@ -53,6 +56,14 @@ export interface PrepareOperationCommand {
   readonly type: OperationType;
   /** Target profile ids (already resolved from the UI selection). */
   readonly profileIds: readonly string[];
+  /**
+   * Free-text target usernames (ADR 0023) — honored ONLY for
+   * `BLOCK_ACCOUNT`; any other type carrying them is a conflict. Each
+   * username resolves to an existing profile row when one exists, otherwise
+   * to a new profile with the `un:`-derived id (the import parser's
+   * derivation), upserted inside the prepare transaction.
+   */
+  readonly usernames?: readonly string[];
   readonly title?: string;
   /** Optional linked privacy list, recorded in the payload. */
   readonly privacyListId?: string;
@@ -76,18 +87,69 @@ export class PrepareOperationUseCase {
     const account = await this.accounts.getById(cmd.accountId);
     if (!account) throw ApplicationError.accountNotFound(cmd.accountId);
 
-    const uniqueIds = [...new Set(cmd.profileIds)];
+    // Free-text block targets (ADR 0023): usernames are honored ONLY for
+    // BLOCK_ACCOUNT — any other type carrying them is a conflict, never a
+    // silent ignore. Resolution precedes the target-count check so a
+    // usernames-only block is a valid batch.
+    if (cmd.type !== "BLOCK_ACCOUNT" && (cmd.usernames?.length ?? 0) > 0) {
+      throw ApplicationError.operationConflict(
+        "Free-text usernames are accepted only for BLOCK_ACCOUNT operations",
+        { type: cmd.type },
+      );
+    }
+    const now = nowIso();
+    const usernameProfiles: InstagramProfile[] = [];
+    const usernameIds: string[] = [];
+    if (cmd.type === "BLOCK_ACCOUNT" && cmd.usernames) {
+      const seenUsernames = new Set<string>();
+      for (const raw of cmd.usernames) {
+        const parsed = ProfileUsername.parse(raw);
+        if (!parsed.ok) {
+          throw ApplicationError.invalidUsername(raw, parsed.error.message);
+        }
+        const username = parsed.value.value;
+        if (seenUsernames.has(username)) continue;
+        seenUsernames.add(username);
+        // An existing profile row wins (the username index is NOT unique:
+        // the repository's lookup is ORDER BY id LIMIT 1). Otherwise a
+        // fresh profile with the `un:`-derived id — the import parser's
+        // derivation (ProfileId.forExportRecord(null, username)) — which
+        // the prepare transaction upserts below.
+        const existing = await this.profiles.getByUsername(username);
+        if (existing) {
+          usernameIds.push(existing.id);
+          continue;
+        }
+        const id = ProfileId.forExportRecord(null, username).toString();
+        usernameIds.push(id);
+        usernameProfiles.push({
+          id,
+          username,
+          displayName: null,
+          profilePicUrl: null,
+          isPrivate: null,
+          lastSeenAt: now,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    }
+
+    const uniqueIds = [...new Set([...cmd.profileIds, ...usernameIds])];
     // A Close Friends apply may legitimately select NOBODY: applying an empty
     // list removes everyone from the platform's list (ADR 0015 point 3).
-    // Every other type needs at least one target.
+    // Every other type needs at least one target (usernames count).
     if (uniqueIds.length === 0 && cmd.type !== "APPLY_CLOSE_FRIENDS_SELECTION") {
       throw new ApplicationError("PRIVACY_SELECTION_INCOMPLETE", "No target accounts selected", {
         type: cmd.type,
       });
     }
 
-    const profileMap = await this.profiles.getByIds(uniqueIds);
-    const missing = uniqueIds.filter((id) => !profileMap.has(id));
+    const pendingUpsert = new Set(usernameProfiles.map((p) => p.id));
+    const profileMap = await this.profiles.getByIds(
+      uniqueIds.filter((id) => !pendingUpsert.has(id)),
+    );
+    const missing = uniqueIds.filter((id) => !profileMap.has(id) && !pendingUpsert.has(id));
     if (missing.length > 0) {
       throw ApplicationError.profileNotFound(missing[0]!);
     }
@@ -100,7 +162,11 @@ export class PrepareOperationUseCase {
     // A Close Friends apply assumes the following set too: the web page's
     // committable pool IS the people the account follows, so a pick outside
     // it could never be committed (ADR 0015 point 2).
-    if (snapshot) {
+    // The guard is skipped for the block/unblock types (ADR 0023):
+    // free-text targets cannot satisfy a snapshot relationship set, and the
+    // stored blocked list is a sync cache of the live page, not an invariant
+    // the prepare step can enforce against.
+    if (snapshot && cmd.type !== "BLOCK_ACCOUNT" && cmd.type !== "UNBLOCK_ACCOUNT") {
       const entries = await this.snapshots.listEntries(
         snapshot.id,
         cmd.type === "UNFOLLOW_ACCOUNT" || cmd.type === "APPLY_CLOSE_FRIENDS_SELECTION"
@@ -199,6 +265,9 @@ export class PrepareOperationUseCase {
     );
 
     return this.uow.run(async () => {
+      if (usernameProfiles.length > 0) {
+        await this.profiles.upsertMany(usernameProfiles);
+      }
       const created = await this.operations.create(operation, items);
       if (status !== created.status) {
         const transitioned = transitionOperation(created, status);
@@ -224,6 +293,8 @@ function defaultTitle(type: OperationType, count: number): string {
     SHOW_STORY_TO_ACCOUNT: "Show stories to",
     SHOW_STORY_TO_SELECTION: "Show stories to selection",
     APPLY_CLOSE_FRIENDS_SELECTION: "Apply Close Friends list",
+    BLOCK_ACCOUNT: "Block",
+    UNBLOCK_ACCOUNT: "Unblock",
   };
   return `${label[type]} ${count} account${count === 1 ? "" : "s"}`;
 }
@@ -245,6 +316,10 @@ function capabilityForType(
       return capabilities.showStoryToSelection;
     case "APPLY_CLOSE_FRIENDS_SELECTION":
       return capabilities.applyCloseFriendsSelection;
+    case "BLOCK_ACCOUNT":
+      return capabilities.blockAccount;
+    case "UNBLOCK_ACCOUNT":
+      return capabilities.unblockAccount;
   }
 }
 

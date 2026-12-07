@@ -8,6 +8,7 @@ import { importsModule } from "./modules/imports";
 import { relationshipsModule } from "./modules/relationships";
 import { snapshotsModule } from "./modules/snapshots";
 import { movementModule } from "./modules/movement";
+import { blockedModule } from "./modules/blocked";
 import { operationsModule } from "./modules/operations";
 import { privacyModule } from "./modules/privacy";
 import { browserModule } from "./modules/browser";
@@ -48,6 +49,7 @@ export function createApp(deps: AppDependencies) {
     .use(relationshipsModule(deps))
     .use(snapshotsModule(deps))
     .use(movementModule(deps))
+    .use(blockedModule(deps))
     .use(operationsModule(deps))
     .use(privacyModule(deps))
     .use(browserModule(deps));

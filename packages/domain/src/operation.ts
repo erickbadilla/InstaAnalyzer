@@ -17,7 +17,9 @@ export type OperationType =
   | "HIDE_STORY_FROM_SELECTION"
   | "SHOW_STORY_TO_ACCOUNT"
   | "SHOW_STORY_TO_SELECTION"
-  | "APPLY_CLOSE_FRIENDS_SELECTION";
+  | "APPLY_CLOSE_FRIENDS_SELECTION"
+  | "BLOCK_ACCOUNT"
+  | "UNBLOCK_ACCOUNT";
 
 export type OperationStatus =
   | "draft"

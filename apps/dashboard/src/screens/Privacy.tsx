@@ -1,29 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { navigate } from "../app/router";
 import { ApiError, api, call } from "../lib/api";
 import {
-  useConfirmOperation,
   useCreatePrivacyList,
   useDeletePrivacyList,
-  useExecuteOperation,
-  usePrepareOperation,
   usePrivacyListDetail,
   usePrivacyLists,
   usePrivacySelection,
-  useRelationshipView,
   useReplacePrivacyListMembers,
-  useSelectViewSelection,
 } from "../lib/queries";
+import { useOperationFlow } from "../lib/use-operation-flow";
 import { useT } from "../lib/use-t";
-import { formatDateTime, initials, instagramProfileUrl, usernameInitials } from "../lib/format";
+import { formatDateTime, initials, instagramProfileUrl } from "../lib/format";
 import {
   CLOSE_FRIENDS_MAX_MEMBERS,
   PRIVACY_LIST_KINDS,
-  VIEWS,
   type PrivacyListKind,
-  type ViewName,
 } from "../lib/types";
+import { ProfilePicker, type MemberDisplay } from "../components/profile-picker";
 import { useUiStore } from "../state/ui-store";
 import { toast } from "../components/ui";
 import {
@@ -48,16 +42,13 @@ const KIND_TONE: Record<PrivacyListKind, BadgeTone> = {
 };
 
 /**
- * The apply flow (ADR 0013): prepare an operation from the list's members,
- * confirm it, start the supervised browser run — and land on the operation,
- * where the live run is visible and stoppable. The Apply click is the
- * explicit per-run consent; the run itself is user-initiated, visible and
- * paced, never autonomous.
+ * The apply flow (ADR 0013) — the shared prepare/confirm/execute chain lives
+ * in `useOperationFlow`; this maps the list kind to its operation type. The
+ * Apply click is the explicit per-run consent; the run itself is
+ * user-initiated, visible and paced, never autonomous.
  */
 function useApplyFlow() {
-  const prepare = usePrepareOperation();
-  const confirm = useConfirmOperation();
-  const execute = useExecuteOperation();
+  const flow = useOperationFlow();
 
   const apply = async (input: {
     accountId: string;
@@ -66,24 +57,22 @@ function useApplyFlow() {
     kind: PrivacyListKind;
     title: string;
   }) => {
-    const { kind, ...rest } = input;
     const type =
-      kind === "story_inclusion"
+      input.kind === "story_inclusion"
         ? "SHOW_STORY_TO_SELECTION"
-        : kind === "close_friends"
+        : input.kind === "close_friends"
           ? "APPLY_CLOSE_FRIENDS_SELECTION"
           : "HIDE_STORY_FROM_SELECTION";
-    const op = await prepare.mutateAsync({ ...rest, type });
-    const confirmed = await confirm.mutateAsync({
-      id: op.id,
-      decision: "confirmed",
-      activeAccountId: input.accountId,
+    await flow.run({
+      accountId: input.accountId,
+      type,
+      profileIds: input.profileIds,
+      title: input.title,
+      privacyListId: input.privacyListId,
     });
-    await execute.mutateAsync({ id: confirmed.id, activeAccountId: input.accountId });
-    navigate(`/operations/${op.id}`);
   };
 
-  return { apply, isPending: prepare.isPending || confirm.isPending || execute.isPending };
+  return { apply, isPending: flow.isPending };
 }
 
 /**
@@ -417,18 +406,6 @@ type BulkSourceKind =
   | "all_following"
   | "close_friends"
   | "privacy_list";
-
-/**
- * Display shape of a member-grid row. Both the detail's member profiles and
- * the picker's pool rows satisfy it, so the grid can render saved members
- * and people the user just added alike.
- */
-interface MemberDisplay {
-  id: string;
-  username: string;
-  displayName: string | null;
-  profilePicUrl: string | null;
-}
 
 /**
  * Cap on rendered member rows. Curated lists are small; a bulk "all
@@ -894,232 +871,5 @@ function ListDetailModal({
         )}
       </div>
     </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Individual profile picker (the "profiles" source)
-// ---------------------------------------------------------------------------
-
-const PICKER_PAGE_SIZE = 25;
-
-/**
- * Picks individual profiles for a privacy list (spec §13.1: "multiple
- * selected profiles"). Candidates come from the relationship views, so the
- * pool is exactly the profiles the latest snapshot knows about. The parent
- * owns the selection set (it seeds it with the list's current members and
- * feeds it to the editor's save flow); this component only edits it. The
- * optional `onRows` reports each pool page the picker loads so the parent's
- * member grid can render people the user added (ids the detail does not
- * carry yet).
- */
-function ProfilePicker({
-  accountId,
-  defaultView,
-  selectedIds,
-  onToggle,
-  onClear,
-  onRows,
-  onSelectAll,
-  lockedView = false,
-}: {
-  accountId: string;
-  /** Which view pools the candidates before the user has chosen one. */
-  defaultView: ViewName;
-  selectedIds: string[];
-  onToggle: (profileId: string, checked: boolean) => void;
-  onClear: () => void;
-  onRows?: (rows: MemberDisplay[]) => void;
-  /**
-   * Receives every profile the current view + search match (spec §13.5.3's
-   * "select all"): the parent merges them into the working selection and
-   * enforces the kind's cap. Omit it to hide the button (the button is only
-   * offered where the parent can act on the result).
-   */
-  onSelectAll?: (profileIds: string[]) => void;
-  /**
-   * Lock the pool to `defaultView` (hide the view switch): the Close
-   * Friends picker does this, because the page's committable pool is exactly
-   * the people the account follows (census 2026-11-22) — people who only
-   * follow the account can never be checked there.
-   */
-  lockedView?: boolean;
-}) {
-  const t = useT();
-  const [view, setView] = useState<ViewName | null>(null);
-  // `null` = "use the kind-derived default until the user picks one", so the
-  // default can wait for the list to load (a kind-based default).
-  const effectiveView = view ?? defaultView;
-  const [searchTerm, setSearchTerm] = useState("");
-  const [debouncedTerm, setDebouncedTerm] = useState("");
-  const [page, setPage] = useState(1);
-
-  // 300ms debounce, same pattern as the Relationships screen.
-  useEffect(() => {
-    const handle = setTimeout(() => setDebouncedTerm(searchTerm), 300);
-    return () => clearTimeout(handle);
-  }, [searchTerm]);
-
-  // Any filter change resets to the first page (adjust state during render —
-  // not an effect — so the query never fires for the stale page first).
-  const filterKey = `${effectiveView}|${debouncedTerm}`;
-  const [prevFilterKey, setPrevFilterKey] = useState(filterKey);
-  if (prevFilterKey !== filterKey) {
-    setPrevFilterKey(filterKey);
-    setPage(1);
-  }
-
-  const picker = useRelationshipView({
-    accountId,
-    view: effectiveView,
-    searchTerm: debouncedTerm || undefined,
-    sort: "username",
-    order: "asc",
-    page,
-    pageSize: PICKER_PAGE_SIZE,
-  });
-
-  // Memoized (and the `?? []` kept inside) so the onRows effect below sees a
-  // stable identity instead of a fresh empty array on every render.
-  const rows = useMemo(() => picker.data?.rows ?? [], [picker.data]);
-  const total = picker.data?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / PICKER_PAGE_SIZE));
-
-  // "Select all" resolves the pool server-side (view + current search),
-  // without paging (spec §13.5.3); the parent owns the merge and the cap.
-  const selectAll = useSelectViewSelection();
-
-  // Report the loaded pool rows upward (see the onRows prop); the parent
-  // accumulates them so its member grid can render additions.
-  useEffect(() => {
-    if (onRows) {
-      onRows(
-        rows.map((row) => ({
-          id: row.profileId,
-          username: row.username,
-          displayName: row.displayName,
-          profilePicUrl: row.profilePicUrl,
-        })),
-      );
-    }
-  }, [rows, onRows]);
-
-  return (
-    <div className="stack">
-      <div className="row wrap">
-        {lockedView ? null : (
-          <Select
-            value={effectiveView}
-            onChange={(e) => setView(e.target.value as ViewName)}
-            aria-label={t("priv.picker.view")}
-          >
-            {VIEWS.map((v) => (
-              <option key={v} value={v}>
-                {t(`rel.view.${v}` as never)}
-              </option>
-            ))}
-          </Select>
-        )}
-        {/* aria-label: a persistent accessible name — the placeholder alone
-            vanishes once the user types (WCAG 3.3.2, forms guide). */}
-        <Input
-          placeholder={t("rel.searchPlaceholder")}
-          aria-label={t("rel.searchPlaceholder")}
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          style={{ minWidth: 180, flex: 1 }}
-        />
-        <span className="faint small">{t("common.selected", { count: selectedIds.length })}</span>
-        {onSelectAll ? (
-          <Button
-            small
-            variant="ghost"
-            disabled={total === 0 || selectAll.isPending}
-            onClick={() =>
-              selectAll.mutate(
-                { accountId, view: effectiveView, searchTerm: debouncedTerm || undefined },
-                {
-                  onSuccess: (result) => onSelectAll(result.profileIds),
-                  onError: (error) =>
-                    toast("danger", error instanceof ApiError ? error.message : t("common.error")),
-                },
-              )
-            }
-          >
-            {selectAll.isPending
-              ? t("common.loading")
-              : t("priv.picker.selectAll", { count: total })}
-          </Button>
-        ) : null}
-        <Button small variant="ghost" disabled={selectedIds.length === 0} onClick={onClear}>
-          {t("rel.deselectAll")}
-        </Button>
-      </div>
-
-      <div className="picker-list">
-        {picker.isLoading ? (
-          <Spinner label={t("common.loading")} />
-        ) : picker.error ? (
-          <ErrorNote
-            message={picker.error instanceof ApiError ? picker.error.message : t("common.error")}
-            onRetry={() => picker.refetch()}
-          />
-        ) : rows.length === 0 ? (
-          <EmptyState glyph="◌" title={t("priv.picker.empty")} />
-        ) : (
-          rows.map((row) => {
-            const checked = selectedIds.includes(row.profileId);
-            return (
-              <label key={row.profileId} className="picker-row">
-                <input
-                  type="checkbox"
-                  className="checkbox"
-                  checked={checked}
-                  onChange={() => onToggle(row.profileId, !checked)}
-                  aria-label={row.username}
-                />
-                <Avatar src={row.profilePicUrl} fallback={usernameInitials(row.username)} />
-                <a
-                  className="row-name small"
-                  href={instagramProfileUrl(row.username)}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={t("rel.openOnInstagram")}
-                >
-                  <strong>@{row.username}</strong>
-                  {row.displayName ? <span className="muted"> {row.displayName}</span> : null}
-                </a>
-                {row.isPrivate ? <Badge tone="violet">private</Badge> : null}
-                {/* The CF pool is the following set: badge the one-way follows
-                    so their consequence is in sight before a pick (ADR 0015). */}
-                {lockedView && row.relationship === "not-following-back" ? (
-                  <Badge tone="warning">{t("priv.picker.oneWay")}</Badge>
-                ) : null}
-              </label>
-            );
-          })
-        )}
-      </div>
-
-      <div className="row spread">
-        <Button
-          small
-          variant="ghost"
-          disabled={page <= 1 || picker.isLoading}
-          onClick={() => setPage((p) => Math.max(1, p - 1))}
-        >
-          {t("common.previous")}
-        </Button>
-        <span className="faint small">{t("common.pageOf", { page, pages })}</span>
-        <Button
-          small
-          variant="ghost"
-          disabled={page >= pages || picker.isLoading}
-          onClick={() => setPage((p) => Math.min(pages, p + 1))}
-        >
-          {t("common.next")}
-        </Button>
-      </div>
-    </div>
   );
 }

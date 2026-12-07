@@ -380,6 +380,46 @@ describe("ExecuteOperationUseCase.execute", () => {
     expect(ctx.browser.options?.removals).toEqual(["carol"]);
   });
 
+  test("maps BLOCK_ACCOUNT to the block action", async () => {
+    const ctx = setup();
+    const { operation, items } = makeOperation(opId(), "BLOCK_ACCOUNT", "ready", ["p1"]);
+    ctx.operations.create(operation, items);
+
+    const result = await ctx.useCase.execute(operation.id);
+
+    expect(result.operation.status).toBe("running");
+    expect(ctx.browser.items).toEqual([{ profileId: "p1", username: "alice", action: "block" }]);
+  });
+
+  test("maps UNBLOCK_ACCOUNT to the unblock action", async () => {
+    const ctx = setup();
+    const { operation, items } = makeOperation(opId(), "UNBLOCK_ACCOUNT", "ready", ["p1", "p2"]);
+    ctx.operations.create(operation, items);
+
+    await ctx.useCase.execute(operation.id);
+
+    expect(ctx.browser.items).toEqual([
+      { profileId: "p1", username: "alice", action: "unblock" },
+      { profileId: "p2", username: "bob", action: "unblock" },
+    ]);
+  });
+
+  test("a resumed block run carries only the pending/failed items", async () => {
+    const ctx = setup();
+    const { operation, items } = makeOperation(opId(), "BLOCK_ACCOUNT", "paused", ["p1", "p2"]);
+    ctx.operations.create(operation, items);
+    // p1 was already blocked in the earlier pass; p2 is still pending. A
+    // re-block of p1 would fail its read-back ("Unblock" never appears), so
+    // the resume must carry only what is left.
+    await ctx.operations.updateItems(
+      items.map((i) => (i.profileId === "p1" ? { ...i, status: "completed" as const } : i)),
+    );
+
+    await ctx.useCase.execute(operation.id);
+
+    expect(ctx.browser.items).toEqual([{ profileId: "p2", username: "bob", action: "block" }]);
+  });
+
   test("refuses terminal operations", async () => {
     const ctx = setup();
     const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "completed", ["p1"]);
@@ -473,6 +513,27 @@ describe("ExecuteOperationUseCase.execute", () => {
     // The foreign op did not claim the run.
     const rolled = await ctx.operations.getById(second.operation.id);
     expect(rolled?.status).toBe("paused");
+  });
+
+  test("a completed operation's stale run id never claims the in-flight run", async () => {
+    // Run ids are numbered per agent PROCESS but tracked in the payload, so
+    // they recycle across agent restarts (observed live 2026-12-07: a
+    // November operation's payload.browserRunId collided with a fresh
+    // agent's run 3 and blocked the resume with OPERATION_CONFLICT). Only
+    // `running` siblings own a live run.
+    const ctx = setup();
+    const stale = makeOperation(opId(), "HIDE_STORY_FROM_SELECTION", "completed", ["p1"]);
+    stale.operation = { ...stale.operation, payload: { browserRunId: 7 } };
+    const second = makeOperation(opId(), "BLOCK_ACCOUNT", "failed", ["p2"]);
+    ctx.operations.create(stale.operation, stale.items);
+    ctx.operations.create(second.operation, second.items);
+
+    ctx.browser.hasJob = true;
+    ctx.browser.runId = 7;
+    ctx.browser.runState = "running";
+
+    const result = await ctx.useCase.execute(second.operation.id);
+    expect(result.run?.state).toBe("running");
   });
 });
 

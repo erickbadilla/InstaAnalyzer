@@ -115,6 +115,20 @@ Chromium is absent).
   (lost followers still followed) / `REMOVE_FOLLOWER` (gained followers not followed back)
   — execution is the existing supervised run (ADR 0013). No new tables, no new operation
   types.
+- **Block / unblock** — *implemented* (spec §12.6/§12.7; ADR 0023, census gate passed
+  2026-12-07): batch **block** of collected followers/following **plus free-text usernames**
+  (profile ⋯ menu, the "Block"/"Unblock" item as the state oracle) and batch **unblock** of the
+  stored blocked list — both supervised per-item runs on the ADR 0013 pattern. The blocked list
+  is collected as the **third channel of the full collect** (snapshot kind `blocked`; never
+  folded into views/movement; a targeted `lists` run never carries it). Unblock executes
+  against the **live** blocked-accounts page (the stored list is only the picker's cache);
+  block is the most destructive action in the product — consent discloses the both-ways
+  severance. Live-verified 2026-12-07 (supervised round-trip against a real profile, every step
+  read back + `externally_verified`): **no confirm dialog was observed in either direction — the
+  ⋯ menu's "Block" and the row's "Unblock" each commit directly on click** (the fingerprint-gated
+  dialog machinery stays as a safety net; a matched button's text is now recorded in the item
+  result). The ⋯ anchor's tag varies by page variant (`button` vs `div[role='button']`) — anchor
+  queries must match both.
 
 ## Security invariants (never break these — spec §10/§16, ADR 0009/0010)
 

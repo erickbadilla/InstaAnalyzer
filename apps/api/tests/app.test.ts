@@ -23,6 +23,7 @@ import {
   GetSnapshotUseCase,
   ImportInstagramExportUseCase,
   ListAccountsUseCase,
+  ListBlockedAccountsUseCase,
   ListMovementRowsUseCase,
   ListImportHistoryUseCase,
   ListOperationsUseCase,
@@ -76,6 +77,7 @@ const FIRST_EXPORT = {
   followers: [person(PEOPLE.a), person(PEOPLE.b), person(PEOPLE.c)],
   following: [person(PEOPLE.b), person(PEOPLE.d)],
   closeFriends: [],
+  blocked: [],
   self: person(PEOPLE.me),
   exportedAt: null,
 };
@@ -123,6 +125,7 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     listImports: new ListImportHistoryUseCase(db.accounts, db.importRecords),
     getAnalysis: new GetRelationshipAnalysisUseCase(db.accounts, db.snapshots),
     listRelationshipView: new ListRelationshipViewUseCase(db.accounts, db.snapshots, db.profiles),
+    listBlockedAccounts: new ListBlockedAccountsUseCase(db.accounts, db.snapshots, db.profiles),
     compareSnapshots: new CompareSnapshotsUseCase(db.accounts, db.snapshots, db.profiles),
     getFollowerMovement: new GetFollowerMovementUseCase(db.accounts, db.snapshots, db.profiles),
     listMovementRows: new ListMovementRowsUseCase(db.accounts, db.snapshots, db.profiles),
@@ -347,9 +350,9 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 4 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal (ADR 0022).
-    expect(body.schemaVersion).toBe(4);
+    // 5 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal (ADR 0022), block/unblock (ADR 0023).
+    expect(body.schemaVersion).toBe(5);
     expect(typeof body.time).toBe("string");
   });
 
@@ -836,6 +839,176 @@ describe("operations", () => {
     expect(response.status).toBe(422);
     expect(errorOf(await readJson(response)).code).toBe("PRIVACY_SELECTION_INCOMPLETE");
   });
+
+  // --- BLOCK_ACCOUNT free-text usernames (ADR 0023) ---------------------
+
+  test("prepare a block with free-text usernames resolves and provisions profiles", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+    const response = await request(app, "POST", "/api/operations", {
+      json: {
+        accountId: account.id,
+        type: "BLOCK_ACCOUNT",
+        profileIds: [],
+        // "alice" resolves to the existing row; "stranger_new" is in NO
+        // snapshot — free-text targets skip the relationship guard, the
+        // prepare provisions the derived profile.
+        usernames: ["alice", "stranger_new"],
+        title: "Block the rascals",
+      },
+    });
+    expect(response.status).toBe(201);
+    const prepared = await readJson(response);
+    expect(prepared.status).toBe("ready");
+    expect(prepared.type).toBe("BLOCK_ACCOUNT");
+    expect(prepared.title).toBe("Block the rascals");
+    const detail = await readJson(await request(app, "GET", `/api/operations/${prepared.id}`));
+    expect(detail.items).toHaveLength(2);
+    expect(detail.items.map((i: LooseJson) => i.profileId).sort()).toEqual([
+      "ig:2",
+      "un:stranger_new",
+    ]);
+  });
+
+  test("prepare refuses a block with an invalid username", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+    const response = await request(app, "POST", "/api/operations", {
+      json: {
+        accountId: account.id,
+        type: "BLOCK_ACCOUNT",
+        profileIds: [],
+        usernames: ["bad name!"],
+      },
+    });
+    expect(response.status).toBe(400);
+    expect(errorOf(await readJson(response)).code).toBe("INVALID_USERNAME");
+  });
+
+  test("prepare refuses usernames on any operation type other than BLOCK_ACCOUNT", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+    const response = await request(app, "POST", "/api/operations", {
+      json: {
+        accountId: account.id,
+        type: "UNFOLLOW_ACCOUNT",
+        profileIds: ["ig:5"],
+        usernames: ["stranger_new"],
+      },
+    });
+    expect(response.status).toBe(409);
+    expect(errorOf(await readJson(response)).code).toBe("OPERATION_CONFLICT");
+  });
+
+  test("prepare refuses an empty block (usernames count as targets)", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+    const response = await request(app, "POST", "/api/operations", {
+      json: {
+        accountId: account.id,
+        type: "BLOCK_ACCOUNT",
+        profileIds: [],
+      },
+    });
+    expect(response.status).toBe(422);
+    expect(errorOf(await readJson(response)).code).toBe("PRIVACY_SELECTION_INCOMPLETE");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Blocked list (ADR 0023)
+// ---------------------------------------------------------------------------
+
+describe("blocked list", () => {
+  /** An account whose LATEST snapshot carries the blocked channel. */
+  async function accountWithBlocked(app: App) {
+    const deps = testDeps.get(app)!;
+    const { account } = await accountWithSnapshot(app);
+    await deps.importExport.execute({
+      accountId: account.id,
+      sourceFileName: "blocked-capture.zip",
+      export: {
+        followers: [person(PEOPLE.a)],
+        following: [person(PEOPLE.b)],
+        closeFriends: [],
+        blocked: [person(PEOPLE.d), person(PEOPLE.e)],
+        self: null,
+        exportedAt: null,
+      },
+    });
+    return account;
+  }
+
+  test("lists the latest snapshot's blocked entries with profile enrichment", async () => {
+    const { app } = await makeApp();
+    const account = await accountWithBlocked(app);
+    const response = await request(app, "GET", `/api/blocked/list?accountId=${account.id}`);
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.total).toBe(2);
+    // The relationship-direction entries of the same snapshot never surface.
+    expect(body.rows.map((r: LooseJson) => r.username)).toEqual(["dave", "erin"]);
+    expect(body.rows[0].profileId).toBe("ig:5");
+    expect(body.rows[0].usernameAtCapture).toBe("dave");
+    expect(body.snapshot.id).toBeTruthy();
+  });
+
+  test("the search filter is a case-insensitive substring match", async () => {
+    const { app } = await makeApp();
+    const account = await accountWithBlocked(app);
+    const response = await request(
+      app,
+      "GET",
+      `/api/blocked/list?accountId=${account.id}&searchTerm=DAV`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.total).toBe(1);
+    expect(body.rows[0].username).toBe("dave");
+  });
+
+  test("an account without a blocked capture lists an empty page, not an error", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app); // FIRST_EXPORT: blocked []
+    const response = await request(app, "GET", `/api/blocked/list?accountId=${account.id}`);
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.total).toBe(0);
+    expect(body.rows).toEqual([]);
+  });
+
+  test("filter bounds are validated at the schema boundary", async () => {
+    const { app } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+    const tooBig = await request(
+      app,
+      "GET",
+      `/api/blocked/list?accountId=${account.id}&pageSize=500`,
+    );
+    expect(tooBig.status).toBe(422);
+    const zeroPage = await request(
+      app,
+      "GET",
+      `/api/blocked/list?accountId=${account.id}&page=0`,
+    );
+    expect(zeroPage.status).toBe(422);
+  });
+
+  test("404s for an unknown account and for an account without snapshots", async () => {
+    const { app } = await makeApp();
+    const ghost = await request(app, "GET", "/api/blocked/list?accountId=ghost");
+    expect(ghost.status).toBe(404);
+    expect(errorOf(await readJson(ghost)).code).toBe("ACCOUNT_NOT_FOUND");
+
+    const bare = await createAccountFixture(app, "No data");
+    const noSnapshots = await request(
+      app,
+      "GET",
+      `/api/blocked/list?accountId=${bare.id}`,
+    );
+    expect(noSnapshots.status).toBe(404);
+    expect(errorOf(await readJson(noSnapshots)).code).toBe("RELATIONSHIP_SNAPSHOT_NOT_FOUND");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1064,6 +1237,7 @@ class ScriptedCollectBrowser extends UnavailableBrowserSession {
       jobId: 7,
       followers: 1,
       following: 1,
+      blocked: 0,
       followersTotal: 1,
       followingTotal: 1,
     };
@@ -1078,6 +1252,7 @@ class ScriptedCollectBrowser extends UnavailableBrowserSession {
       jobId: 7,
       followers: 1,
       following: 1,
+      blocked: 0,
       followersTotal: 1,
       followingTotal: 1,
     };
@@ -1096,6 +1271,7 @@ class ScriptedCollectBrowser extends UnavailableBrowserSession {
         count: 1,
         people: [{ username: "bob", displayName: null, following: false }],
       },
+      blocked: { count: 0, people: [] },
       followersTotal: 1,
       followingTotal: 1,
       capturedAt: "2026-11-16T00:00:00.000Z",
@@ -1616,6 +1792,9 @@ describe("browser capabilities", () => {
     expect(body.hideStoryFromSelection.mode).toBe("user_guided");
     expect(body.showStoryToSelection.supported).toBe(false);
     expect(body.showStoryToSelection.mode).toBe("user_guided");
+    // Block/unblock ride the same capability surface (ADR 0023).
+    expect(body.blockAccount.mode).toBe("user_guided");
+    expect(body.unblockAccount.mode).toBe("user_guided");
   });
 
   test("reports supervised execution when a browser adapter exists", async () => {
@@ -1635,6 +1814,13 @@ describe("browser capabilities", () => {
     // complement), so it rides the same supervised capability.
     expect(body.showStoryToSelection.supported).toBe(true);
     expect(body.showStoryToSelection.mode).toBe("supervised");
+    // Block/unblock are supervised per-item runs on the ADR 0013 pattern;
+    // the block descriptor must carry the both-ways consent disclosure.
+    expect(body.blockAccount.supported).toBe(true);
+    expect(body.blockAccount.mode).toBe("supervised");
+    expect(body.blockAccount.description).toMatch(/BOTH WAYS/i);
+    expect(body.unblockAccount.supported).toBe(true);
+    expect(body.unblockAccount.mode).toBe("supervised");
   });
 });
 

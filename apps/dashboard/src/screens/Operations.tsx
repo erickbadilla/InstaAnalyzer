@@ -228,6 +228,8 @@ function capabilityFor(
     hideStoryFromSelection: Capability;
     showStoryToSelection: Capability;
     applyCloseFriendsSelection: Capability;
+    blockAccount: Capability;
+    unblockAccount: Capability;
   },
 ): Capability | null {
   switch (type) {
@@ -243,6 +245,10 @@ function capabilityFor(
       return caps.showStoryToSelection;
     case "APPLY_CLOSE_FRIENDS_SELECTION":
       return caps.applyCloseFriendsSelection;
+    case "BLOCK_ACCOUNT":
+      return caps.blockAccount;
+    case "UNBLOCK_ACCOUNT":
+      return caps.unblockAccount;
     default:
       return null;
   }

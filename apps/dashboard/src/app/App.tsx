@@ -14,6 +14,7 @@ import { Snapshots } from "../screens/Snapshots";
 import { Movement } from "../screens/Movement";
 import { Operations } from "../screens/Operations";
 import { Privacy } from "../screens/Privacy";
+import { Blocked } from "../screens/Blocked";
 import { Accounts } from "../screens/Accounts";
 import { Browser } from "../screens/Browser";
 import { Settings } from "../screens/Settings";
@@ -104,6 +105,8 @@ function RouteSwitch() {
       return <Operations operationId={sub} />;
     case "privacy":
       return <Privacy />;
+    case "blocked":
+      return <Blocked />;
     case "accounts":
       return <Accounts />;
     case "browser":

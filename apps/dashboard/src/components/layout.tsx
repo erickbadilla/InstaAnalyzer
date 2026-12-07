@@ -14,6 +14,7 @@ const NAV: ReadonlyArray<{ path: string; glyph: string; key: MsgKey }> = [
   { path: "/movement", glyph: "↯", key: "nav.movement" },
   { path: "/operations", glyph: "⚡", key: "nav.operations" },
   { path: "/privacy", glyph: "◑", key: "nav.privacy" },
+  { path: "/blocked", glyph: "⊘", key: "nav.blocked" },
   { path: "/accounts", glyph: "◉", key: "nav.accounts" },
   { path: "/browser", glyph: "⬢", key: "nav.browser" },
   { path: "/settings", glyph: "⚙", key: "nav.settings" },

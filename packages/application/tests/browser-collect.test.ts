@@ -66,6 +66,7 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
       jobId: 1,
       followers: null,
       following: null,
+      blocked: null,
       followersTotal: null,
       followingTotal: null,
     };
@@ -84,6 +85,7 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
         jobId: null,
         followers: null,
         following: null,
+        blocked: null,
         followersTotal: null,
         followingTotal: null,
       };
@@ -99,6 +101,7 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
         jobId: 1,
         followers: 2,
         following: null,
+        blocked: null,
         followersTotal: 1200,
         followingTotal: null,
       };
@@ -111,6 +114,7 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
       jobId: 1,
       followers: 2,
       following: 3,
+      blocked: null,
       followersTotal: 1200,
       followingTotal: 340,
       ...this.terminalStatus,
@@ -187,6 +191,7 @@ const sampleResult: BrowserCollectResult = {
       { username: "dave", displayName: "Dave D", following: false },
     ],
   },
+  blocked: { count: 0, people: [] },
   followersTotal: 1200,
   followingTotal: 340,
   capturedAt: "2026-11-16T00:00:00.000Z",
@@ -253,6 +258,34 @@ describe("CollectFromBrowserUseCase", () => {
     expect(history[0]!.sourceFormat).toBe("browser_session");
   });
 
+  test("imports the blocked-accounts channel as a third list (ADR 0023)", async () => {
+    const browser = new ScriptedBrowserSession(
+      {},
+      {
+        ...sampleResult,
+        blocked: {
+          count: 1,
+          people: [{ username: "blocked.user", displayName: null, following: false }],
+        },
+      },
+    );
+    const ctx = setup(browser);
+    const result = await ctx.useCase.execute(
+      { accountId: "acc1" },
+      { pollIntervalMs: 1, timeoutMs: 1_000 },
+    );
+
+    expect(result.import!.recordCount).toBe(6); // 2 followers + 3 following + 1 blocked
+    const entries = await ctx.snapshots.listEntries(result.snapshot!.id);
+    expect(entries).toHaveLength(6);
+    const kinds = entries.map((e) => e.kind);
+    expect(kinds.filter((k) => k === "blocked")).toEqual(["blocked"]);
+    // Blocking is platform state — the blocked person never enters the
+    // follower/following counts (the snapshot's own counters are unchanged).
+    expect(result.snapshot!.followerCount).toBe(2);
+    expect(result.snapshot!.followingCount).toBe(3);
+  });
+
   test("forwards the account's known username so the agent opens its profile", async () => {
     const browser = new ScriptedBrowserSession();
     const ctx = setup(browser);
@@ -307,6 +340,7 @@ describe("CollectFromBrowserUseCase", () => {
         jobId: 1,
         followers: 2,
         following: 3,
+        blocked: 1,
         followersTotal: 1200,
         followingTotal: 340,
       };

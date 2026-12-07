@@ -126,6 +126,18 @@ export class SqliteProfileRepository implements ProfileRepository {
     return { profiles: rows.map(mapRow), total };
   }
 
+  async getByUsername(username: string): Promise<InstagramProfile | null> {
+    // Exact, case-insensitive lookup (the free-text block-target resolution,
+    // ADR 0023). The username index is not unique, so duplicates resolve
+    // deterministically to the oldest row.
+    const row = this.db
+      .query(
+        "SELECT * FROM instagram_profiles WHERE username = ? COLLATE NOCASE ORDER BY id LIMIT 1",
+      )
+      .get(username) as ProfileRow | undefined;
+    return row ? mapRow(row) : null;
+  }
+
   async touchLastSeen(ids: readonly string[], at: string): Promise<void> {
     if (ids.length === 0) return;
     const update = this.db.query(

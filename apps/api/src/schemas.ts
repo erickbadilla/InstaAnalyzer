@@ -73,6 +73,8 @@ export const operationType = t.UnionEnum([
   "SHOW_STORY_TO_ACCOUNT",
   "SHOW_STORY_TO_SELECTION",
   "APPLY_CLOSE_FRIENDS_SELECTION",
+  "BLOCK_ACCOUNT",
+  "UNBLOCK_ACCOUNT",
 ]);
 export const operationStatus = t.UnionEnum([
   "draft",
@@ -113,6 +115,8 @@ export const operationTypeFilter = t.Union([
   t.Literal("SHOW_STORY_TO_ACCOUNT"),
   t.Literal("SHOW_STORY_TO_SELECTION"),
   t.Literal("APPLY_CLOSE_FRIENDS_SELECTION"),
+  t.Literal("BLOCK_ACCOUNT"),
+  t.Literal("UNBLOCK_ACCOUNT"),
 ]);
 export const operationStatusFilter = t.Union([
   t.Literal("draft"),
@@ -195,6 +199,8 @@ export const browserCollectStatusSchema = t.Object({
   jobId: t.Union([t.Number(), t.Null()]),
   followers: t.Union([t.Number(), t.Null()]),
   following: t.Union([t.Number(), t.Null()]),
+  /** Rows read from the blocked-accounts page (ADR 0023); null when the run does not collect it. */
+  blocked: t.Union([t.Number(), t.Null()]),
   followersTotal: t.Union([t.Number(), t.Null()]),
   followingTotal: t.Union([t.Number(), t.Null()]),
 });
@@ -255,6 +261,8 @@ export const capabilitiesSchema = t.Object({
   hideStoryFromSelection: capabilitySchema,
   showStoryToSelection: capabilitySchema,
   applyCloseFriendsSelection: capabilitySchema,
+  blockAccount: capabilitySchema,
+  unblockAccount: capabilitySchema,
 });
 export type CapabilitiesDto = Static<typeof capabilitiesSchema>;
 
@@ -302,6 +310,28 @@ export const relationshipViewSchema = t.Object({
   counts: relationshipCountsSchema,
 });
 export type RelationshipViewDto = Static<typeof relationshipViewSchema>;
+
+/**
+ * The blocked-accounts list (the unblock picker's data source, ADR 0023):
+ * the `blocked` entries of the account's latest snapshot. Same row shape as
+ * the relationship views minus the derived badge (blocking is its own
+ * state, never a relationship bucket).
+ */
+export const blockedListSchema = t.Object({
+  snapshot: snapshotSchema,
+  total: t.Number(),
+  rows: t.Array(
+    t.Object({
+      profileId: t.String(),
+      username: t.String(),
+      displayName: t.Union([t.String(), t.Null()]),
+      profilePicUrl: t.Union([t.String(), t.Null()]),
+      isPrivate: t.Union([t.Boolean(), t.Null()]),
+      usernameAtCapture: t.String(),
+    }),
+  ),
+});
+export type BlockedListDto = Static<typeof blockedListSchema>;
 
 export const operationDetailSchema = t.Object({
   operation: operationSchema,
