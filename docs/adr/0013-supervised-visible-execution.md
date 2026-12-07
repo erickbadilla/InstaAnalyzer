@@ -75,7 +75,8 @@ existing visible Playwright session (ADR 0008) on the user's own logged-in accou
 - **Honest capability reporting.** `GET /api/browser/capabilities` reports `supervised` for
   unfollow, remove-follower, story hiding, and story inclusion (inclusion per
   [ADR 0014](0014-story-inclusion-hidden-list-reconciliation.md)) and `user_guided`/`unsupported`
-  for post audience; the UI and CLI generate their consent wording from these descriptors, so the
+  for post audience (the post-audience descriptor was later removed entirely —
+  [ADR 0022](0022-remove-post-audience-feature.md)); the UI and CLI generate their consent wording from these descriptors, so the
   safety text has one source. Without Chromium the descriptors say `user_guided`, and the
   old guided flow is exactly what the user gets.
 - **The reserved seam is now implemented.** `SupervisedBrowserManagement` implements
@@ -92,6 +93,11 @@ existing visible Playwright session (ADR 0008) on the user's own logged-in accou
   [ADR 0014](0014-story-inclusion-hidden-list-reconciliation.md). **Post audience remains
   prepared-and-guided**: the descriptors say so, and the execute route still answers typed
   `UNSUPPORTED_INSTAGRAM_CAPABILITY` (501) for it (spec §15.3).
+- **Post-audience boundary (superseded, 2026-12-06).** Post audience was the last
+  prepared-and-guided feature and the sole producer of the 501; it was removed entirely
+  ([ADR 0022](0022-remove-post-audience-feature.md)) — the platform fact (no per-person
+  control for existing posts/Reels) stands, the feature does not. Every operation type
+  is now supervised.
 
 ## Alternatives considered
 
@@ -118,7 +124,9 @@ existing visible Playwright session (ADR 0008) on the user's own logged-in accou
 - ADR 0010's "the app never clicks on the user's behalf" now reads: the app never performs
   **unattended or hidden** clicks. The user-guided flow remains the default for everything the
   browser cannot reliably do — which, after [ADR 0014](0014-story-inclusion-hidden-list-reconciliation.md),
-  is post audience.
+  is post audience. _(Amended 2026-12-06: post audience was removed —
+  [ADR 0022](0022-remove-post-audience-feature.md); no operation type is user-guided anymore —
+  the browser-unavailable fallback guides every action instead.)_
 - **Verification stays two-tier and honest.** A verified read-back is `externally_verified` (it is
   the UI's own state after the click — the copy says "in the window," not "confirmed by Instagram");
   a self-confirmation after a failed read-back is `user_confirmed`. The aggregate operation status

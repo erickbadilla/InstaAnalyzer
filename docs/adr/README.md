@@ -12,22 +12,24 @@
 | [0008](0008-browser-playwright-node-agent.md) | Browser integration through Playwright, in a Bun child process | accepted (Phase 8); its "never automated" boundary superseded in part by 0013/0014; its export-data-path boundary superseded in part by 0017; its "ship beside the broker" consequence superseded in part by 0020 |
 | [0009](0009-credential-protection.md) | Credential protection | accepted |
 | [0010](0010-instagram-platform-restrictions.md) | Instagram platform restrictions | accepted (superseded in part by 0013, 0017) |
-| [0011](0011-persistent-operation-management.md) | Persistent operation management | accepted |
+| [0011](0011-persistent-operation-management.md) | Persistent operation management | accepted (its `PREPARE_POST_AUDIENCE` type removed by 0022) |
 | [0012](0012-cross-platform-cli-distribution.md) | Cross-platform CLI distribution | accepted (superseded in part by 0019 and 0020) |
-| [0013](0013-supervised-visible-execution.md) | Supervised visible execution of account actions | accepted (supersedes in part 0010 and 0008) |
+| [0013](0013-supervised-visible-execution.md) | Supervised visible execution of account actions | accepted (supersedes in part 0010 and 0008; its post-audience boundary removed by 0022) |
 | [0014](0014-story-inclusion-hidden-list-reconciliation.md) | Story inclusion as reconciliation of the "Hide story from" list | accepted (supersedes in part 0013's story-privacy boundary) |
-| [0015](0015-close-friends-lists.md) | Close Friends list management as supervised reconciliation of the platform's single Close Friends list | accepted (2026-11-22; the census gate passed the same day — spec §13.5; its export read channel superseded in part by 0017) |
+| [0015](0015-close-friends-lists.md) | Close Friends list management as supervised reconciliation of the platform's single Close Friends list | accepted (2026-11-22; the census gate passed the same day — spec §13.5; its export read channel superseded in part by 0017; its post-audience references superseded by 0022) |
 | [0016](0016-follower-movement-on-demand.md) | Compute follower movement on demand from the two most recent snapshots | accepted (2026-11-23; spec §11.5; its import-then-collect workflow statement superseded in part by 0017) |
 | [0017](0017-browser-collection-sole-data-path.md) | Browser collection as the sole data path; the official export import removed | accepted (2026-12-01; supersedes in part 0008, 0010, 0015, 0016) |
 | [0018](0018-product-rename-instaanalyzer.md) | Product rename to InstaAnalyzer; on-disk artifacts unchanged | accepted (2026-12-01) |
 | [0019](0019-executable-distribution.md) | Single-file cross-compiled executables published to repo releases (bytecode mode; embedded dashboard; agent payload tarball) | accepted (2026-12-01; supersedes in part 0012's "executables not the default yet" decision; its "Sidecar layout" decision superseded in part by 0020; portable embedded-asset resolution + startup diagnostics + native Windows smoke gate added 2026-12-06; runtime validation macOS ARM64 only — Windows silent-exit failure under investigation) |
 | [0020](0020-executable-agent-payload-tarball.md) | Executable agent payload embedded as a tarball, extracted to a cache directory at runtime | accepted (2026-12-01; supersedes in part 0019's "Sidecar layout" decision; payload located via Bun.embeddedFiles, 2026-12-06) |
 | [0021](0021-polyform-noncommercial-license.md) | PolyForm Noncommercial license — free to use, no commercial use or selling | accepted (2026-12-02) |
+| [0022](0022-remove-post-audience-feature.md) | Remove the post-audience feature (no per-person control exists for existing posts/Reels) | accepted (2026-12-06; supersedes in part 0011, 0013, 0015's post-audience boundaries) |
 
 Supersession chain for the browser boundary: 0008 (never automated) → 0013
 (supervised runs: unfollow, remove-follower, story exclusion) → 0014 (story
-inclusion) → 0015 (Close Friends apply). Post audience remains prepared-and-
-guided throughout.
+inclusion) → 0015 (Close Friends apply). Post audience was prepared-and-
+guided throughout, then removed entirely (0022): every operation type is
+supervised.
 
 Data-path chain: 0008/0010 (official export canonical) → 0013 (browser fast path
 added) → 0017 (browser collection sole data path).

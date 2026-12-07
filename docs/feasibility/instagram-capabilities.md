@@ -454,8 +454,12 @@ The browser integration (spec §16) must implement **all** of the following:
    [ADR 0013](../adr/0013-supervised-visible-execution.md):** unfollow, remove-follower, story
    hiding, and story inclusion (ADR 0014) now also run as **supervised, visible, per-run-consented**
    actions the user starts and can stop — at the user's own platform risk, disclosed, not
-   authorized. Post audience remains the pure prepare → review → guide → record → re-verify flow.
-   The platform fact (no authorized write path) stands unchanged.
+   authorized. ~~Post audience remains the pure prepare → review → guide → record → re-verify
+   flow.~~ The post-audience flow was **removed 2026-12-06
+   ([ADR 0022](../adr/0022-remove-post-audience-feature.md))**: the platform fact (no per-person
+   control for existing posts/Reels, §5.4) means the feature could never execute, so it was
+   deleted rather than kept as a permanently user-guided stub. The platform fact (no authorized
+   write path) stands unchanged.
 3. **B3 — No bulk operations exist natively.** Batch unfollow / batch removal / mass story hiding
    can only be _prepared locally_; execution is serial and manual. Set user expectations accordingly
    (this is a core UX message, not an edge case).

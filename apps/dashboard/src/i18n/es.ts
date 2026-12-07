@@ -111,7 +111,6 @@ export const es: Record<MsgKey, string> = {
   "ops.type.SHOW_STORY_TO_ACCOUNT": "Mostrar historia",
   "ops.type.SHOW_STORY_TO_SELECTION": "Mostrar historias (selección)",
   "ops.type.APPLY_CLOSE_FRIENDS_SELECTION": "Amigos cercanos (selección)",
-  "ops.type.PREPARE_POST_AUDIENCE": "Audiencia de publicación",
   "ops.status.draft": "Borrador",
   "ops.status.ready": "Listo",
   "ops.status.awaiting_confirmation": "Esperando confirmación",
@@ -171,7 +170,6 @@ export const es: Record<MsgKey, string> = {
   "priv.column.updated": "Actualizado",
   "priv.kind.story_exclusion": "Exclusión de historias",
   "priv.kind.story_inclusion": "Inclusión de historias",
-  "priv.kind.post_audience": "Audiencia de publicación",
   "priv.kind.close_friends": "Amigos cercanos",
   "priv.name": "Nombre",
   "priv.kind": "Tipo",
@@ -222,10 +220,10 @@ export const es: Record<MsgKey, string> = {
   "priv.cfLimit":
     "Amigos cercanos se limita a {max} personas en Instagram y esta lista tiene {count} — quita {over} antes de aplicarla.",
   "priv.guidedNote":
-    "Las listas de exclusión de historias se aplican automáticamente en tu navegador visible — tú inicias y puedes detenerlas en cualquier momento, nunca actúan solas. Las listas de inclusión se aplican reconciliando la página 'Hide story from' (ocultar a todos los seguidores y desmarcar a los incluidos). Las listas de Amigos cercanos se aplican reconciliando la página de Amigos cercanos hasta que coincida exactamente con la lista (una lista vacía la vacía). Las listas de audiencia de publicaciones siguen siendo solo planificables.",
+    "Las listas de exclusión de historias se aplican automáticamente en tu navegador visible — tú inicias y puedes detenerlas en cualquier momento, nunca actúan solas. Las listas de inclusión se aplican reconciliando la página 'Hide story from' (ocultar a todos los seguidores y desmarcar a los incluidos). Las listas de Amigos cercanos se aplican reconciliando la página de Amigos cercanos hasta que coincida exactamente con la lista (una lista vacía la vacía).",
   "priv.empty": "Aún no hay listas",
   "priv.emptyBody":
-    "Crea listas de personas a las que excluir — o incluir — de tus historias, gestiona tus Amigos cercanos o planear la audiencia de una publicación.",
+    "Crea listas de personas a las que excluir — o incluir — de tus historias, o gestiona tus Amigos cercanos.",
 
   // Accounts
   "acc.title": "Cuentas",

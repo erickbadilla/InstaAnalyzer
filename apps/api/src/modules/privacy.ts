@@ -28,7 +28,6 @@ const createListBody = t.Object({
   kind: t.Union([
     t.Literal("story_exclusion"),
     t.Literal("story_inclusion"),
-    t.Literal("post_audience"),
     t.Literal("close_friends"),
   ]),
   description: t.Optional(t.Union([t.String({ maxLength: 500 }), t.Null()])),

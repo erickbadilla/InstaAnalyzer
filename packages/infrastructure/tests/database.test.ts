@@ -35,8 +35,9 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 3 migrations: base schema, story operation types, close friends (ADR 0015).
-    expect(context.schemaVersion()).toBe(3);
+    // 4 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal.
+    expect(context.schemaVersion()).toBe(4);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -106,9 +107,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2 + v3 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2 + v3 + v4 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(3);
+        expect(upgraded.schemaVersion()).toBe(4);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -165,6 +166,118 @@ describe("migrations", () => {
     ]);
     const entries = await context.snapshots.listEntries(snapshot.id, "close_friend");
     expect(entries.map((e) => e.username)).toEqual(["cf_user"]);
+  });
+
+  // The v4 migration removes the post-audience feature: it deletes the
+  // `post_audience` privacy lists (members included) and the
+  // `PREPARE_POST_AUDIENCE` operations (items included), then rebuilds both
+  // tables with narrowed CHECK constraints. Replay a v3-era database with
+  // both kinds of data and verify exactly the post-audience rows disappear.
+  test("v3 → v4 upgrade deletes post-audience data and narrows the CHECKs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v4-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v3 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 3)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+
+      const account = makeAccount("V4", "v4_user");
+      const profile = makeProfile("un:v4", "v4_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO instagram_profiles (id, username, display_name, profile_pic_url, is_private, last_seen_at, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+      ).run(profile.id, profile.username, nowIso(), nowIso());
+
+      // Post-audience data: a planning list with members, and a prepared
+      // operation with items. Both must be deleted by v4.
+      db.query(
+        "INSERT INTO privacy_lists (id, account_id, name, kind, description, created_at, updated_at) VALUES (?, ?, 'Old audience', 'post_audience', NULL, ?, ?)",
+      ).run("pl_pa", account.id, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO privacy_list_members (list_id, profile_id, added_at) VALUES (?, ?, ?)",
+      ).run("pl_pa", profile.id, nowIso());
+      db.query(
+        "INSERT INTO operations (id, account_id, type, status, verification_status, title, payload, created_at, updated_at) VALUES (?, ?, 'PREPARE_POST_AUDIENCE', 'ready', 'unverified', 'Plan audience', '{}', ?, ?)",
+      ).run("op_pa", account.id, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO operation_items (id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at) VALUES (?, ?, ?, 'pending', 'unverified', 0, NULL, ?)",
+      ).run("it_pa", "op_pa", profile.id, nowIso());
+
+      // Surviving data: a story-exclusion list with the same member, and an
+      // unfollow operation. Both must survive the rebuild untouched.
+      db.query(
+        "INSERT INTO privacy_lists (id, account_id, name, kind, description, created_at, updated_at) VALUES (?, ?, 'Keep', 'story_exclusion', NULL, ?, ?)",
+      ).run("pl_keep", account.id, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO privacy_list_members (list_id, profile_id, added_at) VALUES (?, ?, ?)",
+      ).run("pl_keep", profile.id, nowIso());
+      db.query(
+        "INSERT INTO operations (id, account_id, type, status, verification_status, title, payload, created_at, updated_at) VALUES (?, ?, 'UNFOLLOW_ACCOUNT', 'ready', 'unverified', 'Unfollow 1', '{}', ?, ?)",
+      ).run("op_keep", account.id, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO operation_items (id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at) VALUES (?, ?, ?, 'pending', 'unverified', 0, NULL, ?)",
+      ).run("it_keep", "op_keep", profile.id, nowIso());
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v4 (the only unapplied migration)
+      try {
+        expect(upgraded.schemaVersion()).toBe(4);
+
+        // Post-audience rows are gone — list, members, operation, items.
+        expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
+        const orphanMembers = upgraded.db
+          .query("SELECT COUNT(*) AS n FROM privacy_list_members WHERE list_id = 'pl_pa'")
+          .get() as { n: number };
+        expect(orphanMembers.n).toBe(0);
+        expect(await upgraded.operations.getById("op_pa")).toBeNull();
+        const orphanItems = upgraded.db
+          .query("SELECT COUNT(*) AS n FROM operation_items WHERE operation_id = 'op_pa'")
+          .get() as { n: number };
+        expect(orphanItems.n).toBe(0);
+
+        // Everything else survived the rebuild, members and items included.
+        expect(await upgraded.privacyLists.getById("pl_keep")).not.toBeNull();
+        expect(await upgraded.privacyLists.listMembers("pl_keep")).toEqual(["un:v4"]);
+        expect(await upgraded.operations.getById("op_keep")).not.toBeNull();
+        expect((await upgraded.operations.getItems("op_keep")).map((i) => i.id)).toEqual(["it_keep"]);
+
+        // The narrowed CHECKs refuse the removed values on both tables.
+        expect(() =>
+          upgraded.db
+            .query(
+              "INSERT INTO privacy_lists (id, account_id, name, kind, description, created_at, updated_at) VALUES ('pl_x', ?, 'x', 'post_audience', NULL, ?, ?)",
+            )
+            .run(account.id, nowIso(), nowIso()),
+        ).toThrow();
+        expect(() =>
+          upgraded.db
+            .query(
+              "INSERT INTO operations (id, account_id, type, status, verification_status, title, payload, created_at, updated_at) VALUES ('op_x', ?, 'PREPARE_POST_AUDIENCE', 'ready', 'unverified', 'x', '{}', ?, ?)",
+            )
+            .run(account.id, nowIso(), nowIso()),
+        ).toThrow();
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -224,7 +224,6 @@ function defaultTitle(type: OperationType, count: number): string {
     SHOW_STORY_TO_ACCOUNT: "Show stories to",
     SHOW_STORY_TO_SELECTION: "Show stories to selection",
     APPLY_CLOSE_FRIENDS_SELECTION: "Apply Close Friends list",
-    PREPARE_POST_AUDIENCE: "Prepare post audience",
   };
   return `${label[type]} ${count} account${count === 1 ? "" : "s"}`;
 }
@@ -246,9 +245,6 @@ function capabilityForType(
       return capabilities.showStoryToSelection;
     case "APPLY_CLOSE_FRIENDS_SELECTION":
       return capabilities.applyCloseFriendsSelection;
-    case "PREPARE_POST_AUDIENCE":
-      // Post audience planning is local by design; no external capability.
-      return { supported: true, mode: "user_guided" as const, description: "Local planning" };
   }
 }
 

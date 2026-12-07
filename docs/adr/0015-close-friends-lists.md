@@ -113,7 +113,9 @@ Close Friends management (spec §13.5) is:
   stoppability, challenge-stop, pacing, and read-back discipline; the security review gets its
   pass when the code lands. ADR 0013's boundary moves *in the same direction as 0013/0014 did* —
   another supervised action — and nothing previously decided is overturned: CF is an audience
-  level, not story privacy, and post audience remains prepared-and-guided.
+  level, not story privacy, and post audience remains prepared-and-guided. _(Amended
+  2026-12-06: post audience — the comparison point here — was removed entirely;
+  [ADR 0022](0022-remove-post-audience-feature.md).)_
 - **The removal half has a wider blast radius than inclusion's hides.** Removing someone from
   Close Friends changes who can see *existing* content shared to that audience. The consent names
   the count before the run (and the preview diff names the people when the export snapshot is

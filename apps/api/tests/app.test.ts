@@ -347,8 +347,9 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 3 migrations: base schema, story operation types, close friends (ADR 0015).
-    expect(body.schemaVersion).toBe(3);
+    // 4 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal (ADR 0022).
+    expect(body.schemaVersion).toBe(4);
     expect(typeof body.time).toBe("string");
   });
 
@@ -1531,25 +1532,21 @@ describe("operations: supervised execution", () => {
     expect(errorOf(await readJson(response)).code).toBe("OPERATION_CONFLICT");
   });
 
-  test("a type the browser cannot perform is a typed 501", async () => {
-    // Post-audience is the only non-executable type left: unfollow,
-    // removeFollower, story hiding and story inclusion are all supervised.
+  test("the removed post-audience type is refused at the schema boundary", async () => {
+    // PREPARE_POST_AUDIENCE was removed (Instagram has no per-person control
+    // for existing posts/Reels): every remaining type is supervised, and the
+    // removed type fails request validation instead of reaching a use case.
     const { app } = await makeApp();
     const { account } = await accountWithSnapshot(app);
-    const prepared = await readJson(
-      await request(app, "POST", "/api/operations", {
-        json: {
-          accountId: account.id,
-          type: "PREPARE_POST_AUDIENCE",
-          profileIds: ["ig:5"],
-        },
-      }),
-    );
-    const response = await request(app, "POST", `/api/operations/${prepared.id}/execute`, {
-      json: {},
+    const response = await request(app, "POST", "/api/operations", {
+      json: {
+        accountId: account.id,
+        type: "PREPARE_POST_AUDIENCE",
+        profileIds: ["ig:5"],
+      },
     });
-    expect(response.status).toBe(501);
-    expect(errorOf(await readJson(response)).code).toBe("UNSUPPORTED_INSTAGRAM_CAPABILITY");
+    expect(response.status).toBe(422);
+    expect(errorOf(await readJson(response)).code).toBe("VALIDATION_ERROR");
   });
 
   test("an unknown operation 404s on both execute routes", async () => {

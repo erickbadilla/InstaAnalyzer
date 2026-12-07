@@ -1,8 +1,8 @@
 # InstaAnalyzer — orientation for coding sessions
 
 Local-first **InstaAnalyzer**: follower analytics (fast browser collect — the sole
-data path), batch unfollow, remove-follower, story exclusion/inclusion,
-post-audience planning, durable operation history. Stack: Bun + Elysia + React 19
+data path), batch unfollow, remove-follower, story exclusion/inclusion, Close Friends
+lists, durable operation history. Stack: Bun + Elysia + React 19
 (Eden Treaty) + `bun:sqlite`, plus a **Bun Playwright co-process** (stdio JSON-RPC,
 never a port) that drives a *visible* Chromium in the user's own session. Hexagonal
 architecture (`packages/` → domain/application; `apps/` → cli/api/dashboard). Git repo
@@ -94,8 +94,10 @@ Chromium is absent).
   **complement** (ADR 0014): hides *every* follower, un-hides the list members.
   Global (all future stories), followers-only, a whole-list idempotent/resumable pass;
   a resumed run must carry the COMPLETE whitelist.
-- **Post audience** (`PREPARE_POST_AUDIENCE`) — prepared and *user-guided* only; a 501
-  on execute (no per-person control exists for existing posts/Reels).
+- **Post audience** — *removed 2026-12-06* (ADR 0022): Instagram has no per-person
+  audience control for existing posts/Reels, so `PREPARE_POST_AUDIENCE` and the
+  `post_audience` list kind were deleted (migration v4 removes legacy data); every
+  remaining operation type is supervised, and no route returns 501 anymore.
 - **Close Friends lists** — *implemented* (spec §13.5; ADR 0015, census gate passed
   2026-11-22): multiple named lists per account (the editor's picker, select-all, and
   remove-all; a "current Close Friends (latest snapshot)" seed source; the 5,000 platform cap

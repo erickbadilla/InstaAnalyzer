@@ -109,7 +109,6 @@ export const en = {
   "ops.type.SHOW_STORY_TO_ACCOUNT": "Show story",
   "ops.type.SHOW_STORY_TO_SELECTION": "Show stories (selection)",
   "ops.type.APPLY_CLOSE_FRIENDS_SELECTION": "Close Friends (selection)",
-  "ops.type.PREPARE_POST_AUDIENCE": "Post audience",
   "ops.status.draft": "Draft",
   "ops.status.ready": "Ready",
   "ops.status.awaiting_confirmation": "Awaiting confirmation",
@@ -170,7 +169,6 @@ export const en = {
   "priv.column.updated": "Updated",
   "priv.kind.story_exclusion": "Story exclusion",
   "priv.kind.story_inclusion": "Story inclusion",
-  "priv.kind.post_audience": "Post audience",
   "priv.kind.close_friends": "Close Friends",
   "priv.name": "Name",
   "priv.kind": "Type",
@@ -221,10 +219,10 @@ export const en = {
   "priv.cfLimit":
     "Close Friends is capped at {max} people on Instagram, and this list has {count} — remove {over} before applying.",
   "priv.guidedNote":
-    "Story exclusion lists can be applied in your visible browser — you start the run and can stop it any time; it never acts on its own. Story inclusion lists are applied by reconciling the 'Hide story from' page (hiding every follower and unchecking the included people). Close Friends lists are applied by reconciling the Close Friends page until it matches the list exactly (an empty list clears it). Post-audience lists are still planning-only.",
+    "Story exclusion lists can be applied in your visible browser — you start the run and can stop it any time; it never acts on its own. Story inclusion lists are applied by reconciling the 'Hide story from' page (hiding every follower and unchecking the included people). Close Friends lists are applied by reconciling the Close Friends page until it matches the list exactly (an empty list clears it).",
   "priv.empty": "No lists yet",
   "priv.emptyBody":
-    "Create lists of people to exclude from — or include in — your stories, manage your Close Friends, or plan a post audience.",
+    "Create lists of people to exclude from — or include in — your stories, or manage your Close Friends.",
 
   // Accounts
   "acc.title": "Accounts",

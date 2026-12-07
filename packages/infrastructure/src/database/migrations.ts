@@ -331,6 +331,122 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_items_operation ON operation_items (operation_id);
     `,
   },
+  {
+    // Post-audience removal: Instagram has no per-person audience control
+    // for existing posts/Reels (feasibility matrix row i, §5.4), so the
+    // prepared-and-guided feature was removed. The migration deletes its
+    // planning data — `post_audience` privacy lists (members cascade) and
+    // `PREPARE_POST_AUDIENCE` operations (items deleted first, the FK is
+    // RESTRICT-free but explicit keeps the order obvious) — and narrows
+    // both CHECK constraints. SQLite cannot narrow a CHECK in place, so
+    // each affected table is rebuilt with the migration-2/3 pattern:
+    // children staged in plain tables first (their FKs point at the tables
+    // being replaced), tables swapped, children recreated and refilled.
+    version: 4,
+    name: "remove_post_audience",
+    up: `
+      DELETE FROM privacy_list_members
+        WHERE list_id IN (SELECT id FROM privacy_lists WHERE kind = 'post_audience');
+      DELETE FROM privacy_lists WHERE kind = 'post_audience';
+      DELETE FROM operation_items
+        WHERE operation_id IN (SELECT id FROM operations WHERE type = 'PREPARE_POST_AUDIENCE');
+      DELETE FROM operations WHERE type = 'PREPARE_POST_AUDIENCE';
+
+      CREATE TABLE privacy_list_members_data (
+        list_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        added_at TEXT NOT NULL
+      );
+      INSERT INTO privacy_list_members_data
+        SELECT list_id, profile_id, added_at FROM privacy_list_members;
+      DROP TABLE privacy_list_members;
+
+      CREATE TABLE privacy_lists_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('story_exclusion', 'story_inclusion', 'close_friends')),
+        description TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO privacy_lists_new
+        SELECT id, account_id, name, kind, description, created_at, updated_at FROM privacy_lists;
+      DROP TABLE privacy_lists;
+      ALTER TABLE privacy_lists_new RENAME TO privacy_lists;
+      CREATE INDEX idx_privacy_lists_account ON privacy_lists (account_id);
+
+      CREATE TABLE privacy_list_members (
+        list_id TEXT NOT NULL REFERENCES privacy_lists (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (list_id, profile_id)
+      );
+      INSERT INTO privacy_list_members
+        SELECT list_id, profile_id, added_at FROM privacy_list_members_data;
+      DROP TABLE privacy_list_members_data;
+
+      CREATE TABLE operation_items_data (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        last_error TEXT,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO operation_items_data
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items;
+      DROP TABLE operation_items;
+
+      CREATE TABLE operations_new (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN (
+          'UNFOLLOW_ACCOUNT',
+          'REMOVE_FOLLOWER',
+          'HIDE_STORY_FROM_ACCOUNT',
+          'HIDE_STORY_FROM_SELECTION',
+          'SHOW_STORY_TO_ACCOUNT',
+          'SHOW_STORY_TO_SELECTION',
+          'APPLY_CLOSE_FRIENDS_SELECTION'
+        )),
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        title TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        started_at TEXT,
+        completed_at TEXT
+      );
+      INSERT INTO operations_new
+        SELECT id, account_id, type, status, verification_status, title, payload, created_at, updated_at, started_at, completed_at
+        FROM operations;
+      DROP TABLE operations;
+      ALTER TABLE operations_new RENAME TO operations;
+      CREATE INDEX idx_operations_account ON operations (account_id, created_at DESC);
+
+      CREATE TABLE operation_items (
+        id TEXT PRIMARY KEY,
+        operation_id TEXT NOT NULL REFERENCES operations (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        status TEXT NOT NULL,
+        verification_status TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        UNIQUE (operation_id, profile_id)
+      );
+      INSERT INTO operation_items
+        SELECT id, operation_id, profile_id, status, verification_status, attempts, last_error, updated_at
+        FROM operation_items_data;
+      DROP TABLE operation_items_data;
+      CREATE INDEX idx_items_operation ON operation_items (operation_id);
+    `,
+  },
 ];
 
 /**

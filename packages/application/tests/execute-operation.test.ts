@@ -380,19 +380,6 @@ describe("ExecuteOperationUseCase.execute", () => {
     expect(ctx.browser.options?.removals).toEqual(["carol"]);
   });
 
-  test("refuses types the browser cannot perform", async () => {
-    const ctx = setup();
-    const { operation, items } = makeOperation(opId(), "PREPARE_POST_AUDIENCE", "ready", [
-      "p1",
-    ]);
-    ctx.operations.create(operation, items);
-
-    await expect(ctx.useCase.execute(operation.id)).rejects.toMatchObject({
-      code: "UNSUPPORTED_INSTAGRAM_CAPABILITY",
-    });
-    expect(ctx.browser.hasJob).toBe(false);
-  });
-
   test("refuses terminal operations", async () => {
     const ctx = setup();
     const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "completed", ["p1"]);

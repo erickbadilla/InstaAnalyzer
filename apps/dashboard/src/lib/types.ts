@@ -29,7 +29,6 @@ export const OPERATION_TYPES = [
   "SHOW_STORY_TO_ACCOUNT",
   "SHOW_STORY_TO_SELECTION",
   "APPLY_CLOSE_FRIENDS_SELECTION",
-  "PREPARE_POST_AUDIENCE",
 ] as const;
 export type OperationType = (typeof OPERATION_TYPES)[number];
 
@@ -53,13 +52,11 @@ export type VerificationStatus = "unverified" | "user_confirmed" | "externally_v
 export type PrivacyListKind =
   | "story_exclusion"
   | "story_inclusion"
-  | "post_audience"
   | "close_friends";
 
 export const PRIVACY_LIST_KINDS: readonly PrivacyListKind[] = [
   "story_exclusion",
   "story_inclusion",
-  "post_audience",
   "close_friends",
 ] as const;
 
