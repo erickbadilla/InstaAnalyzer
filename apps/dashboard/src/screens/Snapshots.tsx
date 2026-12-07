@@ -26,10 +26,11 @@ const SOURCE_TONE: Record<SnapshotSource, BadgeTone> = {
 };
 
 /**
- * Snapshot history + comparison (spec §8.4 / §11.4).
+ * Snapshot history + comparison (dashboard capability spec).
  *
- * Snapshots are immutable point-in-time captures; picking two and comparing
- * shows exactly who was gained or lost between exports.
+ * Snapshots are immutable point-in-time captures (browser collect); picking
+ * two and comparing shows exactly who was gained or lost between captures.
+ * Older/newer roles are assigned by capturedAt — never by pick order.
  */
 export function Snapshots() {
   const t = useT();
@@ -67,10 +68,20 @@ export function Snapshots() {
           disabled={picked.length !== 2 || compare.isPending}
           onClick={() => {
             if (accountId === null || picked.length !== 2) return;
+            // Click order is not role order: the list renders newest-first,
+            // so comparing "the top two rows" clicks the NEWER snapshot
+            // first. Roles come from capturedAt — the API rejects an
+            // "older" that postdates the "newer" (OPERATION_CONFLICT).
+            const chosen = list.filter((s) => picked.includes(s.id));
+            if (chosen.length !== 2) return;
+            const [older, newer] =
+              chosen[0]!.capturedAt <= chosen[1]!.capturedAt
+                ? [chosen[0]!, chosen[1]!]
+                : [chosen[1]!, chosen[0]!];
             compare.mutate({
               accountId,
-              olderSnapshotId: picked[0]!,
-              newerSnapshotId: picked[1]!,
+              olderSnapshotId: older.id,
+              newerSnapshotId: newer.id,
             });
           }}
         >
