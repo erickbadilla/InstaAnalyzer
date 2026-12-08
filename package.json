@@ -26,7 +26,8 @@
     "format:check": "prettier --check .",
     "test": "bun test",
     "build": "bun run --cwd apps/dashboard build",
-    "build:executable": "bun scripts/build-executable.mjs"
+    "build:executable": "bun scripts/build-executable.mjs",
+    "postinstall": "bun scripts/install-hooks.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

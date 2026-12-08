@@ -323,6 +323,46 @@ challenge-stop, read-back), with block-specific additions:
   affirmative button's text is recorded in the item result, so any dialog that reappears is
   surfaced in the durable history instead of being silently clicked.
 
+## 13. Repository hygiene gate: secret/PII scan (2026-12-07)
+
+Sections 1–12 protect data **at runtime**. This gate protects the **repository**: the
+project's workflow touches real account material (live-DOM probes, browser sessions,
+snapshots of real follower lists), so nothing credential-shaped or personally-image-shaped
+may ever be committed.
+
+`scripts/check-no-secrets.mjs` scans tracked files (CI) or staged files (pre-commit hook)
+and refuses:
+
+| Rule                                       | What it catches                                                                                                                                                                                                                                  |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `private-key`                              | PEM private key blocks                                                                                                                                                                                                                         |
+| `credential-assignment` / `credential-bare` | credential-like keys (`sessionid`, `password`, `api_key`, `secret`, …) assigned a quoted value ≥16 chars or a bare value ≥20 chars — pasted session cookies, passwords, API keys                                                                  |
+| vendor token formats                       | GitHub (`ghp_…`, `github_pat_…`), Slack (`xox?…`), AWS (`AKIA…`), Google (`AIza…`), Anthropic/OpenAI (`sk-…`)                                                                                                                                   |
+| `instagram-cdn-url`                        | Instagram CDN URLs (`cdninstagram.com`, `fbcdn.net`) **with a query string** — signed profile-photo URLs can carry session material                                                                                                             |
+| `embedded-image`                           | base64 images embedded in text (≥200 chars) — may be screenshots containing personal information                                                                                                                                                |
+| `image-file`                               | ANY image file (png/jpg/jpeg/gif/webp/bmp/tif/f/ico/avif/heic) — policy: images are never committed, because an image can contain personal information no text rule can see                                                                   |
+
+Enforcement points:
+
+- **CI** — the `unit-tests` job runs the scan over the whole tree as a step before the unit
+  tests, so the existing required check covers it (no branch-protection change needed).
+- **Local** — the `pre-commit` hook runs the scan over staged files. Installed by
+  `scripts/install-hooks.mjs`, wired through `postinstall` (`bun install`); a hook file the
+  user wrote themselves is never clobbered (marker-comment check).
+
+Escape hatch: a line containing `secret-scan: allow` is exempt — for a reviewed,
+provably-fake value. The scanner skips its own source and test (they contain the patterns
+and the fake samples).
+
+Deliberate limits: detection is **pattern-based, not entropy-based** — it catches this
+project's known leak shapes and the common vendor token formats, not arbitrary secrets. It
+scans the **current tree, not git history** — a secret committed months ago is not caught;
+run a history scanner (e.g. gitleaks) once if history is ever suspected. Files over
+10 MiB and non-image binaries are not text-scanned. Coverage:
+`scripts/check-no-secrets.test.ts` (detection per rule, false positives against real repo
+material — the agent's redaction regex, short fake tokens, the elided sample CDN URL, the
+`base64,...` placeholder — the allow marker, and the image-extension policy).
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
