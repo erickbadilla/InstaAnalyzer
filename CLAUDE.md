@@ -47,8 +47,12 @@ Chromium is absent).
   builds the source-embedding variant — the Windows-startup-failure isolation fallback,
   ADR 0019 amendment 2026-12-06). No Bun install needed at runtime.
 - CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
-  lint → unit tests (backend + frontend) → dashboard build. Branch protection on `main`
-  should require the **Unit tests (backend + frontend)** check. Native **executable smoke
+  lint → **secret & PII scan** (`scripts/check-no-secrets.mjs`) → unit tests (backend +
+  frontend) → dashboard build. Branch protection on `main` should require the **Unit tests
+  (backend + frontend)** check. The same scan runs locally as a **pre-commit hook**
+  (`scripts/install-hooks.mjs`, wired through `postinstall` — `bun install` installs it):
+  it refuses commits carrying credentials, signed Instagram CDN URLs, embedded base64
+  images, or any image file (security review §13). Native **executable smoke
   test** jobs (Windows, Linux runners — macOS stays build-verified via cross-compilation +
   the tag-time compatibility matrix; macOS runners bill at 10× the Linux rate) build the
   shipped bytecode config on real runners and assert non-empty output + exit codes for

@@ -27,6 +27,13 @@ jobs:
       - name: Lint
         run: bun run lint
 
+      - name: Secret & PII scan (tracked files)
+        # Repository hygiene gate: credentials, signed Instagram CDN URLs,
+        # embedded base64 images, and any image file are refused in the tree.
+        # The same scan runs locally via the pre-commit hook (installed by
+        # `bun scripts/install-hooks.mjs`, wired through postinstall).
+        run: bun scripts/check-no-secrets.mjs
+
       - name: Unit tests (backend + frontend)
         # Browser-driven tests self-skip when Chromium is absent (local fixtures).
         run: bun test
