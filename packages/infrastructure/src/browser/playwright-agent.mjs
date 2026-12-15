@@ -260,6 +260,42 @@
  *    text now lands in the item result message — the history will show it.
  *    The blocked list's EMPTY state is likewise unobserved (the census
  *    account had 165/166 blocked accounts).
+ *
+ * Story tray / viewer / view-receipt mechanics (census 2026-12-07,
+ * read-only probes v3–v7 — the story-viewing feasibility investigation;
+ * docs/feasibility §5.8 carries the same census):
+ *  - HOME TRAY = DISCOVERY ONLY: the home SSR ships a `"tray":[…]` JSON
+ *    array (per user: seen state, latest_reel_media, expiring_at, user
+ *    pk/username/profile_pic) — NO story items. DOM mirror:
+ *    `DIV[aria-label="Story by <user>, not seen|seen"]` (top strip; not
+ *    anchors). Hovering a tray item does NOT preload items. A profile
+ *    visit (no click) also delivers no items (SSR + ~15 XHRs) and records
+ *    nothing; the active-story indicator is the RINGED avatar (a SPAN with
+ *    cursor:pointer wrapping the 150×150 `img[alt="<user>'s profile
+ *    picture"]`). The profile SSR embeds `"profile_id":"<uid>"` (the
+ *    page_logging params) — the stable user-id anchor.
+ *  - OPENING THE VIEWER RECORDS THE VIEW: a trusted click on the ringed
+ *    avatar wrapper navigates to /stories/<user>/ and mounts the player
+ *    (video via blob:/MSE, image via fbcdn URL). The request chain:
+ *    bucket query `xdt_api__v1__feed__reels_media` (doc 39989351314045574,
+ *    vars {reel_ids_arr:[uid]}) → ~300ms later a RECORD mutation (doc
+ *    26234228992942885, vars {reelId, reelMediaId, reelMediaOwnerId,
+ *    reelMediaTakenAt, viewSeenAt}) fires PER ITEM while the player is
+ *    mounted. Bucket items carry pk, media_type (1=image, 2=video),
+ *    taken_at, video_duration, and signed fbcdn image_versions2 /
+ *    video_versions URLs. `video/unified_cvc` is playback telemetry (also
+ *    fires on feed previews) — NOT a receipt.
+ *  - THE BUCKET IS UNREACHABLE OUTSIDE THE PLAYER: replicating the query
+ *    from the page context failed across 7 variants (v5–v7): replayed
+ *    `x-fb-entry-nonce` → 632KB app-shell HTML; nonce stripped → GraphQL
+ *    error 1357004 ("close and re-open your browser window"). Instagram
+ *    patches window.fetch and mints a fresh one-time nonce per request —
+ *    getting past that means reverse-engineering their anti-bot layer =
+ *    stealth (forbidden, spec browser-agent). A view receipt is therefore
+ *    UNAVOIDABLE for any mechanism that surfaces story items.
+ *  - Server-side (Bun, no browser) fetch of a captured media URL:
+ *    200 image/jpeg (~68KB) — a loopback media proxy is viable; signed
+ *    URLs must never reach the dashboard or the repo (secret scanner).
  */
 
 /*
