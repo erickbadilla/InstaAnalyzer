@@ -59,6 +59,7 @@ Classification semantics used in the matrix:
 | l   | Ensure specific people can see your stories (story **inclusion**)          | **Officially supported with restrictions — derived mechanism.** Instagram offers **no per-person "include" control**: story visibility is "all followers minus the global hidden list" of (g). Inclusion is therefore the **complement** of that list — hide every follower, then un-hide the included people. **Followers only** (non-followers cannot be included this way); the result is **global** (applies to all future stories). The app performs the complement as a supervised, human-paced, resumable whole-list reconciliation on the same settings page (ADR 0014) — the same page semantics as (g). | The mechanism is (g)'s; the absence of any include/whitelist control [STABLE — the product's story-privacy surface is the per-story audience level plus the single global hidden list]. | 2026-11-20 — complement derivation (product design, ADR 0014); underlying page semantics as (g) [STABLE until re-verified] |
 | m   | Close Friends list — read, add, remove (web page + export)                | **Officially supported with restrictions.** Instagram keeps **one global Close Friends list per account** — a whitelist defining the "Close Friends" audience level for content shared to it (membership does not affect content shared to "Followers"). It is managed in the standard web settings page (`accounts/close_friends/`), the **HTML export** contains a point-in-time Close Friends people page, and the list is capped (5,000 [NEEDS-VERIFICATION]). No API. **The web page layout is live-verified (census 2026-11-22, §5.6):** a checklist of the people the account FOLLOWS (per-row checkbox state; hard 200-row render cap — un-rendered targets are reached via the in-panel GLOBAL people search, which is not an in-list filter and can surface arbitrary accounts), immediate-commit affordance (no Done bar) — the ADR 0015 gate passes, and the app's Close Friends apply is a supervised, human-paced, resumable whole-list reconciliation on it (spec §13.5). | Instagram Help Center: "How to use Close Friends" (topic [NEEDS-VERIFICATION]); the import parser's fixtures already model the export's `connections/…/close_friends.html` (a fresh-export confirmation is on the §8 checklist). | 2026-11-21 — feature existence and audience-level semantics [STABLE]; list cap [NEEDS-VERIFICATION]; web-page layout [UNVERIFIED — census required]; export file [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-22 — web-page layout census complete [VERIFIED, §5.6]**: page composition = the following list (live followers-modal cross-check), 200-row RENDER cap [VERIFIED — the 5,000 membership cap remains [NEEDS-VERIFICATION], no on-page counter]; export file still [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-23 — the import parser now consumes the Close Friends file** (`close_friends.json` / `close_friends.html`, by basename; §4.2), so a fresh export is no longer a gate on the feature — only on the confidence of that one file's presence/shape |
 | n   | Block / unblock accounts (web)                                         | **Available as native Instagram manual workflow — one account at a time.** Instagram provides **no** bulk block/unblock UI and **no** bulk API. Native web flows: profile → ⋯ → **Block**, or the blocked-accounts settings page's per-row **Unblock** — both commit on click; **no confirm dialog was observed** in the live supervised runs (2026-12-07, §5.7). The app's batch capability is **supervised visible-browser execution** of those per-person flows with per-item read-back (ADR 0023): block via the profile ⋯ menu ("Block" vs "Unblock" item is the state oracle), unblock via rows on `accounts/blocked_accounts/`. The blocked list is collected as a third channel of the full collect and stored as snapshot data; blocked rows are absent from both relationship lists (full-modal cross-check, §5.7). | Instagram Help Center: "How to block someone on Instagram" (topic [NEEDS-VERIFICATION]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]; live-page census 2026-12-07 (§5.7). | 2026-12-07 — feature existence, blocked-page layout, and the ⋯ menu oracle in BOTH states [VERIFIED, §5.7]; blocked-list disjointness from followers/following [VERIFIED]; **supervised round-trip (block → re-collect → unblock) [VERIFIED — every step read back and externally verified; no confirm dialogs observed, both actions commit on click; the ⋯ anchor's tag varies by page variant (§5.7)]**; empty state + render cap above 166 [NEEDS-VERIFICATION]; bulk absence [STABLE] |
+| o   | View followers' stories (carousel) — with or WITHOUT a view receipt    | **Viewing is available as a native Instagram workflow; the view receipt is unavoidable.** Story items are only served to the story player's own request chain (the internal `reels_media` bucket query); opening the player records a view to the author — the record is a player-driven mutation fired ~300ms after the bucket query (live-verified 2026-12-07, §5.8). **Private viewing (no receipt) is NOT achievable:** the bucket query cannot be replicated outside the player — Instagram's request-authenticity layer rejects every replication tried (replayed one-time nonce → app-shell HTML; nonce stripped → session error 1357004; 7 variants across probes v5–v7, §5.8). Replicating past that layer means reverse-engineering Instagram's anti-bot nonce minting = stealth, which is forbidden (spec `browser-agent`; ADR 0013). What IS clean: **discovery** — the home page's SSR ships a `"tray"` of active-story users with seen-state, and profile visits / tray hovers record nothing and serve no items (§5.8). The honest mechanism is therefore normal-mode viewing (viewer opens; view recorded as usual), with the dashboard carousel rendering from the bucket response the viewer itself fetches. | Live-page census 2026-12-07 (§5.8; artifacts in `packages/infrastructure/job-tmp/story-probe-out{3..7}/`, gitignored). Instagram offers no incognito story viewing [STABLE]. | 2026-12-07 — tray discovery + viewer/record mechanics [VERIFIED, §5.8]; bucket-query replication failure [VERIFIED — 7 variants, three probe generations]; story-page SSR meta-only + `?__a=1` wall [VERIFIED — v8]; server-side media-URL fetch [VERIFIED — 200 image/jpeg]; author-side confirmation of the receipt [PENDING — user manual check] |
 
 ---
 
@@ -438,6 +439,87 @@ includes the file imports cleanly without a Close Friends section.
   app's dialog-settling machinery (verb-matched, post-click-only) stays as a safety net for
   layout variants; the read-back remains the decider. If a future layout reintroduces dialogs,
   the matched button text lands in the item result message — the durable history shows it.
+
+---
+
+### 5.8 Story viewing — tray, viewer, and view-receipt mechanics (web)
+
+> **Live-verified by read-only probes 2026-12-07** (probe generations v3–v7;
+> account `erickbadilla_`; targets `aricch2600` + the home tray; artifacts in
+> `packages/infrastructure/job-tmp/story-probe-out{3..7}/`, gitignored). This is
+> the census behind the story-viewing feasibility investigation (matrix row o):
+> can a follower's stories be viewed WITHOUT triggering the view receipt?
+
+- **Home tray = discovery source, zero receipts.** The home page's SSR ships a
+  `"tray":[…]` array in its embedded JSON (~975 KB into the document): per user
+  `{id, reel_type:"user_reel", seen (0 | timestamp), latest_reel_media,
+  expiring_at, ranked_position, user:{pk, username, profile_pic_url}}` — i.e.
+  WHICH users have active stories plus the viewer's seen-state, but NO story
+  items. DOM mirror: `DIV[aria-label="Story by <username>, not seen|seen"]` in
+  the top strip (divs, not anchors — anchor-based selectors find nothing).
+  Hovering a tray item does NOT preload items (no bucket query fires; v6).
+- **Profile visit (no click) = zero receipts, no items.** The profile page's
+  SSR (1.2 MB) contains no story bucket, and neither do its ~15 GraphQL XHRs
+  (v4: 15 doc_ids, none the bucket query, none story content). The active-story
+  indicator is the RINGED avatar: a `SPAN` with `cursor:pointer` wrapping the
+  150×150 `img[alt="<user>'s profile picture"]`. The profile SSR embeds
+  `"profile_id":"<user id>"` (page_logging params) — the stable user-id anchor
+  (the `"pk"` form does not appear; `"id"` appears only deep in render props).
+- **Opening the viewer records the view — the record is player-driven.** A
+  trusted click on the ringed-avatar wrapper navigates to `/stories/<user>/`
+  and mounts the player (video via `blob:`/MSE over signed fbcdn segments;
+  images via fbcdn URLs). The request chain (v4 timeline): bucket query
+  `xdt_api__v1__feed__reels_media` (doc_id 39989351314045574, vars
+  `{reel_ids_arr:[<user id>]}`) → ~300 ms later the RECORD mutation (doc_id
+  26234228992942885, vars `{reelId, reelMediaId, reelMediaOwnerId,
+  reelMediaTakenAt, viewSeenAt}`) fires PER STORY ITEM while the player is
+  mounted. The bucket response carries the full items: `{pk, media_type
+  (1=image, 2=video), product_type:"story", taken_at, video_duration,
+  image_versions2.candidates[].url, video_versions[].url}` — signed fbcdn URLs
+  that expire. `ajax/bulk-route-definitions` lists every item's route
+  (`/stories/<user>/<mediaId>/`); `video/unified_cvc` is playback telemetry
+  (it also fires on home-feed video previews) — NOT a receipt. Across every
+  probe run that never opened the viewer (v3 P1, v5, v6, v7): ZERO record
+  mutations — profile visits, hub visits, and failed bucket fetches are all
+  receipt-free.
+- **The bucket is unreachable outside the player — this is the wall.** The
+  bucket query was replicated from the page context across 7 variants (v5–v7):
+  bare/subset fetches (with or without the embedded `csrf_token` as `fb_dtsg`,
+  with or without the trailing-slash-free path) → a 632 KB app-shell HTML
+  (routing rejection); the FULL field passthrough (all 27 form fields the site
+  sends — `av, __user, __req, fb_dtsg, jazoest, lsd, __csr, __dyn,
+  server_timestamps, …` — plus every settable captured header) → the same HTML
+  shell when the captured one-time `x-fb-entry-nonce` was replayed, and
+  GraphQL error 1357004 ("Please try closing and re-opening your browser
+  window") when the nonce was stripped. Instagram patches `window.fetch` in
+  its own bundle and mints a fresh per-request nonce; getting past that layer
+  means reverse-engineering their anti-bot request minting — which is stealth,
+  forbidden by the `browser-agent` spec and ADR 0013. **Verdict: no honest
+  mechanism surfaces story items without mounting the player.**
+- **No incognito surface exists.** The `/stories/` hub served no story items
+  (SSR scan: no `product_type:"story"`; the probe's ring selectors matched 0
+  elements — hub rendering not investigated further), and no tray/hub/profile
+  interaction serves items receipt-free. Blocking the viewer (user-excluded)
+  and suppressing/intercepting the record mutation (spec-forbidden) are the
+  only remaining "mechanisms" — both off the table.
+- **The story page's own SSR is meta-only (v8, 2026-12-07).** A same-origin
+  GET of `/stories/<user>/` from the page context (no navigation, no JS, no
+  player — zero record mutations, verified) returns a 477 KB client shell for
+  a user WITH an active story (the SSR `<title>` is personalized: "Watch this
+  story by … before it disappears"): no `product_type`/`items`/`taken_at` in
+  raw or escaped form, no CDN urls at all, and `og:image` is the user's
+  PROFILE PICTURE. The page's React resource list includes
+  `SecuredActionTriggerWithEncryptedContext.react` — the item data is fetched
+  client-side behind an attested-request layer, never server-rendered. The
+  legacy `?__a=1` json parameter on the same URL returns the same error
+  1357004 wall. The home tray carries NO `cover_media`/`image_versions`
+  either — pure metadata. **Web verdict: story items are served ONLY to the
+  mounted, attested player; no receipt-free web path to the items exists.**
+- **Media URLs are server-side fetchable.** Bun `fetch()` (no browser, no
+  CORS) of a captured story image URL: `200 image/jpeg`, ~68 KB (v4). A
+  loopback media proxy is viable; signed URLs must never reach the dashboard
+  or the repo (the secret scanner rejects fbcdn/cdninstagram URLs with query
+  strings).
 
 ---
 
