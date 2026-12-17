@@ -5,12 +5,15 @@ import type { ProfileViewRowDto, RelationshipCountsDto } from "@instaanalyzer/ap
 import { ApiError } from "../lib/api";
 import {
   useAnalysis,
+  useCollectFromBrowser,
+  useCollectStatus,
   useCreatePrivacyList,
   usePrepareOperation,
   useRelationshipView,
   useSelectViewSelection,
 } from "../lib/queries";
 import { useT } from "../lib/use-t";
+import { useRequireBrowser } from "../lib/use-require-browser";
 import { useStale } from "../lib/use-stale";
 import { instagramProfileUrl, timeAgo, usernameInitials } from "../lib/format";
 import type { PrivacyListKind, RowRelationship, ViewName } from "../lib/types";
@@ -152,6 +155,20 @@ export function Relationships({ initialView }: { initialView?: ViewName }) {
   const prepare = usePrepareOperation();
   const createList = useCreatePrivacyList();
 
+  // In-place refresh (quick-list-refresh): the same full collect as the
+  // Browser menu — gated like every browser-dependent action. The mutation's
+  // onSuccess invalidation refreshes the relationship views when it lands.
+  const collect = useCollectFromBrowser();
+  const { requireBrowser } = useRequireBrowser();
+  const collectStatus = useCollectStatus(activeAccountId, collect.isPending).data ?? null;
+
+  const startCollect = async () => {
+    if (activeAccountId === null) return;
+    const ok = await requireBrowser("collect");
+    if (!ok) return;
+    collect.mutate({ accountId: activeAccountId, force: true });
+  };
+
   /**
    * Select every row of the current view (all pages, honoring the active
    * search) via the server-side resolution; shared by the toolbar button
@@ -200,7 +217,46 @@ export function Relationships({ initialView }: { initialView?: ViewName }) {
 
   return (
     <div className="stack">
-      <h1>{t("rel.title")}</h1>
+      <div className="row spread wrap">
+        <h1>{t("rel.title")}</h1>
+        <div className="row" style={{ gap: 12 }}>
+          {collect.isPending ? (
+            <>
+              <Spinner label={t("brw.collect.progress")} />
+              {collectStatus &&
+              (collectStatus.followers !== null ||
+                collectStatus.following !== null ||
+                collectStatus.blocked !== null) ? (
+                <span className="muted small">
+                  {collectStatus.followersTotal !== null &&
+                  collectStatus.followingTotal !== null ? (
+                    t("brw.collect.countsOf", {
+                      followers: collectStatus.followers ?? 0,
+                      following: collectStatus.following ?? 0,
+                      blocked: collectStatus.blocked ?? 0,
+                      followersTotal: collectStatus.followersTotal,
+                      followingTotal: collectStatus.followingTotal,
+                    })
+                  ) : (
+                    t("brw.collect.counts", {
+                      followers: collectStatus.followers ?? 0,
+                      following: collectStatus.following ?? 0,
+                      blocked: collectStatus.blocked ?? 0,
+                    })
+                  )}
+                </span>
+              ) : null}
+            </>
+          ) : null}
+          <Button
+            variant="primary"
+            disabled={activeAccountId === null || collect.isPending}
+            onClick={startCollect}
+          >
+            {t("rel.fetchButton")}
+          </Button>
+        </div>
+      </div>
 
       {analysis.error ? (
         <ErrorNote

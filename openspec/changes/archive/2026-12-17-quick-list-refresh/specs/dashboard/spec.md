@@ -28,11 +28,13 @@ blocked) and refreshes the relationship views when it completes.
 - **THEN** the dashboard shows the browser gate prompt instead of starting the collect
 - **AND** the collect starts automatically once the session is active and logged in
 
-### Requirement: Collect controls do not understate the lists they fetch
+### Requirement: Collect controls are labeled for their context
 
-The dashboard SHALL NOT present a collect control as fetching fewer lists than it actually
-fetches. The primary label of a full-collect control SHALL name followers, following, and
-blocked.
+The Browser screen's primary collect control — the app's main data path — SHALL name all the
+lists the full collect fetches: followers, following, and blocked. In-place refresh controls on
+data screens are labeled for the data their screen presents; the Relationships refresh names the
+relationship data its screen shows (followers and following), while the blocked list it also
+captures is managed on the Blocked screen.
 
 #### Scenario: Browser collect button
 
@@ -42,4 +44,4 @@ blocked.
 #### Scenario: Relationships fetch control
 
 - **WHEN** the Relationships screen renders its fetch control
-- **THEN** its label names followers, following, and blocked
+- **THEN** its label names followers and following — the relationship data the screen presents

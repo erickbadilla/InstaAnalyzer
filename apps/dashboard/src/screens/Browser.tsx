@@ -137,13 +137,16 @@ export function Browser() {
           <div className="row" style={{ gap: 12 }}>
             <Spinner label={t("brw.collect.progress")} />
             {collectStatus &&
-            (collectStatus.followers !== null || collectStatus.following !== null) ? (
+            (collectStatus.followers !== null ||
+              collectStatus.following !== null ||
+              collectStatus.blocked !== null) ? (
               <span className="muted small">
                 {collectStatus.followersTotal !== null &&
                 collectStatus.followingTotal !== null ? (
                   t("brw.collect.countsOf", {
                     followers: collectStatus.followers ?? 0,
                     following: collectStatus.following ?? 0,
+                    blocked: collectStatus.blocked ?? 0,
                     followersTotal: collectStatus.followersTotal,
                     followingTotal: collectStatus.followingTotal,
                   })
@@ -151,6 +154,7 @@ export function Browser() {
                   t("brw.collect.counts", {
                     followers: collectStatus.followers ?? 0,
                     following: collectStatus.following ?? 0,
+                    blocked: collectStatus.blocked ?? 0,
                   })
                 )}
               </span>

@@ -65,6 +65,7 @@ export const en = {
 
   // Relationships
   "rel.title": "Relationships",
+  "rel.fetchButton": "Fetch followers & following",
   "rel.viewLabel": "Relationship view",
   "rel.view.followers": "Followers",
   "rel.view.following": "Following",
@@ -349,7 +350,7 @@ export const en = {
   "brw.collect.title": "Fast data refresh",
   "brw.collect.intro":
     "The app reads your followers and following lists directly from this logged-in browser — in minutes. The window stays visible the whole time; nothing is hidden.",
-  "brw.collect.button": "Fetch followers & following",
+  "brw.collect.button": "Fetch followers, following & blocked",
   "brw.collect.refetch": "Re-fetch (new snapshot)",
   "brw.collect.requiresLogin": "Start the session and log in at the open window first, then fetch.",
   "brw.collect.progress": "Collecting from the browser…",
@@ -363,9 +364,9 @@ export const en = {
   "brw.collect.state.not_logged_in": "Not logged in",
   "brw.collect.state.restricted": "Instagram challenge",
   "brw.collect.state.error": "Failed",
-  "brw.collect.counts": "{followers} followers · {following} following",
+  "brw.collect.counts": "{followers} followers · {following} following · {blocked} blocked so far",
   "brw.collect.countsOf":
-    "{followers} of {followersTotal} followers · {following} of {followingTotal} following",
+    "{followers} of {followersTotal} followers · {following} of {followingTotal} following · {blocked} blocked so far",
 
   // Browser gate (the pre-action prompt: open the browser, log in, continue)
   "brw.gate.title": "Browser session required",

@@ -20,9 +20,10 @@ gate prompt.
   it lands. This is the quick-update path the stale warning currently implies but lacks.
 - **Accurate collect wording** — the Browser screen's collect button label changes to state
   that it fetches followers, following **and blocked** (behavior unchanged — it already
-  performs the full collect). The new Relationships control uses the same accurate wording.
-  The Blocked screen's existing "Sync lists (incl. blocked)" label is already accurate and
-  stays.
+  performs the full collect). The new Relationships control is labeled for the data its screen
+  presents ("Fetch followers & following") — it still runs the full collect, but the blocked
+  list is managed on the Blocked screen. The Blocked screen's existing "Sync lists (incl.
+  blocked)" label is already accurate and stays.
 - **Browser gate on the Blocked screen's sync button** — route it through the existing
   browser gate like every other browser-dependent action. This is conformance to the
   dashboard spec's existing browser-gate requirement (data collection is explicitly listed);
@@ -46,10 +47,10 @@ None.
 ### Modified Capabilities
 
 - `dashboard`: a new requirement — the screens that consume the collected relationship data
-  offer an in-place, browser-gated collect refresh (Relationships), and collect controls
-  SHALL NOT understate the lists they collect (followers, following, and blocked). The
-  Blocked screen's sync gating is conformance to the existing browser-gate requirement, not
-  a new requirement.
+  offer an in-place, browser-gated collect refresh (Relationships), and collect controls are
+  labeled for the data in context (the Browser primary control names all three lists; the
+  Relationships refresh names its screen's relationship data). The Blocked screen's sync
+  gating is conformance to the existing browser-gate requirement, not a new requirement.
 
 ## Impact
 

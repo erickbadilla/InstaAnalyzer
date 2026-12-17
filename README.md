@@ -104,9 +104,9 @@ diagnostics for executable startup failures).
 ## Getting your data into the app
 
 On the Browser screen, open a session, log in to Instagram at the window that opens, then press
-"Fetch followers & following" — the app reads your followers, following, and blocked lists in
-minutes and stores a new snapshot. This browser collection is the only way new data enters the app
-(ADR 0017).
+"Fetch followers, following & blocked" — the app reads your followers, following, and blocked lists in
+minutes and stores a new snapshot. The Relationships screen offers the same full refresh in place.
+This browser collection is the only way new data enters the app (ADR 0017).
 
 ## Where your data lives
 
@@ -185,7 +185,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (626 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (629 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
