@@ -11,6 +11,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryViewOptions,
+  StoryViewRunResult,
 } from "@instaanalyzer/application";
 
 import {
@@ -475,6 +477,39 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
   }
 
   /**
+   * Runs an experimental silent story-viewing run (ADR 0024; spec
+   * `story-viewing`). The agent opens the target's story viewer with the
+   * view-record mutation blocked, captures the bucket, and downloads every
+   * item to `options.tempDir`. The block is reported as APPLIED by the agent,
+   * never as externally verified. The application enforces the opt-in gate +
+   * per-run consent before calling this.
+   */
+  async viewStories(accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return storyViewErrorStatus(
+        "No browser session is running for this account. Start the session first.",
+      );
+    }
+    try {
+      return await broker.request<StoryViewRunResult>("viewStories", {
+        accountId,
+        username: options.username,
+        tempDir: options.tempDir,
+        profileBaseUrl: this.options.actionUrls?.profileBaseUrl ?? options.profileBaseUrl,
+        storyBaseUrl: options.storyBaseUrl,
+        homeUrl: this.options.startUrl ?? options.homeUrl,
+        bucketTimeoutMs: options.bucketTimeoutMs,
+        dwellMs: options.dwellMs,
+        viewerTimeoutMs: options.viewerTimeoutMs,
+        viewerPollMs: options.viewerPollMs,
+      });
+    } catch (error) {
+      return storyViewErrorStatus(safeMessage(error));
+    }
+  }
+
+  /**
    * Explicit browser-profile deletion (spec §10.2). Invoked when the
    * account is deleted: close the session first, then remove the profile
    * directory, which may hold the Instagram session cookie.
@@ -624,5 +659,17 @@ function actionErrorStatus(message: string): BrowserActionStatus {
     total: null,
     finished: null,
     results: [],
+  };
+}
+
+function storyViewErrorStatus(message: string): StoryViewRunResult {
+  return {
+    username: "",
+    opened: false,
+    blockApplied: false,
+    abortedCount: 0,
+    restricted: false,
+    items: [],
+    message,
   };
 }

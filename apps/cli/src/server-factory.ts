@@ -10,6 +10,8 @@ export interface ServerAppOptions {
   readonly staticDir?: string;
   /** Browser session adapter (Phase 8); defaults to the unavailable stub. */
   readonly browser?: BrowserSessionPort & BrowserProfileStore;
+  /** Per-run story-media temp root (`<dataDir>/story-temp/`, design D8). */
+  readonly storyTempDir: string;
 }
 
 /**
@@ -26,6 +28,7 @@ export async function createServerApp(
     version: APP_VERSION,
     staticDir: options.staticDir,
     browser: options.browser,
+    storyTempDir: options.storyTempDir,
   });
   const handle = await startServer(deps, { port: options.port });
   return { guard, handle };

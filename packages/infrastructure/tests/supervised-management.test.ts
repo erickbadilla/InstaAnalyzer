@@ -9,6 +9,8 @@ import type {
   BrowserCollectStatus,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryViewOptions,
+  StoryViewRunResult,
 } from "@instaanalyzer/application";
 
 import { SupervisedBrowserManagement } from "../src/index";
@@ -87,6 +89,11 @@ class ScriptedBrowser implements BrowserSessionPort {
   }
   async cancelActionRun(_accountId: string): Promise<BrowserActionStatus> {
     void _accountId;
+    throw new Error("not used");
+  }
+  async viewStories(_accountId: string, _options: StoryViewOptions): Promise<StoryViewRunResult> {
+    void _accountId;
+    void _options;
     throw new Error("not used");
   }
 }

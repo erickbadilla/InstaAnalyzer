@@ -18,6 +18,7 @@ import type {
   RelationshipEntry,
   RelationshipEntryKind,
   RelationshipSnapshot,
+  StoryMedia,
 } from "@instaanalyzer/domain";
 
 // ---------------------------------------------------------------------------
@@ -465,6 +466,133 @@ export interface BrowserActionRunOptions {
   removals?: readonly string[];
 }
 
+// ---------------------------------------------------------------------------
+// Story media (experimental silent story viewing, ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Persistence for captured story media metadata (design D6: metadata in
+ * SQLite, media files on disk). The signed fbcdn URL never crosses this
+ * boundary — rows carry local paths only.
+ */
+export interface StoryMediaRepository {
+  create(media: StoryMedia): Promise<StoryMedia>;
+  getById(id: string): Promise<StoryMedia | null>;
+  /** All captured items of an account, newest first. */
+  listByAccount(accountId: string): Promise<StoryMedia[]>;
+  /** The items of one story-viewing run, in capture order (the viewer's swipe set). */
+  listByRun(accountId: string, runId: string): Promise<StoryMedia[]>;
+  /** Persists the mutable fields (author, savedPath, updatedAt). */
+  update(media: StoryMedia): Promise<StoryMedia>;
+  /**
+   * Deletes every captured item of an account; returns the deleted rows so the
+   * caller can clean up their temp files. Saved copies are the user's files and
+   * are never touched (their `savedPath` lives outside the temp root).
+   */
+  deleteByAccount(accountId: string): Promise<StoryMedia[]>;
+  /**
+   * Deletes the captured items of one author (`null` = the unknown-author
+   * group); returns the deleted rows for temp cleanup.
+   */
+  deleteByAuthor(accountId: string, author: string | null): Promise<StoryMedia[]>;
+  /**
+   * Deletes EVERY captured row across all accounts; returns the deleted rows.
+   * Called at app startup alongside the temp-folder wipe (design D8): the
+   * `story_media` table is the session's record of captured TEMP media, so the
+   * rows must not outlive the files — otherwise the viewer would show phantom
+   * authors/items whose media is gone. Saved copies are the user's own files
+   * (outside the temp root) and are never touched.
+   */
+  deleteAll(): Promise<StoryMedia[]>;
+}
+
+/**
+ * Per-run temp storage for story media (design D8). The application layer
+ * stays filesystem-free: the infrastructure adapter owns the data-dir layout
+ * and the 0700 modes. Run folders live under `<dataDir>/story-temp/<runId>/`.
+ */
+export interface StoryTempStore {
+  /** The per-run temp folder path for `runId` (may not exist yet). */
+  runDir(runId: string): string;
+  /** Creates the run folder (0700) if absent; returns its path. */
+  ensureRunDir(runId: string): Promise<string>;
+  /**
+   * Removes every run folder. Called at app startup (design D8): temp files
+   * persist for the session, and nothing is open at startup, so all existing
+   * folders are stale from previous sessions.
+   */
+  clearAllRuns(): Promise<void>;
+  /**
+   * Deletes the given temp file paths (best effort — missing files are
+   * ignored). Used when the user deletes captured stories, so their temp media
+   * does not linger until the next startup cleanup. Paths outside the temp root
+   * are skipped (path-traversal guard).
+   */
+  deleteFiles(paths: readonly string[]): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Story viewing (experimental, ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+/**
+ * One story item's download outcome. Metadata + a LOCAL temp path only — the
+ * signed fbcdn media URL never crosses this boundary (secret scanner).
+ */
+export interface StoryViewItemResult {
+  readonly pk: string;
+  readonly author: string | null;
+  readonly mediaType: "image" | "video";
+  /** Unix seconds the story was taken, when the bucket carried it. */
+  readonly takenAt: number | null;
+  readonly ok: boolean;
+  /** Present when `ok`: the local temp path of the downloaded file. */
+  readonly tempPath?: string;
+  readonly bytes?: number;
+  readonly contentType?: string | null;
+  /** Present when `!ok`: a non-sensitive reason (never a signed URL). */
+  readonly error?: string;
+}
+
+/** The result of one account's story-viewing run. */
+export interface StoryViewRunResult {
+  readonly username: string;
+  /** Whether the story viewer opened (ringed-avatar click or direct nav). */
+  readonly opened: boolean;
+  /**
+   * True when the agent aborted at least one view-record mutation. This is the
+   * agent's best-effort block — NEVER an externally verified suppression (the
+   * author-side view list is not read; spec story-viewing).
+   */
+  readonly blockApplied: boolean;
+  readonly abortedCount: number;
+  /**
+   * True when Instagram presented a challenge / restriction screen during the
+   * run. The run hard-stops (spec story-viewing): the user resolves it in the
+   * visible window and resumes; the app never auto-retries a restricted request.
+   */
+  readonly restricted: boolean;
+  readonly items: StoryViewItemResult[];
+  /** Non-sensitive, honest run message (never contains a signed URL). */
+  readonly message: string | null;
+}
+
+export interface StoryViewOptions {
+  /** The target account's username (followers / followings / free-text public). */
+  readonly username: string;
+  /** The per-run temp folder the agent downloads the media into. */
+  readonly tempDir: string;
+  /** Test overrides (production omits them — the agent uses Instagram's pages). */
+  readonly profileBaseUrl?: string;
+  readonly storyBaseUrl?: string;
+  readonly homeUrl?: string;
+  /** Timing overrides for tests (production uses the agent's human defaults). */
+  readonly bucketTimeoutMs?: number;
+  readonly dwellMs?: number;
+  readonly viewerTimeoutMs?: number;
+  readonly viewerPollMs?: number;
+}
+
 export interface BrowserSessionPort {
   launch(accountId: string): Promise<BrowserSessionState>;
   close(accountId: string): Promise<BrowserSessionState>;
@@ -502,6 +630,15 @@ export interface BrowserSessionPort {
    * cancelled, or the session closed). Safe to call on an idle account.
    */
   cancelActionRun(accountId: string): Promise<BrowserActionStatus>;
+  /**
+   * Runs an experimental silent story-viewing run (ADR 0024; spec
+   * `story-viewing`): opens the target's story viewer with the view-record
+   * mutation blocked, captures the story-items bucket, and auto-downloads
+   * every item to `options.tempDir`. The block is reported as APPLIED by the
+   * agent, never as externally verified. The application enforces the opt-in
+   * gate + per-run consent before calling this.
+   */
+  viewStories(accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult>;
   /** Graceful shutdown hook (close all sessions, release the adapter). No-op for stubs. */
   dispose(): Promise<void>;
 }

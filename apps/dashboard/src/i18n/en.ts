@@ -254,6 +254,64 @@ export const en = {
   "blocked.emptyStoredBody":
     "Run “Sync lists” to capture the blocked-accounts page, then pick people here to unblock.",
 
+  // Story viewing (experimental — ADR 0024)
+  "nav.storyViewer": "Stories",
+  "story.title": "Story viewer",
+  "story.intro":
+    "View selected accounts' stories without triggering Instagram's view receipt, and download the media. Experimental — at your own risk.",
+  "story.gateTitle": "Story viewing is off",
+  "story.gateBody":
+    "This is an experimental feature. Instagram records a view every time a story is opened, and there is no official incognito mode. This feature blocks that view record — a form of platform evasion Instagram may detect. Enable it only if you accept the account risk.",
+  "story.enable": "Enable story viewing",
+  "story.captureTitle": "Capture stories",
+  "story.captureBody":
+    "Pick people from your lists, or add usernames by hand. The run opens each target's story viewer in your visible browser with the view record blocked, and downloads the media to a temp folder.",
+  "story.targetsLabel": "Or add usernames by hand",
+  "story.targetsPlaceholder": "username (no @ needed)",
+  "story.targetsAdd": "Add",
+  "story.targetsRemove": "Remove @{name}",
+  "story.view": "View stories ({count})",
+  "story.viewing": "Viewing stories…",
+  "story.consentTitle": "Before you view stories",
+  "story.consentConfirm": "I understand — view stories",
+  "story.viewerTitle": "Captured stories",
+  "story.empty": "No stories captured yet",
+  "story.emptyBody":
+    "Capture stories above, then swipe through them here and save what you want to keep.",
+  "story.save": "Save",
+  "story.saveAll": "Save all",
+  "story.saveTitle": "Save to a folder",
+  "story.saveBody":
+    "The story media is copied (not moved) into the folder you choose. Use the button to open the folder picker.",
+  "story.chooseFolder": "Choose folder…",
+  "story.pickingFolder": "Opening dialog…",
+  "story.noFolderSelected": "No folder selected yet",
+  "story.saveFolderLabel": "Destination folder",
+  "story.saveFolderPlaceholder": "/absolute/path/to/folder",
+  "story.saveConfirm": "Save",
+  "story.saved": "Saved to {path}",
+  "story.saveAllDone": "Saved {saved} of {total} items to {path}.",
+  "story.saveAllPartial": "Saved {saved} of {total} items ({failed} failed).",
+  "story.prev": "Previous story",
+  "story.next": "Next story",
+  "story.counter": "{current} of {total}",
+  "story.byAuthor": "by @{author}",
+  "story.authorLabel": "Story author",
+  "story.unknownAuthor": "unknown author",
+  "story.video": "video",
+  "story.image": "image",
+  "story.blockedNote":
+    "View-record blocked by the agent (best effort — not externally verified).",
+  "story.delete": "Delete",
+  "story.deleteAll": "Delete all",
+  "story.deleteTitle": "Delete captured stories",
+  "story.deleteSingleBody":
+    "Delete all {count} stories by @{author}? This cannot be undone. Saved copies are kept.",
+  "story.deleteAllBody":
+    "Delete all {count} captured stories? This cannot be undone. Saved copies are kept.",
+  "story.deleteConfirm": "Delete",
+  "story.deleted": "Deleted {count} stories.",
+
   // Accounts
   "acc.title": "Accounts",
   "acc.new": "Add account",
@@ -369,6 +427,11 @@ export const en = {
   "set.language": "Language",
   "set.lang.en": "English",
   "set.lang.es": "Español",
+  "set.storyViewing": "Story viewing (experimental)",
+  "set.storyViewingBody":
+    "View stories without triggering Instagram's view receipt, and download the media. Experimental platform evasion — at your own risk. Off by default; each run still asks for explicit consent.",
+  "set.storyViewingEnable": "Enable story viewing",
+  "set.storyViewingDisable": "Disable story viewing",
   "set.about": "About",
   "set.version": "Version",
   "set.schema": "Database schema",

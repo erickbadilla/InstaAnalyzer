@@ -751,6 +751,141 @@ export function useCapabilities() {
 }
 
 // ---------------------------------------------------------------------------
+// Story viewing (experimental — ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+/** The global opt-in gate (off by default). */
+export function useStoryViewingOptIn() {
+  return useQuery({
+    queryKey: ["story-viewing", "opt-in"],
+    queryFn: () => call(api("/api/story-viewing/opt-in", { method: "GET" })),
+    retry: false,
+  });
+}
+
+export function useSetStoryViewingOptIn() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      call(api("/api/story-viewing/opt-in", { method: "POST", body: { enabled } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story-viewing", "opt-in"] }),
+  });
+}
+
+/**
+ * Prepares a run: validates the gate + targets and returns the run descriptor
+ * + the consent text. Opens no browser (the consent dialog shows the server's
+ * `consentMessage` — single source of truth).
+ */
+export function usePrepareStoryViewing() {
+  return useMutation({
+    mutationFn: (input: { accountId: string; usernames: readonly string[] }) =>
+      call(
+        api("/api/story-viewing/prepare", {
+          method: "POST",
+          body: { accountId: input.accountId, usernames: [...input.usernames] },
+        }),
+      ),
+  });
+}
+
+/**
+ * Executes a run with the explicit per-run consent. The POST stays open for
+ * the whole run (like the collect endpoint); a challenge hard-stops it.
+ */
+export function useExecuteStoryViewing() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      usernames: readonly string[];
+      consent: boolean;
+      runId?: string;
+    }) =>
+      call(
+        api("/api/story-viewing/execute", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            usernames: [...input.usernames],
+            consent: input.consent,
+            ...(input.runId ? { runId: input.runId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story-media"] }),
+  });
+}
+
+/** The captured story-media rows of an account (optionally one run). */
+export function useStoryMedia(accountId: string | null, runId?: string | null) {
+  return useQuery({
+    queryKey: ["story-media", accountId, runId ?? ""],
+    queryFn: () =>
+      call(
+        api("/api/story-media", {
+          method: "GET",
+          query: {
+            accountId: accountId!,
+            ...(runId ? { runId } : {}),
+          },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+/** Copies one captured item from temp to a user-chosen folder (a copy). */
+export function useSaveStoryMedia() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { id: string; destinationFolder: string }) =>
+      call(
+        api("/api/story-media/:id/save", {
+          method: "POST",
+          params: { id: input.id },
+          body: { destinationFolder: input.destinationFolder },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story-media"] }),
+  });
+}
+
+/**
+ * Opens the SERVER's native "choose folder" dialog (design D8) so any browser
+ * gets a real picker and the saved path is recorded. Resolves with the chosen
+ * absolute path, or `null` when the user cancels. Throws when the dialog tool
+ * is unavailable — the UI then falls back to a typed path.
+ */
+export function usePickStoryFolder() {
+  return useMutation({
+    mutationFn: () => call(api("/api/story-media/pick-folder", { method: "POST" })),
+  });
+}
+
+/**
+ * Deletes captured stories: ALL of an account (`author` omitted) or one
+ * author's (`author` set). Removes the rows + their temp files; saved copies
+ * (the user's own files) are kept. Returns the number of deleted rows.
+ */
+export function useDeleteStoryMedia() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; author?: string }) =>
+      call(
+        api("/api/story-media", {
+          method: "DELETE",
+          query: {
+            accountId: input.accountId,
+            ...(input.author !== undefined ? { author: input.author } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story-media"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Health / server info
 // ---------------------------------------------------------------------------
 

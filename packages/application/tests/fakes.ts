@@ -17,6 +17,7 @@ import {
   type RelationshipEntry,
   type RelationshipEntryKind,
   type RelationshipSnapshot,
+  type StoryMedia,
 } from "@instaanalyzer/domain";
 
 import type {
@@ -28,6 +29,8 @@ import type {
   ProfileSearchQuery,
   SettingsRepository,
   SnapshotRepository,
+  StoryMediaRepository,
+  StoryTempStore,
   UnitOfWork,
   ImportRecordRepository,
   RelationshipManagementPort,
@@ -386,6 +389,87 @@ export class MemorySettingsRepository implements SettingsRepository {
   }
   async getAll(): Promise<Record<string, string>> {
     return Object.fromEntries(this.rows);
+  }
+}
+
+export class MemoryStoryMediaRepository implements StoryMediaRepository {
+  private readonly rows = new Map<string, StoryMedia>();
+  /** Insertion order, so listByRun can return capture order. */
+  private readonly order: string[] = [];
+
+  async create(media: StoryMedia): Promise<StoryMedia> {
+    this.rows.set(media.id, media);
+    this.order.push(media.id);
+    return media;
+  }
+  async getById(id: string): Promise<StoryMedia | null> {
+    return this.rows.get(id) ?? null;
+  }
+  async listByAccount(accountId: string): Promise<StoryMedia[]> {
+    return this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  async listByRun(accountId: string, runId: string): Promise<StoryMedia[]> {
+    return this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId && m.runId === runId);
+  }
+  async update(media: StoryMedia): Promise<StoryMedia> {
+    this.rows.set(media.id, media);
+    return media;
+  }
+  async deleteByAccount(accountId: string): Promise<StoryMedia[]> {
+    const deleted = this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId);
+    for (const media of deleted) {
+      this.rows.delete(media.id);
+      this.order.splice(this.order.indexOf(media.id), 1);
+    }
+    return deleted;
+  }
+  async deleteByAuthor(accountId: string, author: string | null): Promise<StoryMedia[]> {
+    const deleted = this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId && m.author === author);
+    for (const media of deleted) {
+      this.rows.delete(media.id);
+      this.order.splice(this.order.indexOf(media.id), 1);
+    }
+    return deleted;
+  }
+  async deleteAll(): Promise<StoryMedia[]> {
+    const deleted = this.order.map((id) => this.rows.get(id)!);
+    this.rows.clear();
+    this.order.length = 0;
+    return deleted;
+  }
+}
+
+/**
+ * In-memory temp store: records the run dirs it was asked for and the
+ * clearAllRuns / deleteFiles calls, without touching the filesystem.
+ */
+export class MemoryStoryTempStore implements StoryTempStore {
+  readonly ensured: string[] = [];
+  clearCount = 0;
+  /** The file paths passed to deleteFiles (for assertions). */
+  readonly deletedFiles: string[][] = [];
+
+  runDir(runId: string): string {
+    return `/story-temp/${runId}`;
+  }
+  async ensureRunDir(runId: string): Promise<string> {
+    this.ensured.push(runId);
+    return this.runDir(runId);
+  }
+  async clearAllRuns(): Promise<void> {
+    this.clearCount += 1;
+  }
+  async deleteFiles(paths: readonly string[]): Promise<void> {
+    this.deletedFiles.push([...paths]);
   }
 }
 

@@ -292,10 +292,61 @@
  *    patches window.fetch and mints a fresh one-time nonce per request —
  *    getting past that means reverse-engineering their anti-bot layer =
  *    stealth (forbidden, spec browser-agent). A view receipt is therefore
- *    UNAVOIDABLE for any mechanism that surfaces story items.
+ *    UNAVOIDABLE for any mechanism that surfaces story items. [AMENDED
+ *    2026-12-15/16 — probe v9: the receipt CAN be suppressed by blocking the
+ *    record mutation while the player is mounted; see the probe-v9 bullet
+ *    below and docs/feasibility §5.8.]
  *  - Server-side (Bun, no browser) fetch of a captured media URL:
  *    200 image/jpeg (~68KB) — a loopback media proxy is viable; signed
  *    URLs must never reach the dashboard or the repo (secret scanner).
+ *  - THE VIEW-RECORD CAN BE BLOCKED — SILENT VIEWING IS ACHIEVABLE (probe
+ *    v9, 2026-12-15/16; artifacts in job-tmp/story-probe-out9/, gitignored).
+ *    This AMENDS the "UNAVOIDABLE" verdict above: the bucket is still
+ *    unreachable outside the player, but the player CAN be mounted with the
+ *    record mutation blocked. A page.route() handler aborting the record
+ *    mutation — matched STRUCTURALLY on its viewSeenAt variable, NOT by
+ *    doc_id — suppresses the view: the author-side view list stayed empty
+ *    (user-confirmed on a NON-FOLLOWED public account) and the viewer-side
+ *    seen-state stayed unseen (the red ring persisted). No client retry (one
+ *    abort per item); the player did NOT break (video played to completion,
+ *    no error UI). graph.instagram.com/logging_client_events telemetry still
+ *    fires (residual detection risk — accepted and disclosed). The BUCKET
+ *    doc_id is UNSTABLE across runs (39989351314045574 → 29740604962242354 →
+ *    29794010376906065) — match it structurally (reel_ids_arr), never by
+ *    doc_id; the RECORD doc_id (26234228992942885) was stable across all
+ *    runs. Media downloaded cleanly server-side (image + video). This is
+ *    EXPERIMENTAL — an opt-in, per-run-consented request-interception
+ *    carve-out (ADR 0024; spec story-viewing), not an authorized capability.
+ *  - THE DISCLOSURE INTERSTITIAL GATES THE PLAYER (census 2026-12-16, user
+ *    screenshot — the interstitial is intermittent (A/B rollout), so its
+ *    exact DOM was not probed): opening some authors' stories shows a
+ *    centered overlay inside the viewer — "View as <viewer>?" + "<author>
+ *    will be able to see that you viewed their story." + a single "View
+ *    story" button — and the story-items bucket (and the record mutation)
+ *    only fire AFTER that button is clicked. The agent clicks through it
+ *    (trusted mouse at the button's measured centre; semantic exact-label
+ *    match on "View story"/"Ver historia", never class tokens) while waiting
+ *    for the bucket. The click is a read-gesture-equivalent act (it changes
+ *    nothing on the account) and is reported in the item result message.
+ *    Without the click-through those runs report no media captured —
+ *    the interstitial is the gate, not a failure of the block.
+ *  - THE BUCKET MOVED INTO THE PAGE DOCUMENT (probe v10, 2026-12-16): the
+ *    story-items bucket no longer arrives as a capturable `/api/graphql`
+ *    response — it rides the story-viewer PAGE DOCUMENT's SSR `data-sjs`
+ *    script blob (a ServerJS `require` call nesting
+ *    `…__bbox.result.data.xdt_api__v1__feed__reels_media.reels_media[]
+ *    .items[]` — the same reel shape, author at each reel's user.username,
+ *    items carrying pk / media_type / taken_at / signed fbcdn URLs). The
+ *    old `reel_ids_arr` GraphQL fast path never resolved (the live run
+ *    downloaded 0 items). Page-HTML extraction is therefore the PRIMARY
+ *    capture source; the GraphQL bucket capture is kept as a FALLBACK.
+ *    Two red herrings in the same blob: `timeline_connection` (home-feed
+ *    clips, product_type "clips", a DIFFERENT user — never resolve on it)
+ *    and `reels_tray` (author avatars only). Also observed: under direct
+ *    `/stories/<user>/` navigation the player may not mount (0 video
+ *    elements) — the record mutation then never fires and no view is
+ *    recorded; the run reports "no view-record mutation fired" (the block
+ *    is still installed and applied to anything that does fire).
  */
 
 /*
@@ -309,6 +360,24 @@ import { existsSync, mkdirSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import { chromium } from "playwright";
+
+// Pure match/abort logic for the experimental story-viewing block (ADR 0024).
+// A separate module so the decision logic is unit-testable against the
+// captured request shapes — the agent itself is a top-level script (importing
+// it starts the stdio loop). Bun transpiles the .ts import at runtime; the
+// build payload copies it beside this file (scripts/build-executable.mjs).
+import { classifyGqlRequest, parseGqlBody } from "./story-interception.ts";
+// Bucket-response capture + server-side download-to-temp (ADR 0024, task 3.2).
+// Same payload requirement as the interception module (build-executable.mjs).
+// `extractStoryItemsFromHtml` is the LIVE capture source (census 2026-12-16):
+// the story bucket rides the page document's SSR data-sjs blob, not a
+// capturable GraphQL response.
+import {
+  describeBucket,
+  downloadStoryItems,
+  extractStoryItems,
+  extractStoryItemsFromHtml,
+} from "./story-capture.ts";
 
 /** accountId → live browser session. */
 const sessions = new Map();
@@ -344,6 +413,14 @@ function detectRestriction(url, bodyText) {
 const RESTRICTION_MESSAGE =
   "Instagram showed a security challenge or restriction screen, so the collection stopped. " +
   "Resolve it in the open browser window, then start the collection again.";
+
+/**
+ * The story-viewing variant (spec story-viewing: challenge hard-stop): the run
+ * stops for user review, never retries, and points at the visible window.
+ */
+const STORY_VIEW_RESTRICTION_MESSAGE =
+  "Instagram showed a security challenge or restriction screen, so the story-viewing run stopped. " +
+  "Resolve it in the open browser window, then resume the run.";
 
 /** Bounded, non-sensitive snapshot of the current page. */
 async function describe(session) {
@@ -5535,6 +5612,585 @@ function collectResult(args) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Story-viewing interception (ADR 0024; experimental, opt-in)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The GraphQL endpoint the view-record mutation POSTs to (probe v9 census,
+ * 2026-12-15/16). The pattern is deliberately the probe's exact one — a
+ * `**` prefix followed by `/api/graphql*` — the validated interception
+ * scope. Other endpoints (`/graphql/query`, telemetry) are NOT matched:
+ * the spec requires the agent to intercept no other request.
+ */
+const STORY_GQL_ROUTE = "**/api/graphql*";
+
+/**
+ * The agent's FIRST request-interception behavior. Scoped strictly to an
+ * opted-in, consented story-viewing run (spec `story-viewing` +
+ * `browser-agent`): the handler aborts the view-record mutation — matched
+ * STRUCTURALLY on its `viewSeenAt` variable, never by doc_id (probe v9
+ * proved the bucket doc_id is unstable across runs) — and lets everything
+ * else through via `route.fallback()`. It is installed by `viewStories`
+ * only, and unrouted when the run ends; no other feature ever registers it.
+ *
+ * The handle's `aborted` array accumulates the aborted mutations (doc_id +
+ * a truncated, secret-free variable view) for the run's honest "block
+ * applied" report — the block is reported as APPLIED by the agent, never
+ * as externally verified (the author-side view list is not read).
+ */
+async function installStoryViewBlock(page) {
+  const aborted = [];
+  const handler = async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const body = method === "POST" ? request.postData() : null;
+    const decision = classifyGqlRequest(method, body);
+    if (decision === "record") {
+      const { doc_id, vars } = parseGqlBody(body);
+      aborted.push({ at: Date.now(), doc_id, vars });
+      // Diagnostic (secret-free): the record mutation was aborted.
+      process.stderr.write(`[story-view] gql record ABORTED doc=${doc_id ?? "none"}\n`);
+      return route.abort();
+    }
+    // Diagnostic (secret-free): log the bucket + any other GraphQL POST so a
+    // misclassified bucket query (one that never matches `reel_ids_arr`) is
+    // visible in the run's stderr. For `other` requests the variables are
+    // logged too (truncated by parseGqlBody + URL-redacted here) so the new
+    // bucket marker can be identified — GraphQL vars carry ids/cursors, never
+    // signed URLs, but the redaction is a belt-and-braces guarantee.
+    const { doc_id, vars } = parseGqlBody(body);
+    const varsNote = decision === "other" && vars ? ` vars=${redactUrls(vars)}` : "";
+    process.stderr.write(`[story-view] gql ${decision} doc=${doc_id ?? "none"}${varsNote}\n`);
+    return route.fallback();
+  };
+  await page.route(STORY_GQL_ROUTE, handler);
+  return {
+    aborted,
+    unroute: () => page.unroute(STORY_GQL_ROUTE, handler),
+  };
+}
+
+/** Strip any URL (and its query) from a diagnostic string (secret scanner). */
+function redactUrls(text) {
+  return text.replace(/https?:\/\/\S+/g, "[url redacted]");
+}
+
+/* ------------------------------------------------------------------ */
+/* Story viewing (ADR 0024; experimental, opt-in, per-run consent)     */
+/* ------------------------------------------------------------------ */
+
+/** The story viewer's base URL (the direct-navigation fallback path). */
+const STORIES_BASE = "https://www.instagram.com/stories/";
+
+/**
+ * Story-viewing pacing and bounds. The bucket query fires when the player
+ * mounts (right after the viewer opens); the record mutation fires ~300 ms
+ * after the bucket, PER ITEM (probe v9 census). The dwell lets the first
+ * record mutation fire so the block is reported as APPLIED only when a
+ * mutation was actually aborted — never assumed (spec story-viewing).
+ */
+const STORY_VIEWING = {
+  /** Bounded wait for the story-items bucket response after the viewer opens. */
+  bucketTimeoutMs: 15_000,
+  /** Dwell after the bucket so the player mounts + the first record fires. */
+  dwellMs: 2_500,
+  /** Bounded wait for the viewer to open (URL change / player mount). */
+  viewerTimeoutMs: 12_000,
+  viewerPollMs: 300,
+  /** Poll interval while waiting for the disclosure interstitial (census 2026-12-16). */
+  interstitialPollMs: 300,
+};
+
+/**
+ * A SECRET-FREE structural description of a value — key NAMES, array lengths,
+ * and primitive TYPE names only, never a value (secret scanner). Used by the
+ * capture diagnostic to reveal a changed bucket structure (the live root key
+ * moved from `…reels_media` to `…reels_tray`). Depth-capped; the caller
+ * truncates the rendered string.
+ */
+function shapeOf(value, depth) {
+  if (depth > 6) return "…";
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return `[${value.length}]${shapeOf(value[0], depth + 1)}`;
+  }
+  if (typeof value === "object") {
+    const parts = Object.keys(value).map((k) => `${k}:${shapeOf(value[k], depth + 1)}`);
+    return `{${parts.join(",")}}`;
+  }
+  return typeof value; // "string" | "number" | "boolean"
+}
+
+/**
+ * Diagnostic (SECRET-FREE): collect the `product_type` + author username +
+ * media-type signals of every object in a parsed response that carries a
+ * `product_type` field. `product_type` and `username` are NOT credentials, so
+ * this is safe to log. It tells a STORY bucket (`product_type:"story"`, the
+ * target's username) from a feed/highlight response (other product types,
+ * mixed usernames) — the recursive extractor's `taken_at`+versions match is too
+ * broad to distinguish them on its own. Depth-capped; the caller truncates.
+ */
+function describeProductTypes(value, out, depth) {
+  if (value === null || typeof value !== "object" || depth > 14) return;
+  if (Array.isArray(value)) {
+    for (const child of value) describeProductTypes(child, out, depth + 1);
+    return;
+  }
+  const rec = value;
+  if (typeof rec.product_type === "string") {
+    const user = rec.user && typeof rec.user === "object" ? rec.user : null;
+    const iv = rec.image_versions2 && typeof rec.image_versions2 === "object" ? rec.image_versions2 : null;
+    out.push({
+      pt: rec.product_type,
+      user: user && typeof user.username === "string" ? user.username : null,
+      mt: typeof rec.media_type === "number" ? rec.media_type : null,
+      vid: Array.isArray(rec.video_versions) && rec.video_versions.length > 0,
+      img: !!(iv && Array.isArray(iv.candidates) && iv.candidates.length > 0),
+    });
+  }
+  for (const child of Object.values(rec)) describeProductTypes(child, out, depth + 1);
+}
+
+/**
+ * Captures the story-items bucket response. Registers a `response` listener
+ * BEFORE the viewer opens (the bucket query fires when the player mounts) and
+ * resolves with the parsed bucket JSON the first time a POST to `/api/graphql`
+ * carrying the bucket marker (`reel_ids_arr`, matched STRUCTURALLY via
+ * {@link classifyGqlRequest}) completes. The signed media URLs inside stay in
+ * the agent process — the caller downloads them immediately (design D3) and
+ * only metadata crosses the boundary.
+ */
+function captureStoryBucket(page) {
+  let resolveBucket;
+  const bucket = new Promise((resolve) => {
+    resolveBucket = resolve;
+  });
+  let settled = false;
+  const listener = async (response) => {
+    if (settled) return;
+    try {
+      const request = response.request();
+      const url = response.url();
+      // Watch BOTH graphql endpoints: `/api/graphql` (the record mutation's
+      // endpoint) AND `/graphql/query` — the live story-items bucket rides the
+      // latter (census 2026-12-16), which the old `/api/graphql`-only filter
+      // missed entirely. Response observation is passive (not request
+      // interception), so this does not widen the interception scope.
+      if (!/\/api\/graphql/.test(url) && !/\/graphql\/query/.test(url)) return;
+      const method = request.method();
+      const body = method === "POST" ? request.postData() : null;
+      const text = await response.text();
+      const parsed = JSON.parse(text);
+      // Diagnostic (secret-free): log EVERY graphql response's shape — doc_id,
+      // the `data` object's key names, the extracted story-item count, and the
+      // nested SHAPE of the whole `data` object (key names, array lengths, type
+      // names — never a value) — so the response that actually carries the
+      // story items can be identified. The request marker `reel_ids_arr` is
+      // STALE, so the fast path below never fires on live runs; this log is how
+      // the new structural marker (or the response-content match) gets found.
+      const { doc_id } = parseGqlBody(body);
+      const data = parsed && typeof parsed === "object" ? parsed.data : undefined;
+      const dataKeys =
+        data && typeof data === "object" && !Array.isArray(data) ? Object.keys(data) : [];
+      const items = extractStoryItems(parsed).length;
+      const shapeNote = data ? ` shape=${shapeOf(data, 0).slice(0, 4000)}` : "";
+      process.stderr.write(
+        `[story-view] resp doc=${doc_id ?? "none"} data=[${dataKeys.join(",")}] items=${items}${shapeNote}\n`,
+      );
+      // Diagnostic (secret-free): the product_type + author username of every
+      // item — this is what distinguishes a STORY bucket (product_type
+      // "story", the target's username) from a feed/highlight response that the
+      // broad recursive extractor would also match.
+      const productTypes = [];
+      describeProductTypes(parsed, productTypes, 0);
+      if (productTypes.length > 0) {
+        process.stderr.write(
+          `[story-view] resp doc=${doc_id ?? "none"} product_types=${JSON.stringify(productTypes.slice(0, 12))}\n`,
+        );
+      }
+      // Fast path: a request-classified bucket resolves immediately (the
+      // fixture, and any future shape that still carries the marker).
+      if (classifyGqlRequest(method, body) === "bucket") {
+        settled = true;
+        resolveBucket(parsed);
+      }
+    } catch {
+      // Capture is best-effort. An unparseable body (or an unavailable
+      // response) must NOT settle the capture — keep listening so a later
+      // bucket response can still be captured (settling before the parse
+      // succeeded would permanently break the run on one bad response).
+    }
+  };
+  page.on("response", listener);
+  return {
+    /** Resolves with the bucket JSON, or null after `timeoutMs` elapse. */
+    waitFor: (timeoutMs) =>
+      Promise.race([bucket, sleep(timeoutMs).then(() => null)]),
+    dispose: () => page.off("response", listener),
+  };
+}
+
+/**
+ * Locates the ringed active-story avatar (a `cursor:pointer` wrapper around the
+ * profile-picture `img` — the file-header census) and returns its centre point
+ * for a trusted click. Null when the account has no reachable active story.
+ */
+async function findRingedAvatar(page) {
+  return page.evaluate(() => {
+    const img = [...document.querySelectorAll('img[alt*="profile picture"]')].find((i) => {
+      const r = i.getBoundingClientRect();
+      return r.width >= 100 && r.y < 500;
+    });
+    if (!img) return null;
+    let el = img.parentElement;
+    let depth = 0;
+    while (el && depth < 4) {
+      if (
+        getComputedStyle(el).cursor === "pointer" ||
+        el.tagName === "BUTTON" ||
+        el.tagName === "A"
+      ) {
+        break;
+      }
+      el = el.parentElement;
+      depth++;
+    }
+    const wr = (el || img).getBoundingClientRect();
+    return { x: Math.round(wr.x + wr.width / 2), y: Math.round(wr.y + wr.height / 2) };
+  });
+}
+
+/** Bounded wait for the viewer to open (the `/stories/` route or a player). */
+async function waitForViewerOpen(session, timeoutMs, pollMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const open = await session.page.evaluate(
+        () => location.pathname.includes("/stories/") || !!document.querySelector("video"),
+      );
+      if (open) return true;
+    } catch {
+      // Mid-navigation — keep polling.
+    }
+    if (Date.now() > deadline) return false;
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Opens the story viewer. Preferred: the ringed-avatar trusted click (the real
+ * flow, probe v9). Fallback: direct `/stories/<user>/` navigation — reported,
+ * never assumed. Returns the path taken, or null when the viewer never opened.
+ */
+async function openStoryViewer(session, target, storiesBase, args) {
+  const viewerTimeoutMs = args.viewerTimeoutMs ?? STORY_VIEWING.viewerTimeoutMs;
+  const viewerPollMs = args.viewerPollMs ?? STORY_VIEWING.viewerPollMs;
+
+  const ring = await findRingedAvatar(session.page).catch(() => null);
+  if (ring) {
+    await session.page.mouse.click(ring.x, ring.y).catch(() => {});
+    if (await waitForViewerOpen(session, viewerTimeoutMs, viewerPollMs)) {
+      return "ringed-avatar-click";
+    }
+  }
+  try {
+    await session.page.goto(`${storiesBase}${target}/`, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+    if (await waitForViewerOpen(session, viewerTimeoutMs, viewerPollMs)) {
+      return "direct-nav";
+    }
+  } catch {
+    // Navigation failed — the caller reports opened = null honestly.
+  }
+  return null;
+}
+
+/**
+ * In-page: locate the disclosure interstitial's "View story" button (census
+ * 2026-12-16, user screenshot): a centered overlay inside the viewer —
+ * "View as <viewer>?" + "<author> will be able to see that you viewed their
+ * story." + a single button labelled "View story" (es: "Ver historia").
+ * Returns the button's centre point for a trusted click, or null when the
+ * interstitial is not showing.
+ *
+ * The interstitial is intermittent (A/B rollout), so its exact DOM was not
+ * probed — the matcher is SEMANTIC (exact label text on the innermost visible
+ * candidate), never class tokens, so it survives DOM variation.
+ */
+async function findViewStoryButton(page) {
+  return page.evaluate(() => {
+    const LABEL = /^(view story|ver historia)$/i;
+    const candidates = [...document.querySelectorAll("button, a, [role='button'], div, span")];
+    const matches = candidates.filter((el) => LABEL.test((el.textContent ?? "").trim()));
+    // Innermost only: a wrapper that contains another match is not the button.
+    const inner = matches.filter(
+      (el) => !matches.some((other) => other !== el && el.contains(other)),
+    );
+    for (const el of inner) {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      }
+    }
+    return null;
+  });
+}
+
+/**
+ * Bounded dismissal of the disclosure interstitial (census 2026-12-16): polls
+ * for the "View story" button while the bucket is pending and trusted-clicks
+ * it at its measured centre (the trusted-click mechanics — a real handler
+ * needs a real mouse event). Stops when `isDone()` (the bucket resolved) or
+ * the deadline passes. Returns true when the button was clicked.
+ *
+ * The click is a read-gesture-equivalent act — it changes nothing on the
+ * account (it only dismisses Instagram's own disclosure overlay).
+ */
+async function dismissStoryInterstitial(page, timeoutMs, pollMs, isDone) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (isDone()) return false;
+    const point = await findViewStoryButton(page).catch(() => null);
+    if (point) {
+      await page.mouse.click(point.x, point.y).catch(() => {});
+      return true;
+    }
+    if (Date.now() > deadline) return false;
+    await sleep(pollMs);
+  }
+}
+
+/** The honest, non-sensitive run message (spec story-viewing: no false claim). */
+function buildStoryViewMessage(opened, items, abortedCount, outcomes, interstitialClicked) {
+  if (!opened) {
+    return (
+      "The story viewer could not be opened for this account (no reachable active story, or " +
+      "the page did not load). Nothing was viewed or downloaded."
+    );
+  }
+  // The click-through is disclosed on every outcome (transparency: if the click
+  // missed, the user sees it happened and can investigate in the window).
+  const interstitialNote = interstitialClicked
+    ? " The 'View story' disclosure interstitial was clicked through (a read-gesture-" +
+      "equivalent act — it changes nothing on the account)."
+    : "";
+  if (items.length === 0) {
+    return (
+      "The story viewer opened, but no story media was captured from the page (the GraphQL " +
+      "bucket fallback also yielded nothing). No media was downloaded." +
+      interstitialNote
+    );
+  }
+  const downloaded = outcomes.filter((o) => o.ok).length;
+  const failed = outcomes.length - downloaded;
+  const blockNote =
+    abortedCount > 0
+      ? `The view-record mutation was blocked by the agent (${abortedCount} aborted). ` +
+        "Suppression is the agent's best-effort block — it is NOT externally verified " +
+        "(the author-side view list is not read)."
+      : "No view-record mutation fired during the run (the story may already have been " +
+        "seen), so none was blocked.";
+  const downloadNote =
+    outcomes.length === 0
+      ? "No media was downloaded."
+      : `${downloaded} item(s) downloaded to temp${failed > 0 ? `, ${failed} failed` : ""}.`;
+  return `${blockNote} ${downloadNote}${interstitialNote}`;
+}
+
+/**
+ * The experimental silent story-viewing run (ADR 0024; spec `story-viewing`).
+ * Orchestrates: navigate → open viewer with the view-record interception →
+ * capture the bucket → auto-download every item to the per-run temp folder →
+ * report the block as APPLIED (never as externally verified). The viewer runs
+ * in the visible browser (design D4); the run is automatic but not hidden.
+ *
+ * The interception is installed ONLY here, for an opted-in, consented run, and
+ * is unrouted when the run ends (spec browser-agent: no interception outside
+ * the feature). A challenge hard-stops the run (spec story-viewing).
+ */
+async function viewStories(args) {
+  const { accountId, username, tempDir } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+  if (typeof username !== "string" || username.trim() === "") {
+    throw new Error("viewStories requires a username");
+  }
+  if (typeof tempDir !== "string" || tempDir === "") {
+    throw new Error("viewStories requires a tempDir");
+  }
+  const target = username.trim().replace(/^@/, "").replace(/^\//, "");
+
+  const profileBase = args.profileBaseUrl || PROFILE_BASE;
+  const storiesBase = args.storyBaseUrl || STORIES_BASE;
+  const bucketTimeoutMs = args.bucketTimeoutMs ?? STORY_VIEWING.bucketTimeoutMs;
+  const dwellMs = args.dwellMs ?? STORY_VIEWING.dwellMs;
+
+  const empty = (message, restricted = false) => ({
+    username: target,
+    opened: false,
+    blockApplied: false,
+    abortedCount: 0,
+    restricted,
+    items: [],
+    message,
+  });
+
+  // The interception + the bucket capture are installed BEFORE the viewer
+  // opens: the record fires ~300 ms after the bucket, so the handler must be
+  // live from the first viewer open (probe v9 — no un-blocked discovery).
+  const block = await installStoryViewBlock(session.page);
+  const capture = captureStoryBucket(session.page);
+
+  // Diagnostic (secret-free): log EVERY xhr/fetch/document response during the
+  // run — method, resource type, status, content-type, and the URL with the
+  // query string stripped (signed media URLs live in the query, so stripping it
+  // keeps this secret-free). The graphql-only diagnostic missed the story
+  // media, so this reveals where it actually rides: a non-graphql API call, or
+  // the page document itself (media URLs embedded in the HTML).
+  const netListener = (response) => {
+    try {
+      const request = response.request();
+      const type = request.resourceType();
+      if (type !== "xhr" && type !== "fetch" && type !== "document") return;
+      let url = response.url().split("?")[0];
+      // Redact signed media URLs: for fbcdn/cdninstagram the PATH is the signed
+      // token (there is no query string to strip), so log only the host. This
+      // keeps the diagnostic secret-free (security invariant: signed fbcdn URLs
+      // never reach a log).
+      if (/fbcdn\.net|cdninstagram\.com/.test(url)) {
+        try {
+          url = `${new URL(url).host}/[redacted-media]`;
+        } catch {
+          url = "[redacted-media]";
+        }
+      }
+      process.stderr.write(
+        `[story-view] net ${request.method()} ${type} ${response.status()} ` +
+          `${response.headers()["content-type"] ?? "?"} ${url}\n`,
+      );
+    } catch {
+      // best-effort diagnostic
+    }
+  };
+  session.page.on("response", netListener);
+
+  try {
+    // Navigate to the target profile.
+    try {
+      await session.page.goto(`${profileBase}${target}/`, {
+        waitUntil: "domcontentloaded",
+        timeout: ACTIONS.navTimeoutMs,
+      });
+    } catch (error) {
+      return empty(`Could not open the profile: ${plainMessage(error)}`);
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      return empty("The session was redirected to the login page. Log in in the open window.");
+    }
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      // Challenge hard-stop (spec story-viewing): never retry, user reviews.
+      return empty(STORY_VIEW_RESTRICTION_MESSAGE, true);
+    }
+
+    // Open the viewer (ringed-avatar click preferred, direct-nav fallback).
+    const opened = await openStoryViewer(session, target, storiesBase, args);
+
+    // The disclosure interstitial ("View as …?" + "View story" button, census
+    // 2026-12-16) gates the player/bucket for some authors. Click through it
+    // while waiting for the bucket (bounded; stops when the bucket resolves).
+    // The click is a read-gesture-equivalent act — it changes nothing on the
+    // account (it only dismisses Instagram's own disclosure overlay).
+    let bucketDone = false;
+    const bucketPromise = capture.waitFor(bucketTimeoutMs).then((b) => {
+      bucketDone = true;
+      return b;
+    });
+    const interstitialClicked = opened
+      ? await dismissStoryInterstitial(
+          session.page,
+          bucketTimeoutMs,
+          STORY_VIEWING.interstitialPollMs,
+          () => bucketDone,
+        )
+      : false;
+
+    // PRIMARY capture source: the story-viewer PAGE document. The live story
+    // bucket rides the page's SSR `data-sjs` script blob (probe v10 census
+    // 2026-12-16) — it no longer arrives as a capturable `/api/graphql`
+    // response — so read the page document directly. The GraphQL bucket
+    // capture below is the FALLBACK for any shape that still delivers it.
+    let items = [];
+    let bucket = null;
+    try {
+      const html = await session.page.content();
+      items = extractStoryItemsFromHtml(html);
+      // Diagnostic (secret-free): COUNTS only — the signed media URLs inside
+      // the page are tokens and must never be logged (secret scanner).
+      process.stderr.write(
+        `[story-view] ${target}: page-html len=${html.length} extracted=${items.length}\n`,
+      );
+    } catch {
+      // best-effort — fall through to the GraphQL bucket fallback
+    }
+
+    // FALLBACK: the GraphQL bucket response (only when the page document
+    // yielded nothing). Diagnostic (secret-free): the bucket's SHAPE (key
+    // names + counts, never values) so a live capture/extraction failure can
+    // be diagnosed — the fixture cannot reproduce a live structure change.
+    // stderr is inherited by the app process (stdio: ["pipe","pipe","inherit"]).
+    if (items.length === 0) {
+      bucket = await bucketPromise;
+      process.stderr.write(
+        `[story-view] ${target}: bucket ${JSON.stringify(describeBucket(bucket))}\n`,
+      );
+      if (bucket) items = extractStoryItems(bucket);
+    }
+
+    // Dwell so the first record mutation fires (and is aborted) before we
+    // report the block as applied.
+    await sleep(dwellMs);
+
+    // Download every item to the per-run temp folder (design D3: at capture
+    // time, before the signed URLs expire). The download is server-side, so
+    // log the start + result (secret-free: counts only) — a stalled or slow
+    // download is otherwise invisible in the run's stderr.
+    let outcomes = [];
+    if (items.length > 0) {
+      process.stderr.write(`[story-view] ${target}: downloading ${items.length} item(s)\n`);
+      outcomes = await downloadStoryItems(items, tempDir);
+      process.stderr.write(
+        `[story-view] ${target}: downloaded ${outcomes.filter((o) => o.ok).length}/${outcomes.length} item(s)\n`,
+      );
+    }
+
+    // Park the window (close the viewer) before reporting.
+    await session.page.keyboard.press("Escape").catch(() => {});
+
+    const abortedCount = block.aborted.length;
+    return {
+      username: target,
+      opened: opened !== null,
+      blockApplied: abortedCount > 0,
+      abortedCount,
+      restricted: false,
+      items: outcomes,
+      message: buildStoryViewMessage(opened, items, abortedCount, outcomes, interstitialClicked),
+    };
+  } finally {
+    // The interception is scoped to this run only (spec browser-agent).
+    block.unroute();
+    capture.dispose();
+    session.page.off("response", netListener);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Methods                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -5664,6 +6320,7 @@ const HANDLERS = {
   startActionRun,
   actionStatus,
   cancelActionRun,
+  viewStories,
 };
 
 function send(message) {

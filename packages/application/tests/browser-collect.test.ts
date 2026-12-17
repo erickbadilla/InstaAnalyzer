@@ -11,6 +11,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryViewOptions,
+  StoryViewRunResult,
 } from "../src/ports";
 import {
   MemoryAccountRepository,
@@ -169,6 +171,18 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
       total: null,
       finished: null,
       results: [],
+    };
+  }
+  async viewStories(_accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult> {
+    void _accountId;
+    return {
+      username: options.username,
+      opened: false,
+      blockApplied: false,
+      abortedCount: 0,
+      restricted: false,
+      items: [],
+      message: null,
     };
   }
 }

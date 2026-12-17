@@ -110,21 +110,24 @@ flowchart LR
     P4["BrowserSessionPort + BrowserProfileStore"]
     P5["RelationshipManagementPort (null today)"]
     P6["UnitOfWork"]
+    P7["StoryMediaRepository + StoryTempStore"]
   end
   subgraph infra2["Driven side (adapters that implement ports)"]
     SQL["bun:sqlite repositories"]
     PW["Playwright session (Bun agent)"]
     STUB["UnavailableBrowserSession"]
     UOW["SqliteUnitOfWork"]
+    FS["FilesystemStoryTempStore"]
   end
 
   HTTP --> UC2
   CLICMD --> UC2
-  UC2 --> P1 & P2 & P3 & P4 & P5 & P6
-  SQL -.implements.-> P1 & P2 & P3
+  UC2 --> P1 & P2 & P3 & P4 & P5 & P6 & P7
+  SQL -.implements.-> P1 & P2 & P3 & P7
   PW -.implements.-> P4
   STUB -.implements.-> P4
   UOW -.implements.-> P6
+  FS -.implements.-> P7
   SQL --> DB2[("SQLite")]
   PW --> AGENT2["Bun agent → Chromium"]
 ```
@@ -159,6 +162,7 @@ erDiagram
   accounts ||--o{ operations : has
   accounts ||--o{ privacy_lists : has
   accounts ||--o{ import_history : has
+  accounts ||--o{ story_media : has
   instagram_profiles ||--o{ relationship_entries : "referenced by"
   relationship_snapshots ||--o{ relationship_entries : contains
   instagram_profiles ||--o{ privacy_list_members : "member of"
@@ -217,6 +221,17 @@ erDiagram
     text verification_status
     int attempts
   }
+  story_media {
+    text id PK
+    text account_id FK
+    text run_id "capture run (ULID)"
+    text item_id "Instagram story item id"
+    text author
+    text media_type "image | video"
+    int taken_at
+    text temp_path "local file only — never a signed URL"
+    text saved_path
+  }
 ```
 
 Notes:
@@ -227,8 +242,15 @@ Notes:
 - Snapshots are immutable captures; entries carry the username _as captured_.
 - `import_history` is the audit trail of ingested data sets — browser session collections today,
   official exports historically (ADR 0017); the `GET /api/imports` endpoint reads it.
-- Deleting an account cascades snapshots, operations, lists, and import history in one transaction,
-  then removes the browser profile (ADR 0009).
+- `story_media` (experimental story viewing, ADR 0024) stores **metadata only** — the media bytes
+  live on disk in per-run temp folders (`<dataDir>/story-temp/<runId>/`, mode 0700) that persist
+  for the app session and are **all removed at startup**; `temp_path` is a local path, never a
+  signed fbcdn URL (those expire and must never reach the DB/logs). Save is a **copy** to a
+  user-chosen folder (`saved_path`), never a move, so saved items survive temp cleanup. No
+  `UNIQUE(account_id, item_id)`: the same story captured in two runs is two rows.
+- Deleting an account cascades snapshots, operations, lists, import history, and `story_media`
+  rows in one transaction, then removes the browser profile (ADR 0009); the account's story temp
+  files are removed at the next startup (nothing is open then, so cleanup never races a viewer).
 
 ## Operation state machine
 

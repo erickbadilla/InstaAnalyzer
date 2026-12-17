@@ -94,6 +94,13 @@ if (targets.length === 0) {
 const outDir = resolve(root, outdir);
 const dashboardDist = join(root, "apps/dashboard/dist");
 const agentSrc = join(root, "packages/infrastructure/src/browser/playwright-agent.mjs");
+// The agent imports this pure module (ADR 0024 story-viewing interception);
+// it must ship in the payload beside the agent or the extracted agent fails
+// to resolve its relative import.
+const interceptionSrc = join(root, "packages/infrastructure/src/browser/story-interception.ts");
+// The agent also imports the bucket capture + download module (ADR 0024
+// story-viewing, task 3.2); same payload requirement as the interception one.
+const captureSrc = join(root, "packages/infrastructure/src/browser/story-capture.ts");
 const playwrightSymlink = join(root, "packages/infrastructure/node_modules/playwright");
 
 // ---- 1. dashboard build ---------------------------------------------------
@@ -116,6 +123,14 @@ if (!existsSync(agentSrc)) {
   console.error(`Playwright agent not found: ${agentSrc}`);
   process.exit(1);
 }
+if (!existsSync(interceptionSrc)) {
+  console.error(`Story-interception module not found: ${interceptionSrc}`);
+  process.exit(1);
+}
+if (!existsSync(captureSrc)) {
+  console.error(`Story-capture module not found: ${captureSrc}`);
+  process.exit(1);
+}
 if (!existsSync(playwrightSymlink)) {
   console.error(`Playwright package not found: ${playwrightSymlink} — run \`bun install\` first`);
   process.exit(1);
@@ -129,6 +144,11 @@ const stagingDir = mkdtempSync(join(tmpdir(), "insta-agent-payload-"));
 try {
   console.log("==> Packing agent payload…");
   cpSync(agentSrc, join(stagingDir, "playwright-agent.mjs"));
+  // The agent's relative import of the interception module must resolve in
+  // the extracted payload (ADR 0024) — copy it beside the agent.
+  cpSync(interceptionSrc, join(stagingDir, "story-interception.ts"));
+  // Same for the bucket capture + download module (ADR 0024, task 3.2).
+  cpSync(captureSrc, join(stagingDir, "story-capture.ts"));
   const nodeModulesDir = join(stagingDir, "node_modules");
   mkdirSync(nodeModulesDir, { recursive: true });
 

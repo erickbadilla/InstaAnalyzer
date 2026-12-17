@@ -433,6 +433,101 @@ export const privacyListDetailSchema = t.Object({
 });
 export type PrivacyListDetailDto = Static<typeof privacyListDetailSchema>;
 
+// ---------------------------------------------------------------------------
+// Story viewing (experimental, ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+export const storyMediaType = t.UnionEnum(["image", "video"]);
+
+/**
+ * One captured story item. `tempPath` / `savedPath` are LOCAL paths only —
+ * the signed fbcdn media URL never reaches the API (secret scanner).
+ */
+export const storyMediaSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  runId: t.String(),
+  itemId: t.String(),
+  author: t.Union([t.String(), t.Null()]),
+  mediaType: storyMediaType,
+  takenAt: t.Union([t.Number(), t.Null()]),
+  tempPath: t.String(),
+  savedPath: t.Union([t.String(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type StoryMediaDto = Static<typeof storyMediaSchema>;
+
+export const storyMediaListSchema = t.Object({
+  items: t.Array(storyMediaSchema),
+});
+
+/** The result of a delete-captured-stories call: how many rows were removed. */
+export const storyMediaDeleteResultSchema = t.Object({
+  deleted: t.Number(),
+});
+
+export const storyViewingOptInSchema = t.Object({
+  enabled: t.Boolean(),
+});
+
+export const prepareStoryViewingBody = t.Object({
+  accountId: t.String(),
+  usernames: t.Array(t.String()),
+});
+
+export const preparedStoryViewingRunSchema = t.Object({
+  runId: t.String(),
+  accountId: t.String(),
+  targets: t.Array(t.String()),
+  tempDir: t.String(),
+  consentMessage: t.String(),
+});
+export type PreparedStoryViewingRunDto = Static<typeof preparedStoryViewingRunSchema>;
+
+export const executeStoryViewingBody = t.Object({
+  accountId: t.String(),
+  usernames: t.Array(t.String()),
+  consent: t.Boolean(),
+  runId: t.Optional(t.String()),
+});
+
+export const storyViewTargetResultSchema = t.Object({
+  username: t.String(),
+  opened: t.Boolean(),
+  blockApplied: t.Boolean(),
+  abortedCount: t.Number(),
+  restricted: t.Boolean(),
+  items: t.Array(storyMediaSchema),
+  message: t.Union([t.String(), t.Null()]),
+});
+
+export const storyViewingResultSchema = t.Object({
+  runId: t.String(),
+  accountId: t.String(),
+  results: t.Array(storyViewTargetResultSchema),
+  stoppedEarly: t.Boolean(),
+  message: t.String(),
+});
+export type StoryViewingResultDto = Static<typeof storyViewingResultSchema>;
+
+export const saveStoryMediaBody = t.Object({
+  destinationFolder: t.String(),
+});
+
+export const savedStoryMediaSchema = t.Object({
+  id: t.String(),
+  savedPath: t.Union([t.String(), t.Null()]),
+});
+
+/**
+ * The result of the native folder picker: the chosen absolute folder path, or
+ * `null` when the user cancelled the dialog.
+ */
+export const pickFolderResultSchema = t.Object({
+  path: t.Union([t.String(), t.Null()]),
+});
+
 /** Generic error envelope for every non-2xx response. */
 export const errorSchema = t.Object({
   error: t.Object({

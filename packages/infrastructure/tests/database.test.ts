@@ -13,6 +13,8 @@ import {
   createOperationItem,
   createPrivacyList,
   createRelationshipSnapshot,
+  createStoryMedia,
+  markStoryMediaSaved,
   mergeProfileObservation,
 } from "@instaanalyzer/domain";
 let context: DatabaseContext;
@@ -35,9 +37,9 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 5 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal, block/unblock (ADR 0023).
-    expect(context.schemaVersion()).toBe(5);
+    // 6 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024).
+    expect(context.schemaVersion()).toBe(6);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -56,6 +58,7 @@ describe("migrations", () => {
         "operation_items",
         "import_history",
         "application_settings",
+        "story_media",
         "migrations",
       ]),
     );
@@ -107,9 +110,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v5 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v6 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(5);
+        expect(upgraded.schemaVersion()).toBe(6);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -235,9 +238,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4 + v5 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v6 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(5);
+        expect(upgraded.schemaVersion()).toBe(6);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -345,9 +348,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5 (the only unapplied migration)
+      const upgraded = createDatabaseContext(path); // runs v5 + v6 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(5);
+        expect(upgraded.schemaVersion()).toBe(6);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);
@@ -723,6 +726,196 @@ describe("privacy lists repository", () => {
   });
 });
 
+describe("story media repository (ADR 0024)", () => {
+  test("create / get / list round-trip, save marks the copy", async () => {
+    const account = makeAccount("Story test");
+    await context.accounts.create(account);
+
+    const image = createStoryMedia(
+      generateId(),
+      {
+        accountId: account.id,
+        runId: "run-1",
+        itemId: "4052769746612687257",
+        author: "story_author",
+        mediaType: "image",
+        takenAt: 1797347823,
+        tempPath: "/data/story-temp/run-1/story_author-image-4052769746612687257.jpg",
+      },
+      "2026-12-16T00:00:00.000Z",
+    );
+    const video = createStoryMedia(
+      generateId(),
+      {
+        accountId: account.id,
+        runId: "run-1",
+        itemId: "4052901632131467296",
+        author: null,
+        mediaType: "video",
+        takenAt: null,
+        tempPath: "/data/story-temp/run-1/story_author-video-4052901632131467296.mp4",
+      },
+      "2026-12-16T00:00:01.000Z",
+    );
+    await context.storyMedia.create(image);
+    await context.storyMedia.create(video);
+
+    // Round-trip: every field survives, including the nullable ones.
+    const loaded = await context.storyMedia.getById(image.id);
+    expect(loaded).toEqual(image);
+    const loadedVideo = await context.storyMedia.getById(video.id);
+    expect(loadedVideo!.author).toBeNull();
+    expect(loadedVideo!.takenAt).toBeNull();
+    expect(loadedVideo!.savedPath).toBeNull();
+
+    // listByRun keeps capture order (the viewer's swipe set).
+    const runItems = await context.storyMedia.listByRun(account.id, "run-1");
+    expect(runItems.map((m) => m.itemId)).toEqual([image.itemId, video.itemId]);
+
+    // listByAccount is newest first.
+    const all = await context.storyMedia.listByAccount(account.id);
+    expect(all.map((m) => m.id)).toEqual([video.id, image.id]);
+
+    // Save is a copy: markStoryMediaSaved sets savedPath, tempPath stays.
+    const saved = markStoryMediaSaved(
+      image,
+      "/Users/me/Pictures/story_author-image-4052769746612687257.jpg",
+      "2026-12-16T00:05:00.000Z",
+    );
+    await context.storyMedia.update(saved);
+    const afterSave = await context.storyMedia.getById(image.id);
+    expect(afterSave!.savedPath).toBe(saved.savedPath);
+    expect(afterSave!.tempPath).toBe(image.tempPath);
+    expect(afterSave!.updatedAt).toBe(saved.updatedAt);
+
+    // The same item captured in a second run is its own row (no unique
+    // constraint on account+item — each capture has its own temp file).
+    const secondRun = createStoryMedia(
+      generateId(),
+      {
+        accountId: account.id,
+        runId: "run-2",
+        itemId: image.itemId,
+        author: "story_author",
+        mediaType: "image",
+        takenAt: 1797347823,
+        tempPath: "/data/story-temp/run-2/story_author-image-4052769746612687257.jpg",
+      },
+      "2026-12-16T01:00:00.000Z",
+    );
+    await context.storyMedia.create(secondRun);
+    expect((await context.storyMedia.listByRun(account.id, "run-2")).map((m) => m.id)).toEqual([
+      secondRun.id,
+    ]);
+    expect(await context.storyMedia.listByAccount(account.id)).toHaveLength(3);
+  });
+
+  test("deleteByAuthor removes one author's rows; deleteByAccount removes all", async () => {
+    const account = makeAccount("Story delete");
+    await context.accounts.create(account);
+
+    const alice1 = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: "run-1",
+      itemId: "a1",
+      author: "alice",
+      mediaType: "image",
+      tempPath: "/data/story-temp/run-1/a1.jpg",
+    });
+    const alice2 = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: "run-1",
+      itemId: "a2",
+      author: "alice",
+      mediaType: "image",
+      tempPath: "/data/story-temp/run-1/a2.jpg",
+    });
+    const bob = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: "run-2",
+      itemId: "b1",
+      author: "bob",
+      mediaType: "video",
+      tempPath: "/data/story-temp/run-2/b1.mp4",
+    });
+    const unknown = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: "run-2",
+      itemId: "u1",
+      author: null,
+      mediaType: "image",
+      tempPath: "/data/story-temp/run-2/u1.jpg",
+    });
+    for (const media of [alice1, alice2, bob, unknown]) {
+      await context.storyMedia.create(media);
+    }
+
+    // deleteByAuthor("alice") removes only alice's rows (returns them).
+    const deletedAlice = await context.storyMedia.deleteByAuthor(account.id, "alice");
+    expect(deletedAlice.map((m) => m.id).sort()).toEqual([alice1.id, alice2.id].sort());
+    expect(await context.storyMedia.listByAccount(account.id)).toHaveLength(2); // bob + unknown
+
+    // deleteByAuthor(null) removes the unknown-author group (`author IS ?`).
+    const deletedUnknown = await context.storyMedia.deleteByAuthor(account.id, null);
+    expect(deletedUnknown.map((m) => m.id)).toEqual([unknown.id]);
+    expect(await context.storyMedia.listByAccount(account.id)).toHaveLength(1); // bob
+
+    // deleteByAccount removes everything that is left.
+    const deletedAll = await context.storyMedia.deleteByAccount(account.id);
+    expect(deletedAll.map((m) => m.id)).toEqual([bob.id]);
+    expect(await context.storyMedia.listByAccount(account.id)).toHaveLength(0);
+  });
+
+  test("the media_type CHECK refuses unknown types", async () => {
+    const account = makeAccount("Story check");
+    await context.accounts.create(account);
+    expect(() =>
+      context.db
+        .query(
+          `INSERT INTO story_media (id, account_id, run_id, item_id, author, media_type, taken_at, temp_path, saved_path, created_at, updated_at)
+           VALUES ('sm_bad', ?, 'run-1', '1', NULL, 'gif', NULL, '/t/1.gif', NULL, ?, ?)`,
+        )
+        .run(account.id, nowIso(), nowIso()),
+    ).toThrow();
+  });
+
+  test("deleteAll removes every row across ALL accounts (startup purge)", async () => {
+    // The startup purge (design D8) must not be account-scoped: it clears the
+    // whole table so no phantom rows outlive the wiped temp folders.
+    const accountA = makeAccount("Story purge A");
+    const accountB = makeAccount("Story purge B");
+    await context.accounts.create(accountA);
+    await context.accounts.create(accountB);
+
+    const rowA = createStoryMedia(generateId(), {
+      accountId: accountA.id,
+      runId: "run-1",
+      itemId: "a1",
+      author: "alice",
+      mediaType: "image",
+      tempPath: "/data/story-temp/run-1/a1.jpg",
+    });
+    const rowB = createStoryMedia(generateId(), {
+      accountId: accountB.id,
+      runId: "run-2",
+      itemId: "b1",
+      author: "bob",
+      mediaType: "video",
+      tempPath: "/data/story-temp/run-2/b1.mp4",
+    });
+    await context.storyMedia.create(rowA);
+    await context.storyMedia.create(rowB);
+
+    const deleted = await context.storyMedia.deleteAll();
+    const deletedIds = new Set(deleted.map((m) => m.id));
+    expect(deletedIds.has(rowA.id)).toBe(true);
+    expect(deletedIds.has(rowB.id)).toBe(true);
+    // Both accounts are empty — deleteAll crossed the account boundary.
+    expect(await context.storyMedia.listByAccount(accountA.id)).toHaveLength(0);
+    expect(await context.storyMedia.listByAccount(accountB.id)).toHaveLength(0);
+  });
+});
+
 describe("unit of work (transactions)", () => {
   test("commits on success", async () => {
     const account = makeAccount("Tx ok");
@@ -783,6 +976,14 @@ describe("account isolation", () => {
     });
     await context.privacyLists.create(list);
     await context.privacyLists.addMembers(list.id, ["ig:99"]);
+    const story = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: "run-cascade",
+      itemId: "1",
+      mediaType: "image",
+      tempPath: "/data/story-temp/run-cascade/1.jpg",
+    });
+    await context.storyMedia.create(story);
 
     // FK RESTRICT: the profile is referenced by entries/items — entries and
     // items cascade away first when the account goes, so deletion succeeds.
@@ -791,6 +992,7 @@ describe("account isolation", () => {
     expect(await context.snapshots.getById(snapshot.id)).toBeNull();
     expect(await context.operations.getById(op.id)).toBeNull();
     expect(await context.privacyLists.getById(list.id)).toBeNull();
+    expect(await context.storyMedia.getById(story.id)).toBeNull();
     // The profile itself is global and survives (other accounts may know it)
     expect(await context.profiles.getById("ig:99")).not.toBeNull();
   });

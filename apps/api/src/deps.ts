@@ -31,9 +31,11 @@ import type {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  StoryMediaRepository,
+  StoryViewingUseCase,
   UpdateAccountUseCase,
 } from "@instaanalyzer/application";
-import type { LocalSessionGuard } from "@instaanalyzer/infrastructure";
+import type { FolderPickerPort, LocalSessionGuard } from "@instaanalyzer/infrastructure";
 
 /**
  * Everything the Elysia application needs, injected explicitly at the
@@ -99,6 +101,24 @@ export interface AppDependencies {
   readonly browser: BrowserSessionPort;
   /** Fast data path: collect the relationship lists from the browser. */
   readonly collectFromBrowser: CollectFromBrowserUseCase;
+
+  // Story viewing (experimental, ADR 0024; spec `story-viewing`).
+  /** Captured story-media metadata (list / save). */
+  readonly storyMedia: StoryMediaRepository;
+  /**
+   * Absolute path of the per-run story temp root (`<dataDir>/story-temp/`).
+   * The serve endpoint validates a row's tempPath resolves under it (path
+   * traversal rejected); the save endpoint copies out of it.
+   */
+  readonly storyTempRoot: string;
+  /** Opt-in gate + per-run consent + orchestration of the agent run. */
+  readonly storyViewing: StoryViewingUseCase;
+  /**
+   * Native "choose folder" dialog for the save flow (design D8). The server
+   * opens the platform dialog so any browser gets a real picker and the saved
+   * path is recorded. Tests inject a fake.
+   */
+  readonly folderPicker: FolderPickerPort;
 
   /** Absolute path of the built dashboard to serve; omit for API-only use. */
   readonly staticDir?: string;

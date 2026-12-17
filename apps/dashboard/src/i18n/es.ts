@@ -255,6 +255,64 @@ export const es: Record<MsgKey, string> = {
   "blocked.emptyStoredBody":
     "Ejecuta «Sincronizar listas» para capturar la página de cuentas bloqueadas, luego elige personas aquí para desbloquear.",
 
+  // Story viewing (experimental — ADR 0024)
+  "nav.storyViewer": "Historias",
+  "story.title": "Visor de historias",
+  "story.intro":
+    "Ve las historias de cuentas seleccionadas sin activar el acuse de recibo de Instagram, y descarga el contenido multimedia. Experimental — bajo tu propio riesgo.",
+  "story.gateTitle": "La visualización de historias está desactivada",
+  "story.gateBody":
+    "Esta es una función experimental. Instagram registra una visualización cada vez que se abre una historia, y no existe un modo incógnito oficial. Esta función bloquea ese registro de visualización — una forma de evasión de la plataforma que Instagram puede detectar. Actívala solo si aceptas el riesgo para la cuenta.",
+  "story.enable": "Activar la visualización de historias",
+  "story.captureTitle": "Capturar historias",
+  "story.captureBody":
+    "Elige personas de tus listas, o añade nombres de usuario a mano. La ejecución abre el visor de historias de cada objetivo en tu navegador visible con el registro de visualización bloqueado, y descarga el contenido multimedia a una carpeta temporal.",
+  "story.targetsLabel": "O añade nombres de usuario a mano",
+  "story.targetsPlaceholder": "usuario (sin @)",
+  "story.targetsAdd": "Añadir",
+  "story.targetsRemove": "Quitar @{name}",
+  "story.view": "Ver historias ({count})",
+  "story.viewing": "Viendo historias…",
+  "story.consentTitle": "Antes de ver historias",
+  "story.consentConfirm": "Entiendo — ver historias",
+  "story.viewerTitle": "Historias capturadas",
+  "story.empty": "Aún no se han capturado historias",
+  "story.emptyBody":
+    "Captura historias arriba, luego deslízalas aquí y guarda lo que quieras conservar.",
+  "story.save": "Guardar",
+  "story.saveAll": "Guardar todo",
+  "story.saveTitle": "Guardar en una carpeta",
+  "story.saveBody":
+    "El contenido multimedia se copia (no se mueve) a la carpeta que elijas. Usa el botón para abrir el selector de carpetas.",
+  "story.chooseFolder": "Elegir carpeta…",
+  "story.pickingFolder": "Abriendo diálogo…",
+  "story.noFolderSelected": "Aún no se ha seleccionado ninguna carpeta",
+  "story.saveFolderLabel": "Carpeta de destino",
+  "story.saveFolderPlaceholder": "/ruta/absoluta/a/la/carpeta",
+  "story.saveConfirm": "Guardar",
+  "story.saved": "Guardado en {path}",
+  "story.saveAllDone": "Se guardaron {saved} de {total} elementos en {path}.",
+  "story.saveAllPartial": "Se guardaron {saved} de {total} elementos ({failed} fallidos).",
+  "story.prev": "Historia anterior",
+  "story.next": "Historia siguiente",
+  "story.counter": "{current} de {total}",
+  "story.byAuthor": "de @{author}",
+  "story.authorLabel": "Autor de la historia",
+  "story.unknownAuthor": "autor desconocido",
+  "story.video": "vídeo",
+  "story.image": "imagen",
+  "story.blockedNote":
+    "Registro de visualización bloqueado por el agente (mejor esfuerzo — no verificado externamente).",
+  "story.delete": "Eliminar",
+  "story.deleteAll": "Eliminar todo",
+  "story.deleteTitle": "Eliminar historias capturadas",
+  "story.deleteSingleBody":
+    "¿Eliminar las {count} historias de @{author}? Esto no se puede deshacer. Las copias guardadas se conservan.",
+  "story.deleteAllBody":
+    "¿Eliminar las {count} historias capturadas? Esto no se puede deshacer. Las copias guardadas se conservan.",
+  "story.deleteConfirm": "Eliminar",
+  "story.deleted": "{count} historias eliminadas.",
+
   // Accounts
   "acc.title": "Cuentas",
   "acc.new": "Añadir cuenta",
@@ -377,6 +435,11 @@ export const es: Record<MsgKey, string> = {
   "set.language": "Idioma",
   "set.lang.en": "English",
   "set.lang.es": "Español",
+  "set.storyViewing": "Visualización de historias (experimental)",
+  "set.storyViewingBody":
+    "Ve historias sin activar el acuse de recibo de Instagram, y descarga el contenido multimedia. Evasión experimental de la plataforma — bajo tu propio riesgo. Desactivado de forma predeterminada; cada ejecución aún pide consentimiento explícito.",
+  "set.storyViewingEnable": "Activar la visualización de historias",
+  "set.storyViewingDisable": "Desactivar la visualización de historias",
   "set.about": "Acerca de",
   "set.version": "Versión",
   "set.schema": "Esquema de base de datos",
