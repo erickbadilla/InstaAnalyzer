@@ -11,7 +11,7 @@
  * directly (no Node driver subprocess), so the Bun runtime is sufficient.
  *
  * Protocol (one JSON object per line):
- *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun", "args": {...} }
+ *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories", "args": {...} }
  *   response: { "id": 1, "result": ... }  or  { "id": 1, "error": { "message": "..." } }
  *
  * Security invariants (spec §10 / §16):
