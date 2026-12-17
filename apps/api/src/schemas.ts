@@ -188,6 +188,8 @@ export type PrivacyListDto = Static<typeof privacyListSchema>;
 export const browserStateSchema = t.Object({
   phase: t.UnionEnum(["closed", "starting", "active", "restricted", "error"]),
   message: t.Union([t.String(), t.Null()]),
+  /** Whether the user is logged in; null when there is no open session. */
+  loggedIn: t.Union([t.Boolean(), t.Null()]),
 });
 export type BrowserStateDto = Static<typeof browserStateSchema>;
 

@@ -31,17 +31,17 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
 
   async launch(accountId: string): Promise<BrowserSessionState> {
     void accountId; // Accepted for interface conformance; the stub holds no session.
-    return { phase: "error", message: this.reason };
+    return { phase: "error", message: this.reason, loggedIn: null };
   }
 
   async close(accountId: string): Promise<BrowserSessionState> {
     void accountId;
-    return { phase: "closed", message: this.reason };
+    return { phase: "closed", message: this.reason, loggedIn: null };
   }
 
   async inspect(accountId: string): Promise<BrowserSessionState> {
     void accountId;
-    return { phase: "closed", message: this.reason };
+    return { phase: "closed", message: this.reason, loggedIn: null };
   }
 
   async collectRelationships(

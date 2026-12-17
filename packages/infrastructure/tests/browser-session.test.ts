@@ -105,11 +105,15 @@ describe("UnavailableBrowserSession", () => {
     const state = await session.launch("acc");
     expect(state.phase).toBe("error");
     expect(state.message).toBeTruthy();
+    // No session exists, so there is no login state — distinct from "not logged in".
+    expect(state.loggedIn).toBeNull();
   });
 
   test("close and inspect report closed", async () => {
     expect((await session.close("acc")).phase).toBe("closed");
+    expect((await session.close("acc")).loggedIn).toBeNull();
     expect((await session.inspect("acc")).phase).toBe("closed");
+    expect((await session.inspect("acc")).loggedIn).toBeNull();
   });
 
   test("deleteProfile is a safe no-op and dispose does not throw", async () => {
@@ -186,11 +190,13 @@ if (chromiumInstalled) {
     let session: PlaywrightBrowserSession;
     let homeFixtureUrl: string = "";
     let checkpointFixtureUrl: string = "";
+    let loginFixtureUrl: string = "";
 
     beforeAll(async () => {
       root = await mkdtemp(join(tmpdir(), "igpm-browser-test-"));
       const homePath = join(root, "home.html");
       const checkpointPath = join(root, "checkpoint.html");
+      const loginPath = join(root, "login.html");
       await writeFile(
         homePath,
         "<!doctype html><html><head><title>Fixture Home</title></head><body><h1>hello fixture</h1></body></html>",
@@ -201,8 +207,15 @@ if (chromiumInstalled) {
         checkpointPath,
         "<!doctype html><html><head><title>Challenge</title></head><body><p>We've detected unusual activity. Confirm it's you.</p></body></html>",
       );
+      // The file name carries the login marker the agent's LOGIN_URL_RE
+      // matches (the same signal the runs use for `not_logged_in`).
+      await writeFile(
+        loginPath,
+        "<!doctype html><html><head><title>Login</title></head><body><p>Log in</p></body></html>",
+      );
       homeFixtureUrl = `file://${homePath}`;
       checkpointFixtureUrl = `file://${checkpointPath}`;
+      loginFixtureUrl = `file://${loginPath}`;
       session = new PlaywrightBrowserSession({
         profilesDir: join(root, "profiles"),
         startUrl: homeFixtureUrl,
@@ -232,6 +245,46 @@ if (chromiumInstalled) {
     test("inspect reflects the open session", async () => {
       const state = await session.inspect("acc-a");
       expect(state.phase).toBe("active");
+    });
+
+    test("a session on the login fixture reports not logged in", async () => {
+      // The login-state signal (design decision 2): the agent's LOGIN_URL_RE
+      // against the URL it already reads — no navigation, no page interaction.
+      const loginSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-login-state"),
+        startUrl: loginFixtureUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+      });
+      try {
+        const launched = await loginSession.launch("acc-login");
+        expect(launched.phase).toBe("active");
+        expect(launched.loggedIn).toBe(false);
+        const inspected = await loginSession.inspect("acc-login");
+        expect(inspected.phase).toBe("active");
+        expect(inspected.loggedIn).toBe(false);
+      } finally {
+        await loginSession.dispose();
+      }
+    });
+
+    test("a session on a non-login page reports logged in", async () => {
+      const launched = await session.launch("acc-loginstate");
+      expect(launched.phase).toBe("active");
+      expect(launched.loggedIn).toBe(true);
+      const inspected = await session.inspect("acc-loginstate");
+      expect(inspected.phase).toBe("active");
+      expect(inspected.loggedIn).toBe(true);
+      await session.close("acc-loginstate");
+    });
+
+    test("no open session reports no login state, distinct from not logged in", async () => {
+      const inspected = await session.inspect("acc-never-launched");
+      expect(inspected.phase).toBe("closed");
+      expect(inspected.loggedIn).toBeNull();
+      const closed = await session.close("acc-never-launched");
+      expect(closed.phase).toBe("closed");
+      expect(closed.loggedIn).toBeNull();
     });
 
     test("launch is idempotent for an already-open session", async () => {

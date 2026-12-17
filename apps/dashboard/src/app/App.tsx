@@ -5,6 +5,7 @@ import { getSessionToken, SESSION_EXPIRED_EVENT } from "../lib/api";
 import { isViewName } from "../lib/types";
 import { AppLayout } from "../components/layout";
 import { ToastHost } from "../components/ui";
+import { BrowserGateDialog } from "../components/browser-gate";
 import { useRoute } from "./router";
 import { useUiStore, resolveTheme } from "../state/ui-store";
 import { SessionGate } from "../screens/SessionGate";
@@ -83,6 +84,10 @@ export function App() {
         <RouteSwitch />
       </AppLayout>
       <ToastHost />
+      {/* The browser gate: the one prompt every browser-dependent action
+          passes through (design decision 1 — mounted once, survives
+          navigation). */}
+      <BrowserGateDialog />
     </QueryClientProvider>
   );
 }

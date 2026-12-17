@@ -6,6 +6,12 @@ export interface AgentSessionReport {
   url: string | null;
   title: string | null;
   looksRestricted: boolean;
+  /**
+   * Whether the current page is Instagram's login page (the agent's
+   * `LOGIN_URL_RE` against the URL it already reads — the same signal the
+   * runs use to report `not_logged_in`). Only meaningful when `active`.
+   */
+  onLoginPage: boolean;
 }
 
 /** Result of the agent's `probe` method. */

@@ -226,12 +226,16 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         url: this.options.startUrl ?? DEFAULT_START_URL,
         timeoutMs: this.options.launchTimeoutMs ?? 60_000,
       });
-      if (!report.active) return { phase: "closed", message: null };
+      if (!report.active) return { phase: "closed", message: null, loggedIn: null };
+      // The login-state signal: the session is logged in unless the agent
+      // sees the Instagram login page (design decision 2 — the same URL
+      // signal the runs use for `not_logged_in`; no navigation involved).
+      const loggedIn = !report.onLoginPage;
       return report.looksRestricted
-        ? { phase: "restricted", message: RESTRICTION_MESSAGE }
-        : { phase: "active", message: null };
+        ? { phase: "restricted", message: RESTRICTION_MESSAGE, loggedIn }
+        : { phase: "active", message: null, loggedIn };
     } catch (error) {
-      return { phase: "error", message: safeMessage(error) };
+      return { phase: "error", message: safeMessage(error), loggedIn: null };
     }
   }
 
@@ -244,22 +248,24 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         // The agent died mid-request — the session is closed either way.
       }
     }
-    return { phase: "closed", message: null };
+    return { phase: "closed", message: null, loggedIn: null };
   }
 
   async inspect(accountId: string): Promise<BrowserSessionState> {
     const broker = this.broker;
-    if (!broker || !broker.isAlive) return { phase: "closed", message: null };
+    if (!broker || !broker.isAlive) return { phase: "closed", message: null, loggedIn: null };
     try {
       const report = await broker.request<AgentSessionReport>("inspect", { accountId });
-      if (!report.active) return { phase: "closed", message: null };
+      if (!report.active) return { phase: "closed", message: null, loggedIn: null };
+      const loggedIn = !report.onLoginPage;
       return report.looksRestricted
-        ? { phase: "restricted", message: RESTRICTION_MESSAGE }
-        : { phase: "active", message: null };
+        ? { phase: "restricted", message: RESTRICTION_MESSAGE, loggedIn }
+        : { phase: "active", message: null, loggedIn };
     } catch {
       return {
         phase: "error",
         message: "The browser agent stopped unexpectedly. Start the session again.",
+        loggedIn: null,
       };
     }
   }

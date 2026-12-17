@@ -367,6 +367,19 @@ export const en = {
   "brw.collect.countsOf":
     "{followers} of {followersTotal} followers · {following} of {followingTotal} following",
 
+  // Browser gate (the pre-action prompt: open the browser, log in, continue)
+  "brw.gate.title": "Browser session required",
+  "brw.gate.body":
+    "This action runs in your visible browser session. Open it and log in at the window — the action continues automatically once the session is ready.",
+  "brw.gate.open": "Open browser",
+  "brw.gate.opening": "Opening…",
+  "brw.gate.starting": "Starting the browser session…",
+  "brw.gate.loginRequired":
+    "Log in at the open browser window — the action continues automatically once you are logged in.",
+  "brw.gate.restricted":
+    "Instagram is showing a security challenge. Resolve it in the open browser window — the action continues automatically once the session is active again.",
+  "brw.gate.noAccount": "Add an account first — the browser session belongs to an account.",
+
   // Snapshots
   "snap.title": "Snapshots",
   "snap.compare": "Compare",

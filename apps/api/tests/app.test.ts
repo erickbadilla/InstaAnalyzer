@@ -1316,6 +1316,8 @@ describe("browser sessions", () => {
     );
     expect(body.phase).toBe("closed");
     expect(typeof body.message).toBe("string");
+    // No open session → no login state (distinct from "not logged in").
+    expect(body.loggedIn).toBeNull();
   });
 
   test("launch is unavailable in this build (503, stable code)", async () => {

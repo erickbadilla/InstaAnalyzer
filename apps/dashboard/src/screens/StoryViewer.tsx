@@ -12,6 +12,7 @@ import {
   useStoryViewingOptIn,
 } from "../lib/queries";
 import { useT } from "../lib/use-t";
+import { useRequireBrowser } from "../lib/use-require-browser";
 import { useUiStore } from "../state/ui-store";
 import { ProfilePicker, type MemberDisplay } from "../components/profile-picker";
 import {
@@ -149,6 +150,7 @@ export function StoryViewer() {
 
   const prepare = usePrepareStoryViewing();
   const execute = useExecuteStoryViewing();
+  const { requireBrowser } = useRequireBrowser();
   const [prepared, setPrepared] = useState<Awaited<ReturnType<typeof prepare.mutateAsync>> | null>(
     null,
   );
@@ -168,6 +170,11 @@ export function StoryViewer() {
 
   const confirmExecute = async () => {
     if (prepared === null || activeAccountId === null) return;
+    // The browser gate (design decision 8): the session must be open and
+    // logged in before the story-viewing run starts. Prepare opens no
+    // browser, so it stays ungated.
+    const ok = await requireBrowser("story-view");
+    if (!ok) return;
     try {
       const result = await execute.mutateAsync({
         accountId: activeAccountId,

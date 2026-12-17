@@ -369,6 +369,19 @@ export const es: Record<MsgKey, string> = {
   "brw.collect.countsOf":
     "{followers} de {followersTotal} seguidores · {following} de {followingTotal} seguidos",
 
+  // Puerta del navegador (aviso previo a la acción: abre el navegador, inicia sesión, continúa)
+  "brw.gate.title": "Se requiere la sesión del navegador",
+  "brw.gate.body":
+    "Esta acción se ejecuta en tu sesión visible del navegador. Ábrela e inicia sesión en la ventana — la acción continúa automáticamente cuando la sesión esté lista.",
+  "brw.gate.open": "Abrir navegador",
+  "brw.gate.opening": "Abriendo…",
+  "brw.gate.starting": "Iniciando la sesión del navegador…",
+  "brw.gate.loginRequired":
+    "Inicia sesión en la ventana del navegador abierta — la acción continúa automáticamente cuando hayas iniciado sesión.",
+  "brw.gate.restricted":
+    "Instagram está mostrando un desafío de seguridad. Resuélvelo en la ventana del navegador abierta — la acción continúa automáticamente cuando la sesión vuelva a estar activa.",
+  "brw.gate.noAccount": "Añade primero una cuenta — la sesión del navegador pertenece a una cuenta.",
+
   // Snapshots
   "snap.title": "Instantáneas",
   "snap.compare": "Comparar",

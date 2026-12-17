@@ -154,6 +154,13 @@ stateDiagram-v2
 The five phases are the adapter's report; _what happens next_ is always the user's decision in the
 visible window. The app never retries a restricted state (ADR 0010).
 
+The session state also reports **login state** (`loggedIn: boolean | null`): the agent's `describe()`
+tests the current URL against `LOGIN_URL_RE` (the same signal the runs use to report `not_logged_in`)
+— no navigation, no DOM scraping, no credential access. `null` means no open session (distinct from
+"not logged in"). The dashboard's **browser gate** uses it to decide whether to prompt before a
+browser-dependent action (requirement: spec `dashboard` — Browser gate prompt; change
+`browser-gate-prompt`, archived 2026-12-17).
+
 ## Data model
 
 ```mermaid

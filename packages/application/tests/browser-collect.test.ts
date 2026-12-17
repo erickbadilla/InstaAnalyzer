@@ -40,13 +40,13 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
   ) {}
 
   async launch(): Promise<BrowserSessionState> {
-    return { phase: "active", message: null };
+    return { phase: "active", message: null, loggedIn: true };
   }
   async close(): Promise<BrowserSessionState> {
-    return { phase: "closed", message: null };
+    return { phase: "closed", message: null, loggedIn: null };
   }
   async inspect(): Promise<BrowserSessionState> {
-    return { phase: "active", message: null };
+    return { phase: "active", message: null, loggedIn: true };
   }
   async deleteProfile(): Promise<void> {}
   async dispose(): Promise<void> {}
