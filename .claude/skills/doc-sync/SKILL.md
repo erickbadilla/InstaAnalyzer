@@ -1,6 +1,6 @@
 ---
 name: doc-sync
-description: Sync project docs with what the code now does. Use after completing any feature, architectural decision, security change, browser-automation work, or `openspec archive` — it maps the change to the right documents (openspec/specs/, docs/adr/, docs/security/, docs/feasibility/, docs/architecture/, the playwright-agent.mjs file header, the CLAUDE.md module-status table, docs/README.md), decides update-vs-new, and verifies the docs agree with each other and with the code.
+description: Sync project docs with what the code now does. Use after completing any feature, architectural decision, security change, browser-automation work, or `openspec archive` — it maps the change to the right documents (openspec/specs/, docs/adr/, docs/security/, docs/feasibility/, docs/architecture/, the playwright-agent.mjs file header, the CLAUDE.md module-status table, docs/README.md, the root README.md), decides update-vs-new, and verifies the docs agree with each other and with the code.
 ---
 
 # Doc sync — keep the documentation consistent with the change
@@ -27,6 +27,7 @@ change often hits several classes.
 | New gotcha, new entry point/tool | `CLAUDE.md` |
 | Module implemented / pending / removed | **CLAUDE.md module-status table** — pending rows link their `openspec/changes/<name>/` |
 | New doc home, new capability spec, new workflow surface | `docs/README.md` (the index) |
+| User-visible feature scope, install/commands, security summary, volatile counts (tests, ADRs) | Root `README.md` — feature list ↔ CLAUDE.md module-status table; ADR count ↔ `docs/adr/README.md` index; commands ↔ `apps/cli/src/index.ts` |
 | Internal refactor that changes no decision, boundary, or behavior | **No docs** — fix code and tests only |
 
 When a topic already exists in a document, **amend it in place**; create a new
@@ -57,6 +58,7 @@ document only for a genuinely new decision (ADR) or an unbounded, growing topic
 - [ ] ADR index rows ↔ ADR file statuses/titles match.
 - [ ] No document contradicts another (read the touched sections side by side, esp. the story-privacy / close-friends specs vs ADR 0013/0014/0015 vs the security review).
 - [ ] CLAUDE.md module-status table ↔ `openspec/specs/` + `bunx openspec list --changes` agree (pending rows link their change).
+- [ ] Root `README.md` ↔ CLAUDE.md module-status table ↔ ADR index agree (feature list, ADR count, commands, test count).
 - [ ] `bunx openspec validate --all --strict` passes.
 - [ ] The frozen `docs/spec.md` was not edited.
 - [ ] All numbers in §3 grep identically across docs and code.
