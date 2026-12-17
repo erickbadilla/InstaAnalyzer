@@ -4,12 +4,12 @@ A **local-first** tool for Instagram follower analytics and privacy. Bring in yo
 data the fast way — the app reads your followers and following lists directly from a visible browser
 you log into yourself, in minutes — then analyze
 who follows whom — including follower movement since your last check — and prepare batch unfollows,
-follower removals, story exclusions, story inclusions, and Close Friends lists.
+follower removals, blocks, story exclusions, story inclusions, and Close Friends lists.
 
 The visible browser can also **perform** the actions you prepare — unfollow, remove-follower, story
-hiding, story inclusion, and Close Friends reconciliation — when you explicitly start the run: one
-change at a time, at a human pace, every click visible in your own window, each action checked after
-it happens, and the run stops the moment Instagram shows a security challenge. Story inclusion works
+hiding, story inclusion, Close Friends reconciliation, and block/unblock — when you explicitly start
+the run: one change at a time, at a human pace, every click visible in your own window, each action
+checked after it happens, and the run stops the moment Instagram shows a security challenge. Story inclusion works
 through Instagram's own "Hide story from" settings page: the run hides every follower from your
 stories and un-hides the people in your inclusion list, so the result applies to all future stories
 (only followers can be included this way; large lists finish in resumable passes). You decide per
@@ -26,12 +26,18 @@ never sees or touches them.
   and people not following back, with search, filters, paging, snapshot comparison, and follower
   movement (who was gained or lost since your last check).
 - **Batch management** — select individuals or whole views, prepare unfollow / remove-follower /
-  story-privacy operations, confirm explicitly, and track them through a persistent,
+  story-privacy / block-unblock operations, confirm explicitly, and track them through a persistent,
   resumable operation history with honest verification levels — done by you in the browser, or by a
   supervised run you start and can stop.
 - **Saved privacy groups** — reusable story exclusion / inclusion / Close Friends lists.
+- **Silent story viewing (experimental)** — opt-in, per-run-consented runs view selected accounts'
+  stories in your visible browser with the view-record blocked by the agent, and download the media
+  to a temp folder so you can save what you want to a folder of your choice. Captured media never
+  outlives the session — saved copies are yours. The block is reported as the agent's best effort,
+  never as a confirmed "view not recorded".
 - **Visible browser sessions** — a per-account, visible Chromium you control; the app reads your
-  relationship data from it, tracks session state (active / restricted / error), reports — never
+  relationship data from it, tracks session state (active / restricted / error), prompts you to open
+  it and log in before any action that needs it, reports — never
   resolves — Instagram challenges, performs prepared actions only with your explicit per-run
   consent, and deletes the profile when you delete the account.
 - **Your data, end to end** — one SQLite file in a conventional, locked-down data directory; export
@@ -98,8 +104,9 @@ diagnostics for executable startup failures).
 ## Getting your data into the app
 
 On the Browser screen, open a session, log in to Instagram at the window that opens, then press
-"Fetch followers & following" — the app reads both lists in minutes and stores a new snapshot.
-This browser collection is the only way new data enters the app (ADR 0017).
+"Fetch followers & following" — the app reads your followers, following, and blocked lists in
+minutes and stores a new snapshot. This browser collection is the only way new data enters the app
+(ADR 0017).
 
 ## Where your data lives
 
@@ -178,7 +185,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (340 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (626 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
@@ -187,8 +194,9 @@ The full gate: `bun install && bun run typecheck && bun run lint && bun test && 
 ### CI & releases
 
 - **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every PR:
-  install → typecheck → lint → unit tests (backend + frontend) → dashboard build. Enable branch
-  protection on `main` requiring the **Unit tests (backend + frontend)** check to gate merges.
+  install → typecheck → lint → secret & PII scan → unit tests (backend + frontend) → dashboard
+  build, plus native Windows and Linux executable smoke tests. Enable branch protection on `main`
+  requiring the **Unit tests (backend + frontend)** check to gate merges.
 - **Releases** ([.github/workflows/release.yml](.github/workflows/release.yml)) publish single-file
   executables to the repo on `v*` tag push (`git tag v0.1.0 && git push origin v0.1.0`) — see
   [Production build](#production-build) for the artifact layout.
@@ -221,11 +229,12 @@ packages/shared    Ids and time helpers
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 23 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 24 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
   operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
   the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
-  license (ADR 0021), the removal of post audience (ADR 0022), and block/unblock (ADR 0023).
+  license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023), and
+  experimental silent story viewing (ADR 0024).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 
