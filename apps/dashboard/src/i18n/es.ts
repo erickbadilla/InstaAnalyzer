@@ -67,6 +67,7 @@ export const es: Record<MsgKey, string> = {
 
   // Relationships
   "rel.title": "Relaciones",
+  "rel.fetchButton": "Obtener seguidores y seguidos",
   "rel.viewLabel": "Vista de relaciones",
   "rel.view.followers": "Seguidores",
   "rel.view.following": "Seguidos",
@@ -350,7 +351,7 @@ export const es: Record<MsgKey, string> = {
   "brw.collect.title": "Actualización rápida de datos",
   "brw.collect.intro":
     "La aplicación lee tus listas de seguidores y seguidos directamente de este navegador: en minutos. La ventana permanece visible todo el tiempo; nada se oculta.",
-  "brw.collect.button": "Obtener seguidores y seguidos",
+  "brw.collect.button": "Obtener seguidores, seguidos y bloqueados",
   "brw.collect.refetch": "Volver a obtener (nueva instantánea)",
   "brw.collect.requiresLogin":
     "Primero inicia la sesión e inicia sesión en la ventana abierta, y luego obtén los datos.",
@@ -365,9 +366,9 @@ export const es: Record<MsgKey, string> = {
   "brw.collect.state.not_logged_in": "Sin sesión iniciada",
   "brw.collect.state.restricted": "Desafío de Instagram",
   "brw.collect.state.error": "Fallido",
-  "brw.collect.counts": "{followers} seguidores · {following} seguidos",
+  "brw.collect.counts": "{followers} seguidores · {following} seguidos · {blocked} bloqueados hasta ahora",
   "brw.collect.countsOf":
-    "{followers} de {followersTotal} seguidores · {following} de {followingTotal} seguidos",
+    "{followers} de {followersTotal} seguidores · {following} de {followingTotal} seguidos · {blocked} bloqueados hasta ahora",
 
   // Puerta del navegador (aviso previo a la acción: abre el navegador, inicia sesión, continúa)
   "brw.gate.title": "Se requiere la sesión del navegador",

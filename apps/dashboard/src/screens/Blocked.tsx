@@ -10,6 +10,7 @@ import {
 } from "../lib/queries";
 import { useOperationFlow } from "../lib/use-operation-flow";
 import { useT } from "../lib/use-t";
+import { useRequireBrowser } from "../lib/use-require-browser";
 import { formatDateTime, instagramProfileUrl, usernameInitials } from "../lib/format";
 import { useUiStore } from "../state/ui-store";
 import { ProfilePicker } from "../components/profile-picker";
@@ -56,6 +57,7 @@ export function Blocked() {
   const collectStatus = useCollectStatus(activeAccountId, collect.isPending).data ?? null;
   const capabilities = useCapabilities();
   const flow = useOperationFlow();
+  const { requireBrowser } = useRequireBrowser();
 
   // Block selection: picked profile ids + free-text username chips.
   const [pickedIds, setPickedIds] = useState<string[]>([]);
@@ -135,7 +137,13 @@ export function Blocked() {
           <Button
             variant="primary"
             disabled={collect.isPending}
-            onClick={() => collect.mutate({ accountId: activeAccountId, force: true })}
+            onClick={async () => {
+              // The browser gate (same hook + reason as the Browser screen):
+              // a not-ready session shows the gate prompt instead of a raw error.
+              const ok = await requireBrowser("collect");
+              if (!ok) return;
+              collect.mutate({ accountId: activeAccountId, force: true });
+            }}
           >
             {collect.isPending
               ? t("blocked.syncing")

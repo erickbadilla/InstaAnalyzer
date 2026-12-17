@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
 import { Blocked } from "../src/screens/Blocked";
+import { BrowserGateDialog } from "../src/components/browser-gate";
+import { useBrowserGateStore } from "../src/state/browser-gate-store";
 import { useUiStore } from "../src/state/ui-store";
 
 /**
@@ -110,6 +112,13 @@ const preparedOp = {
   updatedAt: NOW,
 };
 
+/** The browser session state the gate's fresh check reads. Mutable per test. */
+let browserState: { phase: string; message: string | null; loggedIn: boolean | null } = {
+  phase: "active",
+  message: null,
+  loggedIn: true,
+};
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -153,8 +162,9 @@ function installFetchMock(handler: (url: URL, method: string, body: unknown) => 
 function route(url: URL, method: string): Response {
   const p = url.pathname;
   if (method === "GET" && p === "/api/browser/state") {
-    // The browser gate passes through silently (active + logged in).
-    return json(200, { phase: "active", message: null, loggedIn: true });
+    // The browser gate passes through silently for an active + logged-in
+    // session; a test can flip `browserState` to exercise the gate prompt.
+    return json(200, browserState);
   }
   if (method === "GET" && p === "/api/snapshots") return json(200, [snapshot]);
   if (method === "GET" && p === "/api/browser/capabilities") return json(200, CAPABILITIES);
@@ -241,12 +251,16 @@ let restoreFetch: (() => void) | null = null;
 beforeEach(() => {
   useUiStore.getState().setActiveAccount("acc-1");
   blockedRows = [DEFAULT_BLOCKED_ROWS[0]!];
+  browserState = { phase: "active", message: null, loggedIn: true };
+  // The gate store is module-level: start each test with no pending prompt.
+  useBrowserGateStore.setState({ reason: null, pending: null, launchedByGate: false });
   window.location.hash = "";
 });
 
 afterEach(() => {
   restoreFetch?.();
   restoreFetch = null;
+  useBrowserGateStore.setState({ reason: null, pending: null, launchedByGate: false });
   useUiStore.getState().setActiveAccount(null);
   cleanup();
 });
@@ -396,6 +410,33 @@ test("sync button forces a full collect (the third channel included)", async () 
   );
   expect(collect).toBeDefined();
   expect(collect!.body).toEqual({ accountId: "acc-1", force: true });
+});
+
+test("sync button: a closed session shows the gate prompt and fires no collect", async () => {
+  browserState = { phase: "closed", message: null, loggedIn: null };
+  const { calls, restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  renderWithClient(
+    <>
+      <Blocked />
+      <BrowserGateDialog />
+    </>,
+  );
+  await screen.findByText("@carol");
+
+  fireEvent.click(screen.getByRole("button", { name: /sync lists/i }));
+
+  // The gate prompt shows instead of a raw error…
+  expect(await screen.findByText(/browser session required/i)).toBeTruthy();
+
+  // …and no collect POST fires while the session is not ready.
+  expect(
+    calls.some((c) => c.method === "POST" && c.url === "/api/browser/collect"),
+  ).toBe(false);
+
+  // Cancel the prompt so the pending gate settles before cleanup.
+  fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
 });
 
 test("block card: the picker's search filters the pool it queries", async () => {

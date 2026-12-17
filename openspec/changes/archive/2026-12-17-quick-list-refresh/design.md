@@ -16,7 +16,8 @@ the gate. This change is dashboard-only — no API, agent, use-case, or database
 - One collect path, reused everywhere: every fetch control triggers the existing full collect.
 - The Relationships screen can refresh its data in place, gated like every other
   browser-dependent action.
-- Collect labels stop understating what they fetch.
+- Collect labels reflect the data in context: the Browser primary control names all three
+  lists; the Relationships refresh names its screen's relationship data.
 
 **Non-Goals:**
 
@@ -47,17 +48,24 @@ the Browser screen's progress idiom. The mutation's existing `onSuccess` already
 completion — no extra wiring. The button is gated via `useRequireBrowser("collect")` before
 the mutation fires, exactly as `Browser.tsx`'s `startCollect` does.
 
-### 3. Label wording (single source of truth)
+### 3. Label wording (per-screen)
 
-Update the existing `brw.collect.button` string and reuse that one key for both the Browser
-and Relationships controls so the wording cannot drift:
+The Browser screen's primary collect control keeps `brw.collect.button`, naming all the lists
+the full collect fetches:
 
 - EN: `Fetch followers, following & blocked`
 - ES: `Obtener seguidores, seguidos y bloqueados`
 
-The Browser button's secondary `brw.collect.refetch` state ("Re-fetch (new snapshot)") is
-neutral — it does not understate — and stays as-is. The Blocked screen's "Sync lists (incl.
-blocked)" label is already accurate and stays.
+The Relationships in-place refresh is labeled for the data its screen presents (the relationship
+views), via a dedicated `rel.fetchButton` key:
+
+- EN: `Fetch followers & following`
+- ES: `Obtener seguidores y seguidos`
+
+The Relationships refresh still runs the full collect — the blocked list it captures is managed
+on the Blocked screen — but its label reflects the screen's data rather than the background
+fetch. The Browser button's secondary `brw.collect.refetch` state ("Re-fetch (new snapshot)")
+stays as-is, and the Blocked screen's "Sync lists (incl. blocked)" label is already accurate.
 
 ### 4. Blocked sync goes through the gate
 
@@ -84,8 +92,10 @@ label. One-line change; low risk.
   is sufficient.
 - **Gating the Blocked sync changes its failure mode** → intended: the gate prompt replaces a
   raw error. The gate is the established pattern for every browser-dependent action.
-- **Label reuse across screens** → sharing one i18n key keeps wording consistent; the `brw.`
-  prefix on a Relationships control is a minor naming wart accepted to avoid a duplicate key.
+- **Relationships label omits blocked** → the Relationships refresh runs the full collect
+  (including blocked), but its label names only the relationship data its screen presents.
+  Accepted: the label reflects the screen's data; the blocked list is managed on the Blocked
+  screen (which has its own sync control).
 
 ## Migration Plan
 
