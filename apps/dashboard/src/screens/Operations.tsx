@@ -14,6 +14,8 @@ import {
   useReportResults,
 } from "../lib/queries";
 import { useT } from "../lib/use-t";
+import { capabilityFor } from "../lib/capabilities";
+import { useRequireBrowser } from "../lib/use-require-browser";
 import { formatDateTime, initials, instagramProfileUrl } from "../lib/format";
 import type { OperationStatus, OperationType, VerificationStatus } from "../lib/types";
 import { OPERATION_STATUSES, OPERATION_TYPES } from "../lib/types";
@@ -210,50 +212,6 @@ function OperationsList() {
   );
 }
 
-type Capability = { supported: boolean; mode: string; description: string };
-
-/**
- * The capability descriptor for an operation type, or `null` for
- * non-executable types. Story *inclusion* maps to `showStoryToSelection`:
- * the agent performs it on the same "Hide story from" page as hiding
- * (reconciling the whole list against the inclusion whitelist). Close
- * *friends* maps to `applyCloseFriendsSelection`: a whole-list
- * reconciliation on the Close Friends page (ADR 0015).
- */
-function capabilityFor(
-  type: OperationType,
-  caps: {
-    unfollow: Capability;
-    removeFollower: Capability;
-    hideStoryFromSelection: Capability;
-    showStoryToSelection: Capability;
-    applyCloseFriendsSelection: Capability;
-    blockAccount: Capability;
-    unblockAccount: Capability;
-  },
-): Capability | null {
-  switch (type) {
-    case "UNFOLLOW_ACCOUNT":
-      return caps.unfollow;
-    case "REMOVE_FOLLOWER":
-      return caps.removeFollower;
-    case "HIDE_STORY_FROM_ACCOUNT":
-    case "HIDE_STORY_FROM_SELECTION":
-      return caps.hideStoryFromSelection;
-    case "SHOW_STORY_TO_ACCOUNT":
-    case "SHOW_STORY_TO_SELECTION":
-      return caps.showStoryToSelection;
-    case "APPLY_CLOSE_FRIENDS_SELECTION":
-      return caps.applyCloseFriendsSelection;
-    case "BLOCK_ACCOUNT":
-      return caps.blockAccount;
-    case "UNBLOCK_ACCOUNT":
-      return caps.unblockAccount;
-    default:
-      return null;
-  }
-}
-
 /**
  * The consent-time diff of a Close Friends apply (ADR 0015 point 4): the
  * prepare step records the selection against the export's point-in-time
@@ -326,6 +284,7 @@ function OperationDetail({ id }: { id: string }) {
   const execute = useExecuteOperation();
   const stopRun = useCancelOperationRun();
   const capabilities = useCapabilities();
+  const { requireBrowser } = useRequireBrowser();
 
   const op = detail.data?.operation;
   const items = detail.data?.items ?? [];
@@ -543,6 +502,12 @@ function OperationDetail({ id }: { id: string }) {
                     disabled={execute.isPending || activeAccountId === null}
                     onClick={async () => {
                       if (activeAccountId === null) return;
+                      // The browser gate (design decision 8): the session
+                      // must be open and logged in before the run starts.
+                      // This button only exists for supervised operations,
+                      // so the gate always applies here.
+                      const ok = await requireBrowser("operation-execute");
+                      if (!ok) return;
                       try {
                         await execute.mutateAsync({ id, activeAccountId });
                       } catch (error) {

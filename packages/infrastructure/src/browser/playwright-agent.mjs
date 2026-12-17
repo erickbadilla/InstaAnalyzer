@@ -440,11 +440,19 @@ async function describe(session) {
       url: url || null,
       title,
       looksRestricted: detectRestriction(url, body),
+      // The SAME login-page signal the runs use to report `not_logged_in`
+      // (LOGIN_URL_RE against the current URL — already read here, so no
+      // extra navigation, no DOM scraping, no credential access). The
+      // session state surfaces it as `loggedIn` for the dashboard's browser
+      // gate; a null URL (mid-navigation) tests false, like the formula.
+      onLoginPage: LOGIN_URL_RE.test(url || ""),
     };
   } catch {
     // The page may be mid-navigation or crashed. Report active but not
     // restricted — with a visible window, the user has the final word.
-    return { active: true, url: null, title: null, looksRestricted: false };
+    // The URL is unavailable, so the login-page test is false (as it would
+    // be for a null URL).
+    return { active: true, url: null, title: null, looksRestricted: false, onLoginPage: false };
   }
 }
 

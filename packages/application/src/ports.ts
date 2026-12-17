@@ -253,6 +253,13 @@ export interface BrowserSessionState {
   phase: BrowserSessionPhase;
   /** Set when the phase is "restricted" or "error" — always non-sensitive. */
   message: string | null;
+  /**
+   * Whether the user is logged in, derived from the agent's login-page URL
+   * signal (no navigation, no page interaction, no credential access).
+   * `null` when there is no open session (or the runtime cannot tell) —
+   * distinct from `false` ("not logged in").
+   */
+  loggedIn: boolean | null;
 }
 
 /**

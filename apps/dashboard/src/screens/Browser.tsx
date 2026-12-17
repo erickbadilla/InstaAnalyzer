@@ -9,6 +9,7 @@ import {
   useLaunchBrowser,
 } from "../lib/queries";
 import { useT } from "../lib/use-t";
+import { useRequireBrowser } from "../lib/use-require-browser";
 import type { MsgKey } from "../i18n";
 import { useUiStore } from "../state/ui-store";
 import { ApiError } from "../lib/api";
@@ -42,6 +43,7 @@ export function Browser() {
 
   const phase = state.data?.phase ?? "closed";
   const message = state.data?.message ?? null;
+  const { requireBrowser } = useRequireBrowser();
 
   const actionError = launch.error ?? close.error;
   const actionMessage =
@@ -70,8 +72,14 @@ export function Browser() {
   const collectMessage =
     collectError instanceof ApiError ? collectError.message : (collectError?.message ?? null);
 
-  const startCollect = () => {
+  const startCollect = async () => {
     if (accountId === null) return;
+    // The browser gate (design decision 8): the collection runs inside the
+    // account's logged-in session — the gate replaces the old
+    // disabled-when-inactive pattern (the prompt opens the session and the
+    // collection starts automatically once it is ready).
+    const ok = await requireBrowser("collect");
+    if (!ok) return;
     collect.mutate({ accountId, force: true });
   };
 
@@ -195,7 +203,7 @@ export function Browser() {
         <div className="row" style={{ marginTop: 8 }}>
           <Button
             variant="primary"
-            disabled={accountId === null || phase !== "active" || collectRunning}
+            disabled={accountId === null || collectRunning}
             onClick={startCollect}
           >
             {collect.data ? t("brw.collect.refetch") : t("brw.collect.button")}

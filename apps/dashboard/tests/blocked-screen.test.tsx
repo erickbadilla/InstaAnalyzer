@@ -152,6 +152,10 @@ function installFetchMock(handler: (url: URL, method: string, body: unknown) => 
 /** The routes every test in this file needs (all for account "acc-1"). */
 function route(url: URL, method: string): Response {
   const p = url.pathname;
+  if (method === "GET" && p === "/api/browser/state") {
+    // The browser gate passes through silently (active + logged in).
+    return json(200, { phase: "active", message: null, loggedIn: true });
+  }
   if (method === "GET" && p === "/api/snapshots") return json(200, [snapshot]);
   if (method === "GET" && p === "/api/browser/capabilities") return json(200, CAPABILITIES);
   if (method === "GET" && p === "/api/relationships/followers") {

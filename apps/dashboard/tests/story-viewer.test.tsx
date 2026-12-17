@@ -212,6 +212,10 @@ function installFetchMock(handler: (url: URL, method: string, body: unknown) => 
 /** The routes every test in this file needs (all for account "acc-1"). */
 function route(url: URL, method: string, body: unknown): Response {
   const p = url.pathname;
+  if (method === "GET" && p === "/api/browser/state") {
+    // The browser gate passes through silently (active + logged in).
+    return json(200, { phase: "active", message: null, loggedIn: true });
+  }
   if (method === "GET" && p === "/api/story-viewing/opt-in") {
     return json(200, { enabled: optInEnabled });
   }

@@ -677,13 +677,18 @@ export function usePrivacySelection() {
 // Browser session
 // ---------------------------------------------------------------------------
 
-export function useBrowserState(accountId: string | null, polling = true) {
+/**
+ * The account's browser session state. `intervalMs` sets the polling cadence
+ * while `polling` is on: screens keep the 5 s default; the browser gate
+ * dialog polls faster (~2 s) while it is open (design decision 7).
+ */
+export function useBrowserState(accountId: string | null, polling = true, intervalMs = 5_000) {
   return useQuery({
     queryKey: ["browser", "state", accountId],
     queryFn: () =>
       call(api("/api/browser/state", { method: "GET", query: { accountId: accountId! } })),
     enabled: accountId !== null,
-    refetchInterval: polling ? 5_000 : false,
+    refetchInterval: polling ? intervalMs : false,
   });
 }
 
