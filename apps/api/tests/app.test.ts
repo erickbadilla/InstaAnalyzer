@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -35,15 +35,23 @@ import {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  StoryViewingUseCase,
   UpdateAccountUseCase,
+  type StoryViewItemResult,
+  type StoryViewOptions,
+  type StoryViewRunResult,
 } from "@instaanalyzer/application";
+import { createStoryMedia } from "@instaanalyzer/domain";
+import { generateId } from "@instaanalyzer/shared";
 
 import { createApp, type App, type AppDependencies } from "@instaanalyzer/api";
 import {
   createDatabaseContext,
+  FilesystemStoryTempStore,
   LocalSessionGuard,
   SupervisedBrowserManagement,
   UnavailableBrowserSession,
+  type FolderPickerPort,
 } from "@instaanalyzer/infrastructure";
 
 // ---------------------------------------------------------------------------
@@ -106,6 +114,15 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     db.snapshots,
     db.importRecords,
     db.unitOfWork,
+  );
+  // Story viewing (experimental, ADR 0024): a real temp root + the use case.
+  const storyTempRoot = await mkdtemp(join(tmpdir(), "igpm-story-temp-"));
+  const storyViewing = new StoryViewingUseCase(
+    db.accounts,
+    db.settings,
+    db.storyMedia,
+    new FilesystemStoryTempStore(storyTempRoot),
+    browser,
   );
   const deps: AppDependencies = {
     guard: new LocalSessionGuard({ port: 4321, protocol: "http" }, TOKEN),
@@ -178,6 +195,10 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     getOperation: new GetOperationUseCase(db.operations, db.profiles),
     browser,
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
+    storyMedia: db.storyMedia,
+    storyTempRoot,
+    storyViewing,
+    folderPicker: new FakeFolderPicker({ path: "/picked/folder" }),
     ...overrides,
   };
   const app = createApp(deps);
@@ -248,6 +269,100 @@ async function accountWithSnapshot(app: App) {
 
 function errorOf(body: LooseJson) {
   return body.error as { code: string; message: string; details?: LooseJson };
+}
+
+/**
+ * Scripted folder picker for the API tests: returns a configured path (or
+ * `null` for cancel, or throws for "dialog unavailable"). Records the prompts
+ * it was called with.
+ */
+class FakeFolderPicker implements FolderPickerPort {
+  /** The prompts pickFolder was called with, in order. */
+  readonly calls: string[] = [];
+  private readonly result: string | null;
+  private readonly failure: string | null;
+
+  constructor(options: { path?: string | null; failWith?: string } = {}) {
+    this.result = options.path ?? null;
+    this.failure = options.failWith ?? null;
+  }
+
+  async pickFolder(prompt: string): Promise<string | null> {
+    this.calls.push(prompt);
+    if (this.failure !== null) throw new Error(this.failure);
+    return this.result;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Story viewing (experimental, ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+/** One scripted story item the fake browser "downloads". */
+interface ScriptedItem {
+  pk: string;
+  mediaType: "image" | "video";
+  author?: string | null;
+  takenAt?: number | null;
+  /** Defaults to true; false scripts a failed download (no tempPath). */
+  ok?: boolean;
+}
+
+/**
+ * Scripted story session for the API integration tests: extends the
+ * unavailable stub (so `makeApp` keeps the user-guided management path) and
+ * overrides `viewStories` with scripted results. Scripted items are
+ * materialized as REAL files in the run's temp folder at call time, so the
+ * recorded `story_media` rows point at bytes the serve/save endpoints can
+ * actually read.
+ */
+class ScriptedStorySession extends UnavailableBrowserSession {
+  private readonly script = new Map<string, StoryViewRunResult>();
+  /** The usernames viewStories was actually called with, in order. */
+  readonly calls: string[] = [];
+
+  scriptFor(
+    username: string,
+    result: { items?: ScriptedItem[] } & Omit<Partial<StoryViewRunResult>, "items">,
+  ): this {
+    const { items, ...rest } = result;
+    const scriptedItems: StoryViewItemResult[] = (items ?? []).map((spec) => ({
+      pk: spec.pk,
+      author: spec.author ?? null,
+      mediaType: spec.mediaType,
+      takenAt: spec.takenAt ?? null,
+      ok: spec.ok ?? true,
+      // Placeholder — replaced with the real path in viewStories.
+      tempPath: `pending:${spec.pk}`,
+    }));
+    this.script.set(username, {
+      username,
+      opened: true,
+      blockApplied: true,
+      abortedCount: 1,
+      restricted: false,
+      items: scriptedItems,
+      message: null,
+      ...rest,
+    });
+    return this;
+  }
+
+  async viewStories(accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult> {
+    void accountId;
+    this.calls.push(options.username);
+    const scripted = this.script.get(options.username);
+    if (!scripted) return super.viewStories(accountId, options);
+    const items: StoryViewItemResult[] = scripted.items.map((item) => {
+      if (!item.ok) return { ...item, error: "download failed" };
+      const ext = item.mediaType === "video" ? "mp4" : "jpg";
+      const tempPath = join(options.tempDir, `${item.pk}.${ext}`);
+      // Real bytes on disk — the serve/save endpoints read them back.
+      void Bun.write(tempPath, `story-bytes-${item.pk}`);
+      return { ...item, tempPath, bytes: `story-bytes-${item.pk}`.length };
+    });
+    return { ...scripted, items };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -350,9 +465,9 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 5 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal (ADR 0022), block/unblock (ADR 0023).
-    expect(body.schemaVersion).toBe(5);
+    // 6 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024).
+    expect(body.schemaVersion).toBe(6);
     expect(typeof body.time).toBe("string");
   });
 
@@ -1911,5 +2026,385 @@ describe("static dashboard serving", () => {
     expect(response.status).toBe(404);
     const body = await readJson(response);
     expect(errorOf(body).code).toBe("NOT_FOUND");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Story viewing (experimental, ADR 0024; spec `story-viewing`)
+// ---------------------------------------------------------------------------
+
+describe("Story viewing API", () => {
+  test("opt-in is off by default and prepare is refused while off", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const optIn = await request(app, "GET", "/api/story-viewing/opt-in");
+    expect(optIn.status).toBe(200);
+    expect((await readJson(optIn)).enabled).toBe(false);
+
+    const prepare = await request(app, "POST", "/api/story-viewing/prepare", {
+      json: { accountId: account.id, usernames: ["alice"] },
+    });
+    expect(prepare.status).toBe(409);
+    expect(errorOf(await readJson(prepare)).code).toBe("STORY_VIEWING_NOT_ENABLED");
+  });
+
+  test("opt-in can be enabled; prepare returns the run descriptor + consent text", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const enable = await request(app, "POST", "/api/story-viewing/opt-in", {
+      json: { enabled: true },
+    });
+    expect(enable.status).toBe(200);
+    expect((await readJson(enable)).enabled).toBe(true);
+    expect(await deps.storyViewing.isOptedIn()).toBe(true);
+
+    const prepare = await request(app, "POST", "/api/story-viewing/prepare", {
+      json: { accountId: account.id, usernames: ["alice", "ALICE", "bob"] },
+    });
+    expect(prepare.status).toBe(200);
+    const body = await readJson(prepare);
+    expect(body.runId).toBeTruthy();
+    // Targets are normalized + de-duplicated (case-insensitive).
+    expect(body.targets).toEqual(["alice", "bob"]);
+    expect(body.tempDir).toBe(join(deps.storyTempRoot, body.runId));
+    // The consent text is the single-source disclosure (ADR 0013 style).
+    expect(body.consentMessage).toContain("Experimental");
+    expect(body.consentMessage).toContain("own risk");
+    // Prepare validates but does NOT create the temp folder (execute does).
+    await expect(stat(body.tempDir)).rejects.toThrow();
+  });
+
+  test("execute requires explicit per-run consent", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/story-viewing/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/story-viewing/execute", {
+      json: { accountId: account.id, usernames: ["alice"], consent: false },
+    });
+    expect(execute.status).toBe(409);
+    expect(errorOf(await readJson(execute)).code).toBe("STORY_VIEWING_CONSENT_REQUIRED");
+  });
+
+  test("execute drives the agent, records items, and serves them back", async () => {
+    const browser = new ScriptedStorySession();
+    browser.scriptFor("alice", {
+      items: [
+        { pk: "101", mediaType: "image", author: "alice" },
+        { pk: "102", mediaType: "video", author: "alice", takenAt: 1733900000 },
+        { pk: "103", mediaType: "image", ok: false }, // failed download — not recorded
+      ],
+    });
+    const { app, deps } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/story-viewing/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/story-viewing/execute", {
+      json: { accountId: account.id, usernames: ["alice"], consent: true },
+    });
+    expect(execute.status).toBe(200);
+    const body = await readJson(execute);
+    expect(body.runId).toBeTruthy();
+    expect(body.stoppedEarly).toBe(false);
+    const result = body.results[0] as LooseJson;
+    expect(result.username).toBe("alice");
+    expect(result.opened).toBe(true);
+    expect(result.blockApplied).toBe(true);
+    // The block is reported as applied by the agent — never externally verified.
+    expect(body.message).toContain("blocked by the agent");
+    expect(body.message).toContain("NOT externally verified");
+    // Only the two successful downloads are recorded.
+    expect(result.items).toHaveLength(2);
+    expect((result.items as LooseJson[]).map((i) => i.itemId)).toEqual(["101", "102"]);
+
+    // The run folder exists now (execute created it).
+    const runDir = join(deps.storyTempRoot, body.runId as string);
+    const dirStat = await stat(runDir);
+    expect(dirStat.isDirectory()).toBe(true);
+
+    // List by run: capture order.
+    const list = await request(
+      app,
+      "GET",
+      `/api/story-media?accountId=${account.id}&runId=${body.runId}`,
+    );
+    expect(list.status).toBe(200);
+    const items = (await readJson(list)).items as LooseJson[];
+    expect(items.map((i) => i.itemId)).toEqual(["101", "102"]);
+    // Without runId the account list returns the same items — newest first
+    // (same-millisecond captures tie-break by rowid DESC, reversing capture
+    // order; the viewer's swipe set uses the run list above).
+    const listAll = await request(app, "GET", `/api/story-media?accountId=${account.id}`);
+    expect(((await readJson(listAll)).items as LooseJson[]).map((i) => i.itemId)).toEqual([
+      "102",
+      "101",
+    ]);
+
+    // Serve the temp file back — real bytes, image content type.
+    const file = await request(app, "GET", `/api/story-media/${items[0]!.id}/file`);
+    expect(file.status).toBe(200);
+    expect(await file.text()).toBe("story-bytes-101");
+    expect(file.headers.get("content-type")).toContain("image");
+  });
+
+  test("execute hard-stops at a challenge and never continues", async () => {
+    const browser = new ScriptedStorySession();
+    browser.scriptFor("alice", { restricted: true, message: "challenge" });
+    browser.scriptFor("bob", { items: [{ pk: "201", mediaType: "image" }] });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/story-viewing/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/story-viewing/execute", {
+      json: { accountId: account.id, usernames: ["alice", "bob"], consent: true },
+    });
+    expect(execute.status).toBe(200);
+    const body = await readJson(execute);
+    expect(body.stoppedEarly).toBe(true);
+    expect(body.results).toHaveLength(1);
+    expect((body.results[0] as LooseJson).restricted).toBe(true);
+    // bob was never attempted — the loop hard-stopped at the challenge.
+    expect(browser.calls).toEqual(["alice"]);
+  });
+
+  test("serve rejects a tempPath escaping the temp root (path traversal)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const escaping = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: generateId(),
+      itemId: "301",
+      mediaType: "image",
+      tempPath: join(deps.storyTempRoot, "..", "outside.jpg"),
+    });
+    await deps.storyMedia.create(escaping);
+
+    const file = await request(app, "GET", `/api/story-media/${escaping.id}/file`);
+    expect(file.status).toBe(403);
+    expect(errorOf(await readJson(file)).code).toBe("STORY_MEDIA_PATH_FORBIDDEN");
+
+    // Save is rejected the same way.
+    const save = await request(app, "POST", `/api/story-media/${escaping.id}/save`, {
+      json: { destinationFolder: tmpdir() },
+    });
+    expect(save.status).toBe(403);
+    expect(errorOf(await readJson(save)).code).toBe("STORY_MEDIA_PATH_FORBIDDEN");
+  });
+
+  test("serve returns 404 when the temp file is gone (cleaned)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const media = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId: generateId(),
+      itemId: "401",
+      mediaType: "image",
+      tempPath: join(deps.storyTempRoot, "gone.jpg"), // never written
+    });
+    await deps.storyMedia.create(media);
+
+    const file = await request(app, "GET", `/api/story-media/${media.id}/file`);
+    expect(file.status).toBe(404);
+    expect(errorOf(await readJson(file)).code).toBe("STORY_MEDIA_NOT_FOUND");
+  });
+
+  test("save copies the item to the destination folder (never moves)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const runId = generateId();
+    const tempPath = join(deps.storyTempRoot, runId, "501.jpg");
+    await mkdir(join(deps.storyTempRoot, runId), { recursive: true });
+    await Bun.write(tempPath, "story-bytes-501");
+    const media = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId,
+      itemId: "501",
+      mediaType: "image",
+      tempPath,
+    });
+    await deps.storyMedia.create(media);
+
+    const destination = await mkdtemp(join(tmpdir(), "igpm-save-"));
+    try {
+      const save = await request(app, "POST", `/api/story-media/${media.id}/save`, {
+        json: { destinationFolder: destination },
+      });
+      expect(save.status).toBe(200);
+      const saved = await readJson(save);
+      expect(saved.id).toBe(media.id);
+      expect(saved.savedPath).toBe(join(destination, "501.jpg"));
+
+      // The copy exists with the same bytes...
+      expect(await Bun.file(join(destination, "501.jpg")).text()).toBe("story-bytes-501");
+      // ...and the temp file stays (Save is a copy, never a move — design D8).
+      expect(await Bun.file(tempPath).exists()).toBe(true);
+
+      // The row records the saved path.
+      const updated = await deps.storyMedia.getById(media.id);
+      expect(updated?.savedPath).toBe(join(destination, "501.jpg"));
+    } finally {
+      await rm(destination, { recursive: true, force: true });
+    }
+  });
+
+  test("save rejects invalid destinations", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const runId = generateId();
+    const tempPath = join(deps.storyTempRoot, runId, "601.jpg");
+    await mkdir(join(deps.storyTempRoot, runId), { recursive: true });
+    await Bun.write(tempPath, "story-bytes-601");
+    const media = createStoryMedia(generateId(), {
+      accountId: account.id,
+      runId,
+      itemId: "601",
+      mediaType: "image",
+      tempPath,
+    });
+    await deps.storyMedia.create(media);
+
+    // Raw concatenation keeps the `..` segment (join would normalize it away).
+    const cases = [
+      "   ",
+      `${tmpdir()}/../igpm-evil`,
+      "relative/folder",
+      join(tmpdir(), "igpm-does-not-exist-xyz"),
+    ];
+    for (const destinationFolder of cases) {
+      const save = await request(app, "POST", `/api/story-media/${media.id}/save`, {
+        json: { destinationFolder },
+      });
+      expect(save.status).toBe(400);
+      expect(errorOf(await readJson(save)).code).toBe("STORY_MEDIA_INVALID_DESTINATION");
+    }
+  });
+
+  test("pick-folder returns the path the native dialog chose", async () => {
+    const picker = new FakeFolderPicker({ path: "/Users/me/Downloads" });
+    const { app } = await makeApp({ folderPicker: picker });
+
+    const res = await request(app, "POST", "/api/story-media/pick-folder");
+    expect(res.status).toBe(200);
+    expect(await readJson(res)).toEqual({ path: "/Users/me/Downloads" });
+    // The dialog was given a prompt (single source of truth on the server).
+    expect(picker.calls).toHaveLength(1);
+    expect(picker.calls[0]).toContain("folder");
+  });
+
+  test("pick-folder returns null when the user cancels the dialog", async () => {
+    const { app } = await makeApp({ folderPicker: new FakeFolderPicker({ path: null }) });
+
+    const res = await request(app, "POST", "/api/story-media/pick-folder");
+    expect(res.status).toBe(200);
+    expect(await readJson(res)).toEqual({ path: null });
+  });
+
+  test("pick-folder returns 503 when the dialog tool is unavailable", async () => {
+    const { app } = await makeApp({
+      folderPicker: new FakeFolderPicker({ failWith: "zenity not installed" }),
+    });
+
+    const res = await request(app, "POST", "/api/story-media/pick-folder");
+    expect(res.status).toBe(503);
+    const error = errorOf(await readJson(res));
+    expect(error.code).toBe("STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE");
+    expect(error.message).toContain("zenity not installed");
+  });
+
+  test("delete removes ALL of an account's captured stories and their temp files", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const runId = generateId();
+    const dir = join(deps.storyTempRoot, runId);
+    await mkdir(dir, { recursive: true });
+    const alicePath = join(dir, "alice-1.jpg");
+    const bobPath = join(dir, "bob-1.jpg");
+    await Bun.write(alicePath, "story-bytes-alice");
+    await Bun.write(bobPath, "story-bytes-bob");
+    await deps.storyMedia.create(
+      createStoryMedia(generateId(), {
+        accountId: account.id,
+        runId,
+        itemId: "alice-1",
+        author: "alice",
+        mediaType: "image",
+        tempPath: alicePath,
+      }),
+    );
+    await deps.storyMedia.create(
+      createStoryMedia(generateId(), {
+        accountId: account.id,
+        runId,
+        itemId: "bob-1",
+        author: "bob",
+        mediaType: "image",
+        tempPath: bobPath,
+      }),
+    );
+
+    // No `author` → delete everything for the account.
+    const del = await request(app, "DELETE", `/api/story-media?accountId=${account.id}`);
+    expect(del.status).toBe(200);
+    expect((await readJson(del)).deleted).toBe(2);
+
+    // Rows are gone.
+    const list = await request(app, "GET", `/api/story-media?accountId=${account.id}`);
+    expect((await readJson(list)).items as LooseJson[]).toHaveLength(0);
+    // Temp files are removed.
+    expect(await Bun.file(alicePath).exists()).toBe(false);
+    expect(await Bun.file(bobPath).exists()).toBe(false);
+  });
+
+  test("delete with an author removes only that author's stories", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const runId = generateId();
+    const dir = join(deps.storyTempRoot, runId);
+    await mkdir(dir, { recursive: true });
+    const alicePath = join(dir, "alice-1.jpg");
+    const bobPath = join(dir, "bob-1.jpg");
+    await Bun.write(alicePath, "story-bytes-alice");
+    await Bun.write(bobPath, "story-bytes-bob");
+    await deps.storyMedia.create(
+      createStoryMedia(generateId(), {
+        accountId: account.id,
+        runId,
+        itemId: "alice-1",
+        author: "alice",
+        mediaType: "image",
+        tempPath: alicePath,
+      }),
+    );
+    await deps.storyMedia.create(
+      createStoryMedia(generateId(), {
+        accountId: account.id,
+        runId,
+        itemId: "bob-1",
+        author: "bob",
+        mediaType: "image",
+        tempPath: bobPath,
+      }),
+    );
+
+    const del = await request(app, "DELETE", `/api/story-media?accountId=${account.id}&author=bob`);
+    expect(del.status).toBe(200);
+    expect((await readJson(del)).deleted).toBe(1);
+
+    // Only bob's row is gone; alice remains.
+    const list = await request(app, "GET", `/api/story-media?accountId=${account.id}`);
+    const items = (await readJson(list)).items as LooseJson[];
+    expect(items.map((i) => i.itemId)).toEqual(["alice-1"]);
+    // bob's temp file is removed, alice's stays.
+    expect(await Bun.file(bobPath).exists()).toBe(false);
+    expect(await Bun.file(alicePath).exists()).toBe(true);
+  });
+
+  test("delete for an unknown account is refused", async () => {
+    const { app } = await makeApp();
+    const del = await request(app, "DELETE", `/api/story-media?accountId=missing`);
+    expect(del.status).toBe(404);
+    expect(errorOf(await readJson(del)).code).toBe("ACCOUNT_NOT_FOUND");
   });
 });

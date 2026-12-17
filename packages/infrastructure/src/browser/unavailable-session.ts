@@ -8,6 +8,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryViewOptions,
+  StoryViewRunResult,
 } from "@instaanalyzer/application";
 
 const DEFAULT_MESSAGE =
@@ -125,6 +127,19 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       total: null,
       finished: null,
       results: [],
+    };
+  }
+
+  async viewStories(accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult> {
+    void accountId;
+    return {
+      username: options.username,
+      opened: false,
+      blockApplied: false,
+      abortedCount: 0,
+      restricted: false,
+      items: [],
+      message: this.reason,
     };
   }
 

@@ -30,6 +30,7 @@ import {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  StoryViewingUseCase,
   UpdateAccountUseCase,
   type BrowserProfileStore,
   type BrowserSessionPort,
@@ -37,7 +38,9 @@ import {
 } from "@instaanalyzer/application";
 import {
   createDatabaseContext,
+  FilesystemStoryTempStore,
   LocalSessionGuard,
+  NativeFolderPicker,
   SupervisedBrowserManagement,
   UnavailableBrowserSession,
   type DatabaseContext,
@@ -54,6 +57,11 @@ export interface CompositionConfig {
    * profile deletion that `deleteAccount` performs (spec §10.2).
    */
   readonly browser?: BrowserSessionPort & BrowserProfileStore;
+  /**
+   * Per-run story-media temp root (`<dataDir>/story-temp/`, design D8). The
+   * story-viewing use case and the serve/save endpoints use it.
+   */
+  readonly storyTempDir: string;
 }
 
 /**
@@ -76,6 +84,17 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     db.snapshots,
     db.importRecords,
     db.unitOfWork,
+  );
+  // Story viewing (experimental, ADR 0024): the per-run temp store + the
+  // opt-in / consent / orchestration use case. The temp root comes from the
+  // app data layout (`<dataDir>/story-temp/`).
+  const storyTempStore = new FilesystemStoryTempStore(config.storyTempDir);
+  const storyViewing = new StoryViewingUseCase(
+    db.accounts,
+    db.settings,
+    db.storyMedia,
+    storyTempStore,
+    browser,
   );
   return {
     guard: config.guard,
@@ -149,6 +168,10 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     getOperation: new GetOperationUseCase(db.operations, db.profiles),
     browser,
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
+    storyMedia: db.storyMedia,
+    storyTempRoot: config.storyTempDir,
+    storyViewing,
+    folderPicker: new NativeFolderPicker(),
     staticDir: config.staticDir,
   };
 }

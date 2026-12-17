@@ -107,6 +107,7 @@ Chromium is absent).
 | Story inclusion (`includeStory`) | implemented | `openspec/specs/story-privacy/` | 0014 |
 | Close Friends lists | implemented | `openspec/specs/close-friends/` | 0015 |
 | Block / unblock | implemented | `openspec/specs/block-unblock/` | 0023 |
+| Story viewing (experimental, silent) | implemented | `openspec/specs/story-viewing/` | 0024 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |
 
@@ -153,6 +154,17 @@ is proposed.
   **re-sorts/re-renders on every commit** (a row can leave the DOM — re-anchor with
   the in-list search filter, a read gesture; always clear the filter before a
   re-scan). Followers only; the hidden list is global.
+- **Story viewing (experimental, ADR 0024)**: the view-record block is the agent's best-effort
+  request interception — reported as *applied by the agent*, never externally verified (the
+  author-side view list is not read). The story-items bucket rides the story-viewer PAGE
+  DOCUMENT's SSR `data-sjs` blob (probe v10, 2026-12-16) — page-HTML extraction is the primary
+  capture source, the GraphQL bucket capture is a fallback. Story temp files
+  (`<dataDir>/story-temp/<runId>/`, 0700) are **all removed at app startup**, and the
+  `story_media` rows are purged alongside them (rows never outlive their files — no phantom
+  authors/items) — a run's media survives only for the session that captured it; Save is a copy,
+  never a move. Signed fbcdn
+  URLs are downloaded server-side at capture time and never reach the DB/API/dashboard/logs
+  (rows carry local paths only).
 - **Browser tests are hermetic**: local `file://`/loopback fixtures, headless,
   self-skip without Chromium. Fixtures are *static* — page state re-initializes on
   every navigation, so assert on per-run results, never on environment state across

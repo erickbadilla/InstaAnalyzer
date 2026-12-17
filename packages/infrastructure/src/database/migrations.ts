@@ -540,6 +540,36 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_items_operation ON operation_items (operation_id);
     `,
   },
+  {
+    // Experimental silent story viewing (ADR 0024; spec `story-viewing`):
+    // metadata for the story media captured during a run. The media files
+    // live on disk (per-run temp folder, then a copy in the user-chosen
+    // save folder); this table is the source of truth for metadata and
+    // queries, not blobs (design D6). Additive only — a new table, no
+    // existing table changes. The signed fbcdn media URL never lands here
+    // (secret scanner): only local paths. No UNIQUE(account_id, item_id):
+    // the same story can be captured in more than one run, and each
+    // capture is its own row with its own temp file.
+    version: 6,
+    name: "story_media",
+    up: `
+      CREATE TABLE story_media (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL,
+        item_id TEXT NOT NULL,
+        author TEXT,
+        media_type TEXT NOT NULL CHECK (media_type IN ('image', 'video')),
+        taken_at INTEGER,
+        temp_path TEXT NOT NULL,
+        saved_path TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_story_media_account ON story_media (account_id, created_at DESC);
+      CREATE INDEX idx_story_media_run ON story_media (account_id, run_id);
+    `,
+  },
 ];
 
 /**

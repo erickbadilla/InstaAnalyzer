@@ -25,7 +25,13 @@ export type ApplicationErrorCode =
   | "OPERATION_INTERRUPTED"
   | "OPERATION_CONFLICT"
   | "DATABASE_ERROR"
-  | "EXTERNAL_VERIFICATION_UNAVAILABLE";
+  | "EXTERNAL_VERIFICATION_UNAVAILABLE"
+  | "STORY_VIEWING_NOT_ENABLED"
+  | "STORY_VIEWING_CONSENT_REQUIRED"
+  | "STORY_MEDIA_NOT_FOUND"
+  | "STORY_MEDIA_PATH_FORBIDDEN"
+  | "STORY_MEDIA_INVALID_DESTINATION"
+  | "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE";
 
 export class ApplicationError extends Error {
   constructor(
@@ -114,5 +120,47 @@ export class ApplicationError extends Error {
 
   static browserCollectFailed(message: string): ApplicationError {
     return new ApplicationError("BROWSER_COLLECT_FAILED", message);
+  }
+
+  static storyViewingNotEnabled(): ApplicationError {
+    return new ApplicationError(
+      "STORY_VIEWING_NOT_ENABLED",
+      "Silent story viewing is experimental and disabled by default. Enable the opt-in setting first.",
+    );
+  }
+
+  static storyViewingConsentRequired(): ApplicationError {
+    return new ApplicationError(
+      "STORY_VIEWING_CONSENT_REQUIRED",
+      "A story-viewing run requires explicit per-run consent restating the experimental nature and account risk.",
+    );
+  }
+
+  static storyMediaNotFound(id: string): ApplicationError {
+    return new ApplicationError("STORY_MEDIA_NOT_FOUND", `Story media not found: ${id}`, { id });
+  }
+
+  static storyMediaPathForbidden(id: string): ApplicationError {
+    return new ApplicationError(
+      "STORY_MEDIA_PATH_FORBIDDEN",
+      "The story media path is not accessible (it does not resolve under the story temp root)",
+      { id },
+    );
+  }
+
+  static storyMediaInvalidDestination(reason: string): ApplicationError {
+    return new ApplicationError(
+      "STORY_MEDIA_INVALID_DESTINATION",
+      `Invalid save destination: ${reason}`,
+      { reason },
+    );
+  }
+
+  static storyMediaFolderPickerUnavailable(reason: string): ApplicationError {
+    return new ApplicationError(
+      "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE",
+      `The native folder picker is unavailable: ${reason}`,
+      { reason },
+    );
   }
 }

@@ -34,6 +34,8 @@ export type {
   PrivacyListKind,
   PrivacyListMember,
 } from "./privacy";
+export { createStoryMedia, markStoryMediaSaved } from "./story-media";
+export type { CreateStoryMediaInput, StoryMedia, StoryMediaType } from "./story-media";
 export {
   assertTransition,
   canTransition,

@@ -18,6 +18,11 @@ export interface AppDataLayout {
   readonly databasePath: string;
   /** Browser profiles (Playwright persistent contexts), one subdir per account. */
   readonly browserProfilesDir: string;
+  /**
+   * Per-run story-media temp root (design D8): `<root>/story-temp/<runId>/`.
+   * Run folders persist for the app session and are cleared at startup.
+   */
+  readonly storyTempDir: string;
 }
 
 function homeDirectory(env: Record<string, string | undefined>): string {
@@ -54,14 +59,17 @@ export function resolveAppDataDir(
 
 export async function ensureAppDataLayout(root: string): Promise<AppDataLayout> {
   const browserProfilesDir = join(root, "browser-profiles");
+  const storyTempDir = join(root, "story-temp");
   // Restrictive permissions where the platform allows (spec §10.2).
   await mkdir(root, { recursive: true, mode: 0o700 });
   await mkdir(browserProfilesDir, { recursive: true, mode: 0o700 });
+  await mkdir(storyTempDir, { recursive: true, mode: 0o700 });
 
   const layout: AppDataLayout = {
     root,
     databasePath: join(root, "instagram-privacy.db"),
     browserProfilesDir,
+    storyTempDir,
   };
   return layout;
 }

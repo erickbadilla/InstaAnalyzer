@@ -13,6 +13,8 @@ import {
   type BrowserCollectStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
+  type StoryViewOptions,
+  type StoryViewRunResult,
 } from "../src/index";
 import { MemoryOperationRepository, MemoryProfileRepository, MemoryUnitOfWork } from "./fakes";
 import {
@@ -135,6 +137,19 @@ class ScriptedActionBrowser implements BrowserSessionPort {
       this.message = "Stopped: the user cancelled the run.";
     }
     return this.actionStatus(_accountId);
+  }
+
+  async viewStories(_accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult> {
+    void _accountId;
+    return {
+      username: options.username,
+      opened: false,
+      blockApplied: false,
+      abortedCount: 0,
+      restricted: false,
+      items: [],
+      message: null,
+    };
   }
 }
 

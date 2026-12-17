@@ -13,6 +13,7 @@ export {
   SqliteProfileRepository,
   SqliteSettingsRepository,
   SqliteSnapshotRepository,
+  SqliteStoryMediaRepository,
   SqliteUnitOfWork,
 } from "./database";
 export type { DatabaseContext } from "./database";
@@ -44,6 +45,9 @@ export {
 
 export { resolveAppDataDir, ensureAppDataLayout, pathExists } from "./filesystem/app-data";
 export type { AppDataLayout } from "./filesystem/app-data";
+export { FilesystemStoryTempStore } from "./filesystem/story-temp-store";
+export { NativeFolderPicker } from "./filesystem/native-folder-picker";
+export type { FolderPickerPort } from "./filesystem/native-folder-picker";
 
 export {
   embeddedAssetDir,

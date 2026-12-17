@@ -8,6 +8,7 @@ import type {
   ProfileRepository,
   SettingsRepository,
   SnapshotRepository,
+  StoryMediaRepository,
   UnitOfWork,
 } from "@instaanalyzer/application";
 
@@ -20,6 +21,7 @@ import { SqlitePrivacyListRepository } from "./privacy-list-repo";
 import { SqliteProfileRepository } from "./profile-repo";
 import { SqliteSettingsRepository } from "./settings-repo";
 import { SqliteSnapshotRepository } from "./snapshot-repo";
+import { SqliteStoryMediaRepository } from "./story-media-repo";
 import { SqliteUnitOfWork } from "./unit-of-work";
 
 export interface DatabaseContext {
@@ -32,6 +34,7 @@ export interface DatabaseContext {
   readonly operations: OperationRepository;
   readonly importRecords: ImportRecordRepository;
   readonly settings: SettingsRepository;
+  readonly storyMedia: StoryMediaRepository;
   /** Applies all pending migrations; idempotent. */
   migrate(): { applied: number };
   schemaVersion(): number;
@@ -56,6 +59,7 @@ export function createDatabaseContext(path: string): DatabaseContext {
     operations: new SqliteOperationRepository(db),
     importRecords: new SqliteImportRecordRepository(db),
     settings: new SqliteSettingsRepository(db),
+    storyMedia: new SqliteStoryMediaRepository(db),
     migrate: () => migrate(db),
     schemaVersion: () => currentSchemaVersion(db),
     close: () => closeDatabase(db),
@@ -70,4 +74,5 @@ export { SqlitePrivacyListRepository } from "./privacy-list-repo";
 export { SqliteProfileRepository } from "./profile-repo";
 export { SqliteSettingsRepository } from "./settings-repo";
 export { SqliteSnapshotRepository } from "./snapshot-repo";
+export { SqliteStoryMediaRepository } from "./story-media-repo";
 export { SqliteUnitOfWork } from "./unit-of-work";

@@ -363,6 +363,61 @@ run a history scanner (e.g. gitleaks) once if history is ever suspected. Files o
 material — the agent's redaction regex, short fake tokens, the elided sample CDN URL, the
 `base64,...` placeholder — the allow marker, and the image-extension policy).
 
+## 14. Story viewing: experimental request interception (ADR 0024)
+
+The story-viewing feature (spec `story-viewing`) is the first capability that **aborts an
+Instagram request** — the view-record mutation — to suppress a view receipt. It is experimental,
+opt-in, and consented per run; its security properties:
+
+- **The interception is a deliberate, disclosed carve-out.** The agent's `page.route()` handler
+  aborts POSTs to `/api/graphql` whose body carries the view-record mutation's `viewSeenAt`
+  variable (structural matching — the bucket query's doc_id is unstable across runs, feasibility
+  §5.8). This is platform evasion Instagram may detect; it is **never** presented as safe, and the
+  user accepts the account risk via the opt-in + per-run consent (the consent text restates the
+  experimental nature, the best-effort block, and the suspension/restriction risk — ADR 0013
+  disclosure style). No stealth, no device spoofing, no proxy rotation, no remote-debug: the run is
+  a visible browser in the user's own session (the `browser-agent` invariants hold).
+- **The block is reported as applied by the agent, never externally verified.** The author-side
+  view list is not read, so suppression is the agent's best-effort block — the result message says
+  "blocked by the agent (best effort — NOT externally verified)", never that Instagram confirmed
+  the view was not recorded (spec story-viewing: honest suppression reporting).
+- **The challenge hard-stops the run.** A challenge/restriction screen halts the loop; the app
+  never auto-retries a restricted request (the same invariant as every supervised run, ADR 0010).
+- **The signed media URLs never leave the machine.** The agent downloads each story item
+  server-side into the per-run temp folder at capture time (before the signed fbcdn URLs expire);
+  the `story_media` rows carry **local paths only** — the signed URL never reaches the API, the
+  dashboard, the database, or the logs (the secret scanner's `instagram-cdn-url` rule is the
+  repository-side backstop, §13). The primary capture source is the story-viewer page document's
+  SSR `data-sjs` blob (probe v10, 2026-12-16), which also embeds signed URLs — the extraction
+  keeps them internal (returned to the downloader only) and the run's diagnostics log COUNTS
+  only (`page-html len=N extracted=M`), never a URL.
+- **The serve/save/delete endpoints are loopback + token-gated and traversal-safe.** `GET
+  /api/story-media/:id/file`, `POST /api/story-media/:id/save`, and `DELETE /api/story-media` sit
+  behind the same `securityPlugin` as every `/api` route (§1). The serve endpoint resolves the
+  row's `tempPath` against the story temp root and rejects any path that escapes it (403
+  `STORY_MEDIA_PATH_FORBIDDEN`); the save endpoint requires an existing absolute destination
+  directory with no `..` segment (400 `STORY_MEDIA_INVALID_DESTINATION`). Save is a **copy**, never
+  a move, so saved items survive temp cleanup. The delete endpoint removes captured rows and their
+  temp files; the temp-store delete skips any path that escapes the temp root (the same traversal
+  rule as serve), and it only ever touches temp media — saved copies (the user's own files, outside
+  the temp root) are never deleted.
+- **The folder picker is a local, server-side dialog with a fixed prompt.** `POST
+  /api/story-media/pick-folder` (same `securityPlugin` gate) spawns the platform's native "choose
+  folder" tool (`osascript` / PowerShell / `zenity` / `kdialog`) on the user's own machine. The
+  dialog's prompt is a **server-side constant** — no user input reaches the spawned command, so
+  there is no injection surface; the tool is a fixed platform binary, not a user-supplied path. The
+  chosen path is only ever used as the save destination (which the save endpoint re-validates:
+  existing absolute directory, no `..`). A missing/failing dialog tool is a 503 and the UI falls
+  back to a typed path — the picker never widens what the save endpoint accepts.
+- **The temp storage is restrictive and bounded.** Per-run folders live under
+  `<dataDir>/story-temp/<runId>/`, mode 0700; they persist for the app session and **all run
+  folders are removed at startup, and the `story_media` rows are purged alongside them** (nothing
+  is open at startup, so cleanup never races an open viewer — design D8; rows never outlive their
+  files, so no row points at media that is gone). The data directory is 0700 (§3).
+- **The feature is gated twice.** A global opt-in setting (off by default) gates preparation and
+  execution; each run additionally requires explicit per-run consent. Preparation and confirmation
+  never open the browser or block any request — only `execute` drives the agent.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
@@ -377,6 +432,7 @@ material — the agent's redaction regex, short fake tokens, the elided sample C
 | Story inclusion's global blast radius           | One inclusion run hides **every** follower of the account — a wider side effect than the per-item actions. Accepted because: the consent screen states exactly that before the run starts; the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change (member unhides and non-member hides alike) is read back before being claimed; and the outcome is reversible — the same page, or a re-run with a different list, reconciles idempotently (ADR 0014). |
 | Close Friends apply's list-wide blast radius    | One apply sets the account's **entire global** Close Friends list to exactly the list's members — and any content already shared to the Close Friends audience is re-scoped to the new membership immediately. Accepted because: the consent states exactly that before the run starts (the named removals from the export preview when available, a count otherwise); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change is read back, and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the outcome is re-reconcilable — a list seeded from the previous Close Friends snapshot state (§13.5.5) re-applied restores it (ADR 0015). |
 | Block's both-ways blast radius                   | Block hides **all** content both ways and severs the follow both ways — the most destructive action in the product, and unlike the inclusion/CF reconciliations its side effect is not re-reconcilable in bulk (unblock is per person). Accepted because: the consent descriptor discloses exactly that before the run starts (§12); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every item is read back (menu state before AND after the click; row-absence polling for unblock) and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the action is reversible per person through the supervised unblock flow (ADR 0023). The batch block-rate challenge risk is the same accepted residual risk as any supervised run ("Account restriction during a supervised run", above). |
+| Story viewing's platform-evasion risk            | The view-record interception (ADR 0024) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, wider than a supervised run's because the mutation is suppressed rather than performed. Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§14); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; and the user can simply not enable it — every other capability works without it. |
 
 ## Verification
 
@@ -420,4 +476,25 @@ The Phase 10 supervised execution has automated coverage:
   5,000 cap as a structured 422, the `close_friend` entry kind (a legacy export fixture through
   the ingest pipeline — ADR 0017), the current-Close-Friends seed source, and the apply preview diff
 
-Gate: `typecheck` 0, `lint` 0, `bun test` 340 pass / 0 fail, `build` OK.
+The story-viewing feature (ADR 0024) has automated coverage:
+
+- `packages/infrastructure/tests/story-viewing.test.ts` — the agent flow against hermetic
+  Chromium fixtures: the view-record block (the server receives 0 record hits; the agent's own
+  aborted count proves the block), the GraphQL-bucket capture + download, the disclosure
+  interstitial click-through, the honest no-media report, the challenge hard-stop, and the
+  page-document capture source (the "pagebucket" target serves the live SSR `data-sjs` shape and
+  never fires the bucket query — a download proves page-HTML extraction standalone)
+- `apps/api/tests/app.test.ts` — the story-viewing routes end to end: the opt-in gate (prepare and
+  execute refused while off), the prepare descriptor (targets + consent wording, no folder created),
+  consent required for execute, execute → record → serve (the temp file is served back byte-for-byte
+  through the token-gated endpoint), the challenge hard-stop (`stoppedEarly`), path traversal on the
+  serve endpoint (403 `STORY_MEDIA_PATH_FORBIDDEN`), missing file (404), Save as a copy (the temp
+  file survives; the saved copy lands in the chosen folder), invalid destinations (400), the folder
+  picker (chosen path / cancelled → `null` / unavailable → 503), and delete (all of an account's
+  captures + their temp files, one author's only, unknown account 404)
+- `apps/dashboard/tests/story-viewer.test.tsx` — the opt-in gate card, the per-run consent dialog
+  (the server's `consentMessage` is the single source of truth; cancel never executes), swipe
+  navigation, Save / Save all via the native folder picker (chosen, cancelled, unavailable → typed
+  fallback), and delete (per-author, delete-all, cancel)
+
+Gate: `typecheck` 0, `lint` 0, `bun test` 614 pass / 0 fail, `build` OK.

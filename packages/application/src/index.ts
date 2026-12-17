@@ -35,6 +35,11 @@ export type {
   RelationshipManagementPort,
   SettingsRepository,
   SnapshotRepository,
+  StoryMediaRepository,
+  StoryTempStore,
+  StoryViewItemResult,
+  StoryViewOptions,
+  StoryViewRunResult,
   UnitOfWork,
 } from "./ports";
 export {
@@ -122,3 +127,15 @@ export type {
   PrivacySelectionSource,
   ResolvePrivacySelectionCommand,
 } from "./use-cases/privacy";
+export {
+  STORY_VIEWING_CONSENT_MESSAGE,
+  STORY_VIEWING_OPT_IN_KEY,
+  StoryViewingUseCase,
+} from "./use-cases/story-viewing";
+export type {
+  ExecuteStoryViewingCommand,
+  PreparedStoryViewingRun,
+  StoryViewTargetResult,
+  StoryViewingCommand,
+  StoryViewingResult,
+} from "./use-cases/story-viewing";

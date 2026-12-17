@@ -1,14 +1,18 @@
-import { useHealth } from "../lib/queries";
+import { useHealth, useSetStoryViewingOptIn, useStoryViewingOptIn } from "../lib/queries";
+import { ApiError } from "../lib/api";
 import { useT } from "../lib/use-t";
 import { formatDateTime } from "../lib/format";
 import type { Language, MsgKey } from "../i18n";
 import { useUiStore, type Theme } from "../state/ui-store";
-import { Card, Field, Select, Spinner } from "../components/ui";
+import { Button, Card, Field, Select, Spinner, toast } from "../components/ui";
 
 export function Settings() {
   const t = useT();
   const { theme, setTheme, language, setLanguage } = useUiStore();
   const health = useHealth();
+  const storyOptIn = useStoryViewingOptIn();
+  const setStoryOptIn = useSetStoryViewingOptIn();
+  const storyEnabled = storyOptIn.data?.enabled ?? false;
 
   return (
     <div className="stack">
@@ -39,6 +43,36 @@ export function Settings() {
               <option value="es">{t("set.lang.es")}</option>
             </Select>
           </Field>
+        </div>
+      </Card>
+
+      <Card title={t("set.storyViewing")}>
+        <p className="small consent-danger">{t("set.storyViewingBody")}</p>
+        <div className="row" style={{ marginTop: 12 }}>
+          {storyOptIn.isLoading ? (
+            <Spinner label={t("common.loading")} />
+          ) : storyEnabled ? (
+            <Button
+              variant="secondary"
+              disabled={setStoryOptIn.isPending}
+              onClick={() => setStoryOptIn.mutate(false)}
+            >
+              {setStoryOptIn.isPending ? t("common.loading") : t("set.storyViewingDisable")}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              disabled={setStoryOptIn.isPending}
+              onClick={() =>
+                setStoryOptIn.mutate(true, {
+                  onError: (error) =>
+                    toast("danger", error instanceof ApiError ? error.message : t("common.error")),
+                })
+              }
+            >
+              {setStoryOptIn.isPending ? t("common.loading") : t("set.storyViewingEnable")}
+            </Button>
+          )}
         </div>
       </Card>
 
