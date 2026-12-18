@@ -129,3 +129,44 @@ application.
 
 **Status.** Windows remains **unverified** until the native smoke job passes there; the silent-exit
 root cause is not yet confirmed.
+
+## Amendment (2026-12-18): browser-session validation is a deliberate macOS-only boundary
+
+The `verify-non-macos-runtime` change investigated running a browser-session smoke on CI
+(Windows/Linux runners). **Decision: dropped.** A real-Instagram browser smoke needs a logged-in
+account — not viable on a public repo's CI. The compiled binary is hard-wired to visible +
+Instagram (`start.ts` never sets `headless`; no env/flag override reaches the binary), and the
+visible-browser requirement is a security invariant (spec §10.2 / ADR 0013). A headless
+blank-page launch self-test was considered as an alternative but not pursued.
+
+**Consequence.** The 2026-12-02 amendment's "unverified until a full [browser] run passes there"
+framing is superseded: browser-session validation is **not a CI goal** for any platform. It remains
+a manual, macOS-ARM64 activity. The CI contract is the **smoke test** (`scripts/smoke-exe.mjs`) —
+`version`/`help`/`doctor` (the compiled co-process chain) + embedded-dashboard HTTP serving —
+gating on Windows/Linux (`ci.yml`) and across all four platforms at tag time
+(`compatibility.yml`).
+
+**Validation status (2026-12-18).** macOS arm64: smoke passed locally (macOS 26.6.2, arm64, freshly
+built binary — `version`/`help`/`doctor`/serve all green); it remains the fully runtime-validated
+platform. The other three targets are covered by the CI smoke jobs (Windows/Linux gating; all four
+at tag time); browser sessions are intentionally not validated off macOS.
+
+## Amendment (2026-12-18): macOS pre-commit executable smoke gate
+
+A local gate was added on top of the CI smoke contract: on macOS the **pre-commit hook** now
+builds the host's native executable target and smoke-tests it before the commit is allowed.
+`scripts/smoke-mac.mjs` detects the host arch (`process.arch` → `bun-darwin-arm64` /
+`bun-darwin-x64`), runs `scripts/build-executable.mjs` for that target, then
+`scripts/smoke-exe.mjs` (version/help/doctor/serve); a non-zero exit blocks the commit. The
+hook (`scripts/install-hooks.mjs`) gates this on `uname -s` = Darwin, so Windows/Linux commits
+skip it — their validation stays in CI.
+
+**Why.** macOS is the only platform smoke-testable natively on the developer's machine, and
+macOS CI runners bill at 10× the Linux rate (the 2026-12-06 amendment's reason for keeping
+macOS tag-time-only). A pre-commit gate gives every macOS commit a real build-and-smoke check
+of the shipped config at ~16s, catching a broken executable before it is committed rather than
+at tag time. `git commit --no-verify` is the escape hatch.
+
+**Relationship to the CI contract.** A *local, pre-commit* complement to the CI smoke jobs — it
+does not replace them. The CI contract (Windows/Linux gating; all four at tag time) is
+unchanged; browser-session validation remains macOS-ARM64-manual per the amendment above.
