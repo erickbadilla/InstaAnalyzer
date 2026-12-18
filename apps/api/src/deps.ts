@@ -112,6 +112,12 @@ export interface AppDependencies {
    * traversal rejected); the save endpoint copies out of it.
    */
   readonly storyTempRoot: string;
+  /**
+   * Absolute path of the avatar cache root (`<dataDir>/avatars/`, design D3).
+   * The serve endpoint validates an avatar key resolves under it (path
+   * traversal rejected) and serves the cached WebP files.
+   */
+  readonly avatarsRoot: string;
   /** Opt-in gate + per-run consent + orchestration of the agent run. */
   readonly storyViewing: StoryViewingUseCase;
   /**

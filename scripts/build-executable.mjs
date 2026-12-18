@@ -101,6 +101,11 @@ const interceptionSrc = join(root, "packages/infrastructure/src/browser/story-in
 // The agent also imports the bucket capture + download module (ADR 0024
 // story-viewing, task 3.2); same payload requirement as the interception one.
 const captureSrc = join(root, "packages/infrastructure/src/browser/story-capture.ts");
+// The agent imports the avatar cache module (spec data-collection: profile
+// pictures). It lives under filesystem/ in the source tree, so the payload
+// mirrors that layout (browser/ + filesystem/) and the agent's relative
+// import `../filesystem/avatar-cache.ts` resolves in the extracted payload.
+const avatarCacheSrc = join(root, "packages/infrastructure/src/filesystem/avatar-cache.ts");
 const playwrightSymlink = join(root, "packages/infrastructure/node_modules/playwright");
 
 // ---- 1. dashboard build ---------------------------------------------------
@@ -131,6 +136,10 @@ if (!existsSync(captureSrc)) {
   console.error(`Story-capture module not found: ${captureSrc}`);
   process.exit(1);
 }
+if (!existsSync(avatarCacheSrc)) {
+  console.error(`Avatar-cache module not found: ${avatarCacheSrc}`);
+  process.exit(1);
+}
 if (!existsSync(playwrightSymlink)) {
   console.error(`Playwright package not found: ${playwrightSymlink} — run \`bun install\` first`);
   process.exit(1);
@@ -143,12 +152,23 @@ const stagingDir = mkdtempSync(join(tmpdir(), "insta-agent-payload-"));
 // ---- 2. agent payload tarball (created once, embedded into every target) ---
 try {
   console.log("==> Packing agent payload…");
-  cpSync(agentSrc, join(stagingDir, "playwright-agent.mjs"));
+  // The payload mirrors the source layout (browser/ + filesystem/) so the
+  // agent's relative imports (`./story-capture.ts`, `../filesystem/avatar-cache.ts`)
+  // resolve in the extracted payload. node_modules stays at the payload root —
+  // module resolution walks up from browser/ to find it.
+  const browserDir = join(stagingDir, "browser");
+  const filesystemDir = join(stagingDir, "filesystem");
+  mkdirSync(browserDir, { recursive: true });
+  mkdirSync(filesystemDir, { recursive: true });
+  cpSync(agentSrc, join(browserDir, "playwright-agent.mjs"));
   // The agent's relative import of the interception module must resolve in
   // the extracted payload (ADR 0024) — copy it beside the agent.
-  cpSync(interceptionSrc, join(stagingDir, "story-interception.ts"));
+  cpSync(interceptionSrc, join(browserDir, "story-interception.ts"));
   // Same for the bucket capture + download module (ADR 0024, task 3.2).
-  cpSync(captureSrc, join(stagingDir, "story-capture.ts"));
+  cpSync(captureSrc, join(browserDir, "story-capture.ts"));
+  // Same for the avatar cache module (spec data-collection) — under filesystem/
+  // so the agent's `../filesystem/avatar-cache.ts` import resolves.
+  cpSync(avatarCacheSrc, join(filesystemDir, "avatar-cache.ts"));
   const nodeModulesDir = join(stagingDir, "node_modules");
   mkdirSync(nodeModulesDir, { recursive: true });
 

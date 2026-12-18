@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import {
   resolveAgentPath,
   type AgentProbe,
 } from "../src/index";
+import { isWebp, makePng } from "./helpers/png-fixture";
 
 /**
  * Browser fixture tests (spec §23: hermetic, no live Instagram).
@@ -436,6 +437,12 @@ interface FixtureRowOptions {
    * never reaches the header total. Used to test the collection shortfall guard.
    */
   loadCap?: number;
+  /**
+   * The avatar `<img>` src for every row. When unset the fixture renders a
+   * query-less fake CDN URL (the probed layout's host family); the avatar
+   * collect test points it at the local fixture server (loopback http).
+   */
+  avatarSrc?: string;
 }
 
 /**
@@ -472,6 +479,7 @@ function profileFixture(
       noButton: extra.noButton ?? base.noButton ?? [],
       lazy: extra.lazy ?? base.lazy ?? false,
       loadCap: extra.loadCap ?? base.loadCap ?? null,
+      avatarSrc: extra.avatarSrc ?? base.avatarSrc ?? null,
     });
   return `<!doctype html><html><head><title>Fixture Profile</title></head>
 <body>
@@ -516,8 +524,12 @@ function profileFixture(
     // covered. The anchor text is always the raw username, as on the live
     // site.
     const display = o.withNames ? u.replace(".", " ") : "";
+    // The avatar column renders a native <img> (the probed live layout). The
+    // default src is a query-less fake CDN URL (the allowlist's host family);
+    // the avatar collect test points it at the local fixture server.
+    const avatar = o.avatarSrc || "https://fake-avatar.fbcdn.net/v/" + u;
     row.innerHTML =
-      '<div style="width:44px;height:44px;flex:none"><a href="/' + u + '/"><div style="width:44px;height:44px;background:#ddd"></div></a></div>' +
+      '<div style="width:44px;height:44px;flex:none"><a href="/' + u + '/"><img src="' + avatar + '" width="44" height="44" alt="" style="width:44px;height:44px;display:block;background:#ddd"></a></div>' +
       '<div style="flex:1"><a href="/' + u + '/">' + u + "</a>" +
       (display ? '<span class="display">' + display + "</span>" : "") +
       "</div>" +
@@ -1144,6 +1156,94 @@ if (chromiumInstalled) {
         await stallSession.dispose();
       }
     }, 90_000);
+
+    test("collect downloads avatars and reports local cache keys (never signed URLs)", async () => {
+      // A local fixture server serving a real PNG — the avatar source the
+      // collect run downloads (the reader extracts the <img> src, the agent
+      // fetches it server-side and caches a WebP).
+      const png = makePng(64, 64, [30, 120, 200]);
+      const avatarServer = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(Buffer.from(png));
+      });
+      await new Promise<void>((resolve) => avatarServer.listen(0, "127.0.0.1", resolve));
+      const address = avatarServer.address();
+      if (address === null || typeof address === "string") throw new Error("no address");
+      const avatarSrc = `http://127.0.0.1:${address.port}/avatar.png`;
+
+      const avatarRoot = await mkdtemp(join(tmpdir(), "igpm-collect-avatars-"));
+      try {
+        // Fixtures whose avatar <img> points at the fixture server (the test
+        // allowlists the loopback host + insecure http for the fetch).
+        await writeFile(
+          join(root, "profile-avatars.html"),
+          profileFixture(
+            "me",
+            { followers: ["me", "user.one", "user_two"], following: ["user.one", "carol"] },
+            { textState: true, avatarSrc },
+          ),
+        );
+        await writeFile(
+          join(root, "blocked-avatars.html"),
+          blockedFixture(["blocked.one"], { avatarSrc }),
+        );
+
+        const avatarSession = new PlaywrightBrowserSession({
+          profilesDir: join(root, "profiles-avatars"),
+          startUrl: homeUrl,
+          headless: true,
+          launchTimeoutMs: 30_000,
+          collectionUrls: { profileUrl: `file://${join(root, "profile-avatars.html")}` },
+          collectionDelaysMs: { min: 20, max: 40 },
+          actionUrls: { blockedAccountsUrl: `file://${join(root, "blocked-avatars.html")}` },
+          avatarsDir: avatarRoot,
+          avatarHostSuffixes: ["127.0.0.1"],
+          avatarAllowInsecureHttp: true,
+        });
+        try {
+          await avatarSession.launch("acc-av");
+          let status = await avatarSession.collectRelationships("acc-av");
+          const deadline = Date.now() + 30_000;
+          while (status.state === "running" && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            status = await avatarSession.collectStatus("acc-av");
+          }
+          expect(status.state).toBe("done");
+
+          const result = await avatarSession.collectResult("acc-av");
+          expect(result).not.toBeNull();
+
+          // BOTH readers extracted the avatar URLs: the list-modal people AND
+          // the blocked-page person carry local cache keys (the avatars were
+          // downloaded — extraction is what makes the download possible).
+          const followerKeys = result!.followers.people.map((p) => p.avatarKey);
+          expect(followerKeys).toContain("user.one.webp");
+          expect(followerKeys).toContain("user_two.webp");
+          const blockedKeys = result!.blocked.people.map((p) => p.avatarKey);
+          expect(blockedKeys).toContain("blocked.one.webp");
+
+          // The signed URL never crosses the boundary: no person carries it.
+          const allPeople = [
+            ...result!.followers.people,
+            ...result!.following.people,
+            ...result!.blocked.people,
+          ];
+          for (const person of allPeople) {
+            expect("avatarUrl" in person).toBe(false);
+          }
+
+          // The avatars landed in the cache as WebP files (0600).
+          const cached = await readFile(join(avatarRoot, "user.one.webp"));
+          expect(isWebp(new Uint8Array(cached))).toBe(true);
+          expect(existsSync(join(avatarRoot, "blocked.one.webp"))).toBe(true);
+        } finally {
+          await avatarSession.dispose();
+        }
+      } finally {
+        avatarServer.close();
+        await rm(avatarRoot, { recursive: true, force: true });
+      }
+    }, 60_000);
   });
 }
 
@@ -1836,6 +1936,12 @@ interface BlockedFixtureOptions {
   noRows?: boolean;
   /** The page never renders the panel at all (a wrong-page / layout change). */
   noPanel?: boolean;
+  /**
+   * The avatar `<img>` src for every row. When unset the fixture renders a
+   * query-less fake CDN URL (the probed layout's host family); the avatar
+   * collect test points it at the local fixture server (loopback http).
+   */
+  avatarSrc?: string;
 }
 
 /**
@@ -1868,6 +1974,7 @@ function blockedFixture(usernames: string[], opts: BlockedFixtureOptions = {}): 
     ghostRows: opts.ghostRows ?? false,
     noRows: opts.noRows ?? false,
     noPanel: opts.noPanel ?? false,
+    avatarSrc: opts.avatarSrc ?? null,
   })};
   const list = document.getElementById("list");
   const spinner = document.getElementById("spinner");
@@ -1875,12 +1982,20 @@ function blockedFixture(usernames: string[], opts: BlockedFixtureOptions = {}): 
   function makeRow(u) {
     // The row: ≥40px tall (the agent's climb bound), one Unblock control
     // inside, a bold username span OUTSIDE any role=button element, and a
-    // gray subtitle span. No anchors anywhere in the row.
+    // gray subtitle span. No anchors anywhere in the row. The avatar is a
+    // native <img> (probe 2026-12-17) — default src a query-less fake CDN
+    // URL; the avatar collect test points it at the local fixture server.
     const row = document.createElement("div");
     row.style.cssText =
       "display:flex;align-items:center;justify-content:space-between;" +
       "min-height:60px;padding:4px 8px;border-bottom:1px solid #eee;";
     row.dataset.u = u;
+    const avatar = document.createElement("img");
+    avatar.src = OPTS.avatarSrc || "https://fake-avatar.fbcdn.net/v/" + u;
+    avatar.width = 44;
+    avatar.height = 44;
+    avatar.alt = "";
+    avatar.style.cssText = "width:44px;height:44px;flex:none;background:#ddd;";
     const left = document.createElement("div");
     left.style.cssText = "display:flex;flex-direction:column;min-width:0;";
     const name = document.createElement("span");
@@ -1907,6 +2022,7 @@ function blockedFixture(usernames: string[], opts: BlockedFixtureOptions = {}): 
       row.remove();
       if (list.children.length === 0) spinner.style.display = "none";
     });
+    row.appendChild(avatar);
     row.appendChild(left);
     row.appendChild(control);
     return row;

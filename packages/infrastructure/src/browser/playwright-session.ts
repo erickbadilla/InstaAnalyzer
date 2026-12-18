@@ -84,6 +84,25 @@ export interface PlaywrightBrowserSessionOptions {
    */
   collectionParallelLists?: boolean;
   /**
+   * Avatar cache root (`<dataDir>/avatars/`, design D3). The collect run
+   * downloads each collected person's profile picture here at capture time
+   * (server-side, CDN-allowlisted); the API serves the cached WebP files.
+   * Production passes `layout.avatarsDir`; tests that don't exercise avatars
+   * omit it (the run then skips the download and reports null keys).
+   */
+  avatarsDir?: string;
+  /**
+   * CDN-host suffixes an avatar URL may point at (design D5). Production
+   * omits this (the agent uses the Instagram CDN suffixes); the avatar
+   * collect test points it at the loopback fixture server's host.
+   */
+  avatarHostSuffixes?: readonly string[];
+  /**
+   * Permit `http:` avatar fetches (the hermetic fixture server is plain
+   * http). Production omits this — only `https:` CDN URLs are fetched.
+   */
+  avatarAllowInsecureHttp?: boolean;
+  /**
    * Page overrides for supervised actions. Production omits this (the agent
    * uses Instagram's own pages); fixture tests point it at local pages.
    * `hideStoryUrl` overrides the "Hide story from" settings page, and
@@ -314,6 +333,12 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         dialogTimeoutMs: this.options.collectionDialogWaitMs?.timeout,
         dialogPollMs: this.options.collectionDialogWaitMs?.poll,
         parallelLists: this.options.collectionParallelLists,
+        // Avatar capture (spec data-collection): the cache root + the CDN-host
+        // allowlist. Production passes layout.avatarsDir and omits the test
+        // overrides; the avatar collect test points them at the fixture server.
+        avatarsDir: this.options.avatarsDir,
+        avatarHostSuffixes: this.options.avatarHostSuffixes,
+        avatarAllowInsecureHttp: this.options.avatarAllowInsecureHttp,
         // The third channel's page override (fixture tests point it at a
         // local page; production omits it — the agent uses Instagram's own).
         blockedAccountsUrl: this.options.actionUrls?.blockedAccountsUrl,

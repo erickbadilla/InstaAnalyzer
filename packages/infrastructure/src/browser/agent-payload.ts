@@ -79,7 +79,10 @@ export async function extractAgentPayload(bytes: Uint8Array, root: string): Prom
   const hash = createHash("sha256").update(bytes).digest("hex");
   const dir = join(root, "agent");
   const stamp = join(root, "agent.sha256");
-  const agentPath = join(dir, "playwright-agent.mjs");
+  // The payload mirrors the source layout: the agent lives under browser/
+  // (beside its sibling modules) and the avatar cache under filesystem/, so
+  // the agent's relative imports resolve in the extracted payload.
+  const agentPath = join(dir, "browser", "playwright-agent.mjs");
 
   if (existsSync(stamp) && readFileSync(stamp, "utf8").trim() === hash && existsSync(agentPath)) {
     return agentPath;

@@ -32,7 +32,9 @@ export type ApplicationErrorCode =
   | "STORY_MEDIA_NOT_FOUND"
   | "STORY_MEDIA_PATH_FORBIDDEN"
   | "STORY_MEDIA_INVALID_DESTINATION"
-  | "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE";
+  | "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE"
+  | "AVATAR_NOT_FOUND"
+  | "AVATAR_PATH_FORBIDDEN";
 
 export class ApplicationError extends Error {
   constructor(
@@ -171,6 +173,18 @@ export class ApplicationError extends Error {
       "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE",
       `The native folder picker is unavailable: ${reason}`,
       { reason },
+    );
+  }
+
+  static avatarNotFound(key: string): ApplicationError {
+    return new ApplicationError("AVATAR_NOT_FOUND", `Avatar not cached: ${key}`, { key });
+  }
+
+  static avatarPathForbidden(key: string): ApplicationError {
+    return new ApplicationError(
+      "AVATAR_PATH_FORBIDDEN",
+      "The avatar key is not accessible (it does not resolve under the avatar cache root)",
+      { key },
     );
   }
 }

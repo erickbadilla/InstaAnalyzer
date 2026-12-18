@@ -197,16 +197,16 @@ const sampleResult: BrowserCollectResult = {
   followers: {
     count: 2,
     people: [
-      { username: "user.one", displayName: "User One", following: true },
-      { username: "user_two", displayName: null, following: false },
+      { username: "user.one", displayName: "User One", following: true, avatarKey: "user.one.webp" },
+      { username: "user_two", displayName: null, following: false, avatarKey: null },
     ],
   },
   following: {
     count: 3,
     people: [
-      { username: "user.one", displayName: null, following: true },
-      { username: "carol", displayName: null, following: true },
-      { username: "dave", displayName: "Dave D", following: false },
+      { username: "user.one", displayName: null, following: true, avatarKey: "user.one.webp" },
+      { username: "carol", displayName: null, following: true, avatarKey: null },
+      { username: "dave", displayName: "Dave D", following: false, avatarKey: "dave.webp" },
     ],
   },
   blocked: { count: 0, people: [] },
@@ -276,6 +276,23 @@ describe("CollectFromBrowserUseCase", () => {
     expect(history[0]!.sourceFormat).toBe("browser_session");
   });
 
+  test("maps the avatar cache key to the local serve URL (never a signed URL)", async () => {
+    const browser = new ScriptedBrowserSession();
+    const ctx = setup(browser);
+    await ctx.useCase.execute({ accountId: "acc1" }, { pollIntervalMs: 1, timeoutMs: 1_000 });
+
+    // A person WITH an avatarKey → the profile's profile_pic_url is the local
+    // serve URL the API resolves under the avatar cache root (design D3).
+    const userOne = await ctx.profiles.getByUsername("user.one");
+    expect(userOne).not.toBeNull();
+    expect(userOne!.profilePicUrl).toBe("/api/avatars/user.one.webp");
+
+    // A person WITHOUT an avatarKey → null (the initials fallback).
+    const userTwo = await ctx.profiles.getByUsername("user_two");
+    expect(userTwo).not.toBeNull();
+    expect(userTwo!.profilePicUrl).toBeNull();
+  });
+
   test("imports the blocked-accounts channel as a third list (ADR 0023)", async () => {
     const browser = new ScriptedBrowserSession(
       {},
@@ -283,7 +300,9 @@ describe("CollectFromBrowserUseCase", () => {
         ...sampleResult,
         blocked: {
           count: 1,
-          people: [{ username: "blocked.user", displayName: null, following: false }],
+          people: [
+            { username: "blocked.user", displayName: null, following: false, avatarKey: null },
+          ],
         },
       },
     );

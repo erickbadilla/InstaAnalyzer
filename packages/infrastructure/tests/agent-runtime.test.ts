@@ -38,11 +38,16 @@ let tarAvailable = false;
   }
 }
 
-/** Build a synthetic agent payload (playwright-agent.mjs + node_modules/playwright/cli.js) as a tarball. */
+/**
+ * Build a synthetic agent payload mirroring the shipped layout — the agent
+ * under browser/ (beside its sibling modules) and node_modules at the payload
+ * root — as a tarball.
+ */
 async function buildFixtureTarball(dir: string, agentContent: string): Promise<Uint8Array> {
   const staging = join(dir, "staging");
+  await mkdir(join(staging, "browser"), { recursive: true });
   await mkdir(join(staging, "node_modules", "playwright"), { recursive: true });
-  await writeFile(join(staging, "playwright-agent.mjs"), agentContent);
+  await writeFile(join(staging, "browser", "playwright-agent.mjs"), agentContent);
   await writeFile(join(staging, "node_modules", "playwright", "cli.js"), "// fake cli\n");
   const tarball = join(dir, "payload.tar.gz");
   const result = Bun.spawnSync(["tar", "-czf", tarball, "-C", staging, "."]);

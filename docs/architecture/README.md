@@ -187,7 +187,7 @@ erDiagram
     text id PK "ig:<pk> or username-derived"
     text username UK
     text display_name
-    text profile_pic_url
+    text profile_pic_url "local serve URL (/api/avatars/…) or null — never a signed URL"
     int is_private
   }
   relationship_snapshots {
@@ -255,6 +255,13 @@ Notes:
   signed fbcdn URL (those expire and must never reach the DB/logs). Save is a **copy** to a
   user-chosen folder (`saved_path`), never a move, so saved items survive temp cleanup. No
   `UNIQUE(account_id, item_id)`: the same story captured in two runs is two rows.
+- `instagram_profiles.profile_pic_url` holds a **local serve reference** for browser-collected
+  profiles (`/api/avatars/<username>.webp`): the collect run downloads each picture server-side at
+  capture time (before the signed fbcdn URL expires) into the avatar cache (`<dataDir>/avatars/`,
+  0700 dir / 0600 files), and the signed URL never reaches the DB, logs, or dashboard (security
+  review §15). The cache is a username-keyed WebP store (resized to fit inside 144×144, quality
+  80), deduped across re-collects, and **persists across sessions** (unlike the per-run story temp
+  media).
 - Deleting an account cascades snapshots, operations, lists, import history, and `story_media`
   rows in one transaction, then removes the browser profile (ADR 0009); the account's story temp
   files are removed at the next startup (nothing is open then, so cleanup never races a viewer).

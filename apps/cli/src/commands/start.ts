@@ -64,8 +64,11 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
 
   // 3. Browser automation (Phase 8): a visible Chromium per account, driven
   // through a local Bun agent. The probe decides between the real adapter
-  // and an unavailable stub with an actionable message.
-  const browser = await createBrowserSession(layout.browserProfilesDir);
+  // and an unavailable stub with an actionable message. The avatar cache root
+  // (design D3) is threaded so the collect run downloads profile pictures.
+  const browser = await createBrowserSession(layout.browserProfilesDir, {
+    avatarsDir: layout.avatarsDir,
+  });
   if (browser instanceof PlaywrightBrowserSession) {
     ok("Browser automation", "ready — start sessions from the dashboard (visible Chromium)");
   } else {
@@ -88,6 +91,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
     staticDir,
     browser,
     storyTempDir: layout.storyTempDir,
+    avatarsDir: layout.avatarsDir,
   });
 
   ok("Server", `http://127.0.0.1:${handle.port} ${dim("(loopback only — never on your network)")}`);
