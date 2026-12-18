@@ -121,9 +121,9 @@ This browser collection is the only way new data enters the app (ADR 0017).
 | Windows  | `%APPDATA%\instagram-privacy-manager`                              |
 | Linux    | `$XDG_DATA_HOME/instagram-privacy-manager` (or `~/.local/share/…`) |
 
-Inside it: `instagram-privacy.db` (SQLite, mode 0600) and `browser-profiles/<account>/` (0700, one
-dedicated browser profile per account). The directory itself is 0700, so other local users cannot
-read it. Take it with you: `bun data export everything.json`. Erase it: `bun data delete --yes`
+Inside it: `instagram-privacy.db` (SQLite, mode 0600), `browser-profiles/<account>/` (0700, one
+dedicated browser profile per account), and `avatars/` (0700 — cached profile pictures captured at
+collect time, 0600 files). The directory itself is 0700, so other local users cannot read it. Take it with you: `bun data export everything.json`. Erase it: `bun data delete --yes`
 (removes the whole directory, browser profiles included).
 
 ## Production build
@@ -190,7 +190,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (670 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (690 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 

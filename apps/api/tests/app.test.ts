@@ -119,6 +119,8 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
   );
   // Story viewing (experimental, ADR 0024): a real temp root + the use case.
   const storyTempRoot = await mkdtemp(join(tmpdir(), "igpm-story-temp-"));
+  // Avatar cache root (design D3): a real directory the serve endpoint reads.
+  const avatarsRoot = await mkdtemp(join(tmpdir(), "igpm-avatars-"));
   const storyViewing = new StoryViewingUseCase(
     db.accounts,
     db.settings,
@@ -202,6 +204,7 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
     storyMedia: db.storyMedia,
     storyTempRoot,
+    avatarsRoot,
     storyViewing,
     storyTrayScan,
     folderPicker: new FakeFolderPicker({ path: "/picked/folder" }),
@@ -1397,11 +1400,11 @@ class ScriptedCollectBrowser extends UnavailableBrowserSession {
       self: null,
       followers: {
         count: 1,
-        people: [{ username: "alice", displayName: null, following: true }],
+        people: [{ username: "alice", displayName: null, following: true, avatarKey: null }],
       },
       following: {
         count: 1,
-        people: [{ username: "bob", displayName: null, following: false }],
+        people: [{ username: "bob", displayName: null, following: false, avatarKey: null }],
       },
       blocked: { count: 0, people: [] },
       followersTotal: 1,
@@ -2460,6 +2463,43 @@ function trayHit(
     ...overrides,
   };
 }
+
+describe("avatars API", () => {
+  test("401 without a session token", async () => {
+    const { app } = await makeApp();
+    const res = await request(app, "GET", "/api/avatars/user.one.webp", { token: "no" });
+    expect(res.status).toBe(401);
+  });
+
+  test("403 on a traversal key (a path escape is rejected)", async () => {
+    const { app } = await makeApp();
+    // An encoded separator decodes to `..` segments — the charset guard
+    // rejects the key before the filesystem is touched (api-security).
+    const res = await request(
+      app,
+      "GET",
+      `/api/avatars/${encodeURIComponent("../../outside.webp")}`,
+    );
+    expect(res.status).toBe(403);
+    expect(errorOf(await readJson(res)).code).toBe("AVATAR_PATH_FORBIDDEN");
+  });
+
+  test("404 for a key that is not cached", async () => {
+    const { app } = await makeApp();
+    const res = await request(app, "GET", "/api/avatars/nobody.webp");
+    expect(res.status).toBe(404);
+    expect(errorOf(await readJson(res)).code).toBe("AVATAR_NOT_FOUND");
+  });
+
+  test("200 + image/webp for a cached avatar", async () => {
+    const { app, deps } = await makeApp();
+    // The collect run's output shape: a WebP file under the avatar root.
+    await Bun.write(join(deps.avatarsRoot, "user.one.webp"), "RIFFxxxxWEBPavatar-bytes");
+    const res = await request(app, "GET", "/api/avatars/user.one.webp");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("image/webp");
+  });
+});
 
 describe("Story tray scan API", () => {
   test("scan returns the cross-referenced snapshot (only followings kept)", async () => {

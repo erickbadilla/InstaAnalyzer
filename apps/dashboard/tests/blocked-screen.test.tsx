@@ -260,6 +260,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreFetch?.();
   restoreFetch = null;
+  localStorage.removeItem("igpm.session-token");
   useBrowserGateStore.setState({ reason: null, pending: null, launchedByGate: false });
   useUiStore.getState().setActiveAccount(null);
   cleanup();
@@ -458,4 +459,23 @@ test("block card: the picker's search filters the pool it queries", async () => 
   const list = blockList!;
   expect(within(list).getByText("@carol")).toBeTruthy();
   expect(within(list).queryByText("@alice")).toBeNull();
+});
+
+test("avatar src: the stored blocked list's local serve URL carries the session token", async () => {
+  localStorage.setItem("igpm.session-token", "tok-456");
+  blockedRows = [{ ...DEFAULT_BLOCKED_ROWS[0]!, profilePicUrl: "/api/avatars/dave.webp" }];
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  renderWithClient(<Blocked />);
+
+  await screen.findByText("@dave");
+
+  // The <img> cannot send the x-igpm-session header, so the local serve URL
+  // gets the token as a query param (the StoryViewer file-endpoint pattern).
+  const img = document.querySelector<HTMLImageElement>(
+    'img.avatar[src*="/api/avatars/dave.webp"]',
+  );
+  expect(img).not.toBeNull();
+  expect(img!.getAttribute("src")).toBe("/api/avatars/dave.webp?token=tok-456");
 });

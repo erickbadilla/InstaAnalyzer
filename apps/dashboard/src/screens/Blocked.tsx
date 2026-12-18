@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { ApiError } from "../lib/api";
+import { ApiError, withSessionToken } from "../lib/api";
 import {
   useBlockedList,
   useCapabilities,
@@ -368,7 +368,10 @@ function BlockedPicker({
                 onChange={() => onToggle(row.profileId, !checked)}
                 aria-label={row.username}
               />
-              <Avatar src={row.profilePicUrl} fallback={usernameInitials(row.username)} />
+              <Avatar
+                src={withSessionToken(row.profilePicUrl)}
+                fallback={usernameInitials(row.username)}
+              />
               <a
                 className="row-name small"
                 href={instagramProfileUrl(row.username)}

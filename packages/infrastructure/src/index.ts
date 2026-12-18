@@ -45,6 +45,15 @@ export {
 
 export { resolveAppDataDir, ensureAppDataLayout, pathExists } from "./filesystem/app-data";
 export type { AppDataLayout } from "./filesystem/app-data";
+export {
+  AVATAR_CDN_HOST_SUFFIXES,
+  avatarFileName,
+  cacheAvatars,
+  isAllowedAvatarUrl,
+  type AvatarCacheOptions,
+  type AvatarCacheOutcome,
+  type AvatarRequest,
+} from "./filesystem/avatar-cache";
 export { FilesystemStoryTempStore } from "./filesystem/story-temp-store";
 export { NativeFolderPicker } from "./filesystem/native-folder-picker";
 export type { FolderPickerPort } from "./filesystem/native-folder-picker";

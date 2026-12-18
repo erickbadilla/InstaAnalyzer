@@ -154,7 +154,10 @@ function toImportCommand(accountId: string, result: BrowserCollectResult): Impor
     pk: null, // Browser rows expose no platform key; identity is the username.
     username: person.username,
     fullName: person.displayName,
-    profilePicUrl: null,
+    // The local avatar serve URL (design D3): the collect run cached the
+    // picture under `<username>.webp` and reports the LOCAL cache key — the
+    // signed CDN URL never reaches here. The API serves the file loopback-only.
+    profilePicUrl: person.avatarKey !== null ? `/api/avatars/${person.avatarKey}` : null,
     isPrivate: null,
   });
 

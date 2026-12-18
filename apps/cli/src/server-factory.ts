@@ -12,6 +12,8 @@ export interface ServerAppOptions {
   readonly browser?: BrowserSessionPort & BrowserProfileStore;
   /** Per-run story-media temp root (`<dataDir>/story-temp/`, design D8). */
   readonly storyTempDir: string;
+  /** Avatar cache root (`<dataDir>/avatars/`, design D3). */
+  readonly avatarsDir: string;
 }
 
 /**
@@ -29,6 +31,7 @@ export async function createServerApp(
     staticDir: options.staticDir,
     browser: options.browser,
     storyTempDir: options.storyTempDir,
+    avatarsDir: options.avatarsDir,
   });
   const handle = await startServer(deps, { port: options.port });
   return { guard, handle };

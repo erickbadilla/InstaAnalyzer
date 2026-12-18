@@ -63,6 +63,11 @@ export interface CompositionConfig {
    * story-viewing use case and the serve/save endpoints use it.
    */
   readonly storyTempDir: string;
+  /**
+   * Avatar cache root (`<dataDir>/avatars/`, design D3). The serve endpoint
+   * resolves avatar keys under it; the browser collect run downloads into it.
+   */
+  readonly avatarsDir: string;
 }
 
 /**
@@ -175,6 +180,7 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
     storyMedia: db.storyMedia,
     storyTempRoot: config.storyTempDir,
+    avatarsRoot: config.avatarsDir,
     storyViewing,
     storyTrayScan,
     folderPicker: new NativeFolderPicker(),

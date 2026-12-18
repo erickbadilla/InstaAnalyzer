@@ -418,6 +418,36 @@ opt-in, and consented per run; its security properties:
   execution; each run additionally requires explicit per-run consent. Preparation and confirmation
   never open the browser or block any request — only `execute` drives the agent.
 
+## 15. Profile pictures: the avatar cache (collect-time capture)
+
+The collect run captures each collected person's profile picture (spec `data-collection`). Its
+security properties mirror the story-media pattern (§14) — a signed URL never leaves the machine:
+
+- **Signed avatar URLs are never persisted.** The agent reads each row's avatar `<img>` src
+  (CDN-host allowlist: `*.fbcdn.net` / `*.cdninstagram.com` / `*.lookaside.instagram.com`,
+  `https:` only) and downloads the picture **server-side** into the avatar cache at capture time
+  (before the signed fbcdn URL expires). The database stores a **local serve reference**
+  (`/api/avatars/<username>.webp`) — the signed URL never reaches the API, the dashboard, the
+  database, or the logs (the secret scanner's `instagram-cdn-url` rule is the repository-side
+  backstop, §13). Per-item download failures are reported, not thrown — a missing picture falls
+  back to the initials avatar, never a crash.
+- **The serve endpoint is loopback + token-gated and traversal-safe.** `GET /api/avatars/:key`
+  sits behind the same `securityPlugin` as every `/api` route (§1). The key is validated against
+  the avatar-cache file-name charset (`^[a-zA-Z0-9._]{1,30}\.webp$` — anything else is 403
+  `AVATAR_PATH_FORBIDDEN`) and resolved under the avatar cache root, rejecting any path that
+  escapes it (the same `resolveUnderRoot` rule as the story-media serve endpoint); a picture that
+  is not cached is an honest 404 (`AVATAR_NOT_FOUND`), never a guess.
+- **The avatar cache is restrictive and bounded.** `<dataDir>/avatars/` is mode 0700 and each
+  picture file is 0600 (the data directory is 0700, §3). Files are small WebP (resized to fit
+  inside 144×144, quality 80), deduped by username (a re-collect is near-free), with a concurrency
+  cap (~8) and a per-image size cap (~2 MB). Unlike the story temp media (§14), the cache
+  **persists across sessions** — it is a username-keyed cache, not per-run media.
+- **The dashboard appends the session token only to local API URLs.** An `<img>` cannot send the
+  `x-igpm-session` header, so the avatar `src` gets `?token=…` (the StoryViewer file-endpoint
+  pattern). The helper appends the token **only** to `/api/`-prefixed URLs — an external URL (e.g.
+  an export-imported profile-picture URL) never receives it, so the session credential stays on
+  the loopback origin.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |

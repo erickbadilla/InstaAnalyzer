@@ -18,7 +18,12 @@
  */
 import { Window } from "happy-dom";
 
-const win = new Window();
+// A real base URL, not the default `about:blank`: the dashboard is served
+// same-origin, and relative `/api/...` URLs (avatar/story-media `<img>` srcs)
+// only resolve against an http(s) base. Against `about:blank` happy-dom cannot
+// parse them and fires `error` on the element (the Avatar falls back to
+// initials), which would mask exactly the srcs these tests assert on.
+const win = new Window({ url: "http://localhost" });
 
 const g = globalThis as Record<string, unknown>;
 

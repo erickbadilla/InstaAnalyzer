@@ -15,6 +15,7 @@ import { browserModule } from "./modules/browser";
 import { storyMediaModule } from "./modules/story-media";
 import { storyViewingModule } from "./modules/story-viewing";
 import { storyTrayModule } from "./modules/story-tray";
+import { avatarsModule } from "./modules/avatars";
 import { serveStatic } from "./static";
 import type { AppDependencies } from "./deps";
 
@@ -58,7 +59,8 @@ export function createApp(deps: AppDependencies) {
     .use(browserModule(deps))
     .use(storyMediaModule(deps))
     .use(storyViewingModule(deps))
-    .use(storyTrayModule(deps));
+    .use(storyTrayModule(deps))
+    .use(avatarsModule(deps));
 
   // Elysia 1.4 has no `notFound` hook; a handler mounted with no path is
   // the catch-all for routes nothing else claimed.

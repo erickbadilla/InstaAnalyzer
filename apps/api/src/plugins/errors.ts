@@ -47,6 +47,8 @@ const APPLICATION_ERROR_STATUS: Record<ApplicationErrorCode, number> = {
   STORY_MEDIA_PATH_FORBIDDEN: 403,
   STORY_MEDIA_INVALID_DESTINATION: 400,
   STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE: 503,
+  AVATAR_NOT_FOUND: 404,
+  AVATAR_PATH_FORBIDDEN: 403,
 };
 
 function mapApplicationError(error: ApplicationError): MappedError {

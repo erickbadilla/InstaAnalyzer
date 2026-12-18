@@ -55,6 +55,21 @@ export function setSessionToken(token: string | null): void {
 }
 
 /**
+ * Appends the session token to a LOCAL API URL for contexts that cannot send
+ * headers (`<img src>`, `<video src>` — the security plugin also accepts the
+ * token as a query param). Only `/api/`-prefixed URLs get the token: an
+ * external URL (e.g. an export-imported profile picture URL) must never
+ * receive it. `null` passes through (the caller's fallback handles it).
+ */
+export function withSessionToken(url: string | null): string | null {
+  if (url === null || !url.startsWith("/api/")) return url;
+  const token = getSessionToken();
+  if (token === null) return url;
+  const joiner = url.includes("?") ? "&" : "?";
+  return `${url}${joiner}token=${encodeURIComponent(token)}`;
+}
+
+/**
  * One-time capture of the token the CLI put in the URL (`/?token=…`), then
  * scrub it from the address bar and history. Called at module load.
  */

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProfileViewRowDto, RelationshipCountsDto } from "@instaanalyzer/api";
 
-import { ApiError } from "../lib/api";
+import { ApiError, withSessionToken } from "../lib/api";
 import {
   useAnalysis,
   useCollectFromBrowser,
@@ -552,7 +552,7 @@ function RowContent({
         title={t("rel.openOnInstagram")}
       >
         <Avatar
-          src={row.profilePicUrl}
+          src={withSessionToken(row.profilePicUrl)}
           fallback={usernameInitials(row.username)}
           title={`@${row.username}`}
         />

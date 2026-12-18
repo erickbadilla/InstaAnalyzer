@@ -274,6 +274,13 @@ export interface CollectedPerson {
   displayName: string | null;
   /** Whether the viewer follows this profile, per the page's button state. */
   following: boolean | null;
+  /**
+   * The local avatar cache key (`<username>.webp`) when the collect run
+   * cached this person's profile picture (design D3); `null` when there is
+   * none. The signed CDN URL NEVER crosses this boundary — only the local
+   * key, which the API resolves under the avatar cache root.
+   */
+  avatarKey: string | null;
 }
 
 export interface CollectedList {

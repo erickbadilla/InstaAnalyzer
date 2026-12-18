@@ -225,6 +225,12 @@
  *    — the wbloks family again, with `pointer-events: none` on the inner
  *    divs (the row is the clickable unit). The Unblock control is
  *    div[role='button'] with aria-label "Unblock" (inner span fw 700).
+ *  - AVATAR CORRECTION (probe 2026-12-17, job-tmp/blocked-avatar-probe.mjs —
+ *    SUPERSEDES the 2026-12-07 "background-image div" note above): the
+ *    blocked-accounts row avatar is a NATIVE `<img>` (44×44, signed fbcdn
+ *    `src`, host `*.fna.fbcdn.net`) on all 166 rows. The collect run reads
+ *    it (CDN-host allowlist) and downloads it server-side at capture time
+ *    (spec data-collection: profile pictures captured at collect time).
  *  - RENDER: all rows render at once (165 rendered on the census run);
  *    incremental bottom-scrolls add nothing (no lazy-load). A cap above the
  *    list length is unobserved — the CF page's ~200 render cap suggests one
@@ -405,6 +411,12 @@ import {
   extractStoryItems,
   extractStoryItemsFromHtml,
 } from "./story-capture.ts";
+// Avatar cache (spec data-collection: profile pictures captured at collect
+// time). The agent reads each row's avatar <img> src (CDN-host allowlist) and
+// downloads it server-side here — the signed fbcdn URL never crosses the
+// JSON-RPC boundary. Same payload requirement as the modules above
+// (scripts/build-executable.mjs stages it under filesystem/).
+import { AVATAR_CDN_HOST_SUFFIXES, cacheAvatars } from "../filesystem/avatar-cache.ts";
 
 /** accountId → live browser session. */
 const sessions = new Map();
@@ -1355,8 +1367,16 @@ const BLOCKED_PAGE_STATE = () => {
  * No coordinates are returned: the caller re-locates a row to click it
  * through BLOCKED_ROW_FIND at fresh pixels (the list re-renders on every
  * commit, exactly like the story and CF pages).
+ *
+ * AVATAR (probe 2026-12-17): the row's avatar is a native `<img>` (44×44,
+ * signed fbcdn src). Its src is read here and kept ONLY when the host is on
+ * the CDN allowlist (`arg.avatarHostSuffixes`) — the first gate; the
+ * agent-side cache module re-checks the protocol before fetching. The signed
+ * URL is INTERNAL to the agent (never reported); `runCollection` downloads it
+ * and replaces it with a local cache key.
  */
-const BLOCKED_ALL_ROWS = () => {
+const BLOCKED_ALL_ROWS = (arg) => {
+  const suffixes = (arg && arg.avatarHostSuffixes) || [];
   const normalize = (t) => (t || "").replace(/\s+/g, " ").trim().toLowerCase();
   const USERNAME = /^[a-z0-9._]{1,30}$/;
   const isVisible = (el) => {
@@ -1364,6 +1384,24 @@ const BLOCKED_ALL_ROWS = () => {
     if (r.width < 1 || r.height < 1) return false;
     const s = getComputedStyle(el);
     return s.display !== "none" && s.visibility !== "hidden";
+  };
+  // The row's avatar <img> src, allowlisted by host suffix. No protocol check
+  // here (the cache module owns https); a non-allowlisted host yields null.
+  const avatarSrc = (row) => {
+    const img = row.querySelector("img");
+    if (!img) return null;
+    const raw = img.getAttribute("src");
+    if (!raw) return null;
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    const host = (u.hostname || "").toLowerCase();
+    if (host === "") return null;
+    const allowed = suffixes.some((s) => host === s || host.endsWith("." + s));
+    return allowed ? u.href : null;
   };
   const controls = [...document.querySelectorAll("div[role='button']")]
     .filter((b) => (b.getAttribute("aria-label") || "").toLowerCase() === "unblock")
@@ -1396,8 +1434,9 @@ const BLOCKED_ALL_ROWS = () => {
     seen.add(username);
     // The full CollectedPerson shape: the blocked page's rows carry no
     // display name or follow state worth reading (blocking is its own
-    // state), so both are null rather than absent.
-    rows.push({ username, displayName: null, following: null });
+    // state), so both are null rather than absent. `avatarUrl` is the
+    // allowlisted <img> src (or null) — internal to the agent.
+    rows.push({ username, displayName: null, following: null, avatarUrl: avatarSrc(row) });
   }
   return { rows, count: rows.length };
 };
@@ -1598,10 +1637,12 @@ const NATIVE_UNBLOCK_BUTTON = () => {
  * page instead. `self` is excluded from the rows.
  */
 // Single object argument on purpose: `page.evaluate` accepts exactly one
-// argument (Playwright throws on more), so the caller passes `{ self, full }`.
+// argument (Playwright throws on more), so the caller passes
+// `{ self, full, avatarHostSuffixes }`.
 const DIALOG_EXTRACT = (arg) => {
   const self = arg.self;
   const full = arg.full;
+  const suffixes = arg.avatarHostSuffixes || [];
   const RESERVED = new Set([
     "p",
     "reel",
@@ -1684,6 +1725,26 @@ const DIALOG_EXTRACT = (arg) => {
     }
     return c;
   };
+  // The row's avatar <img> src, allowlisted by host suffix (the live modal
+  // renders the avatar as an <img> in the avatar-link column). No protocol
+  // check here — the agent-side cache module owns https; a non-allowlisted
+  // host yields null. INTERNAL to the agent (never reported).
+  const avatarSrc = (row) => {
+    const img = row.querySelector("img");
+    if (!img) return null;
+    const raw = img.getAttribute("src");
+    if (!raw) return null;
+    let u;
+    try {
+      u = new URL(raw, location.href);
+    } catch {
+      return null;
+    }
+    const host = (u.hostname || "").toLowerCase();
+    if (host === "") return null;
+    const allowed = suffixes.some((s) => host === s || host.endsWith("." + s));
+    return allowed ? u.href : null;
+  };
   const collectRows = (root) => {
     const out = new Map();
     for (const a of root.querySelectorAll("a[href]")) {
@@ -1729,7 +1790,7 @@ const DIALOG_EXTRACT = (arg) => {
           .trim();
         if (fromRow.length >= 2) displayName = fromRow.slice(0, 120);
       }
-      out.set(username, { username, displayName, following });
+      out.set(username, { username, displayName, following, avatarUrl: avatarSrc(row) });
     }
     return out;
   };
@@ -1836,6 +1897,10 @@ async function collectListModal(session, self, label, opts) {
   const started = Date.now();
   const expectedTotal = opts.expectedTotal ?? null;
   const maxRetries = opts.maxRetries ?? 2;
+  // The CDN-host allowlist for the row avatar <img> src (design D5). Tests
+  // override it via the collect args (the fixture server is loopback http);
+  // production uses the Instagram CDN suffixes.
+  const avatarSuffixes = opts.avatarHostSuffixes ?? AVATAR_CDN_HOST_SUFFIXES;
   const seen = new Map(); // Accumulate rows across retries
   const delay = () =>
     sleep(
@@ -1955,7 +2020,13 @@ async function collectListModal(session, self, label, opts) {
       }
       let count = 0;
       try {
-        count = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: false })).count;
+        count = (
+          await session.page.evaluate(DIALOG_EXTRACT, {
+            self,
+            full: false,
+            avatarHostSuffixes: avatarSuffixes,
+          })
+        ).count;
       } catch {
         // Page mid-navigation — treat as no growth.
       }
@@ -1977,7 +2048,13 @@ async function collectListModal(session, self, label, opts) {
     }
 
     try {
-      people = (await session.page.evaluate(DIALOG_EXTRACT, { self, full: true })).people;
+      people = (
+        await session.page.evaluate(DIALOG_EXTRACT, {
+          self,
+          full: true,
+          avatarHostSuffixes: avatarSuffixes,
+        })
+      ).people;
     } catch {
       // Keep whatever the last successful check saw.
     }
@@ -2337,7 +2414,11 @@ async function runCollection(session, job, args) {
     // An empty list is a REAL state here (unlike the two lists, where a
     // zero-row read errors): a user with no blocked accounts is normal.
     if (ready.empty) return { ended: "ok", people: [] };
-    const scan = await blockedTask.evaluate(BLOCKED_ALL_ROWS).catch(() => null);
+    const scan = await blockedTask
+      .evaluate(BLOCKED_ALL_ROWS, {
+        avatarHostSuffixes: args.avatarHostSuffixes ?? AVATAR_CDN_HOST_SUFFIXES,
+      })
+      .catch(() => null);
     if (!scan || !Array.isArray(scan.rows)) {
       return { ended: "error", reason: "its rows could not be read" };
     }
@@ -2483,12 +2564,75 @@ async function runCollection(session, job, args) {
   }
 
   if (job.state !== "running") return;
+
+  // -- avatars (spec data-collection: profile pictures captured at collect
+  // time) ---------------------------------------------------------------
+  // Every unique username across the three channels gets its avatar downloaded
+  // server-side (CDN-allowlisted, size-capped) into the avatar cache, and the
+  // signed URL is REPLACED by the local cache key — it never crosses the
+  // JSON-RPC boundary. Per-item failures are reported (avatarKey null), never
+  // thrown: a run with one bad avatar still delivers the rest.
+  await cacheCollectedAvatars(job, args);
+
   // Park the window first, and only then report "done": the next job's first
   // navigation must not race this one (an in-flight navigation aborts it).
   await session.page
     .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
     .catch(() => {});
   finish();
+}
+
+/**
+ * Downloads the collected people's avatars into the avatar cache and rewrites
+ * each person to carry the LOCAL cache key instead of the signed URL.
+ *
+ * The signed fbcdn avatar URL is INTERNAL to the agent: it is read from the
+ * row's `<img>` src, downloaded here (server-side, CDN-allowlisted), and
+ * REPLACED by the cache key before the job reports `done` — it never crosses
+ * the JSON-RPC boundary, is never persisted, and never appears in a log
+ * (secret scanner). A per-item failure yields `avatarKey: null`, never a
+ * thrown error (a run with one bad avatar still delivers the rest).
+ *
+ * When no avatar root was provided (`args.avatarsDir` absent — the fixture
+ * tests that don't exercise avatars), the download is skipped and every
+ * `avatarKey` is null; the signed URL is still stripped.
+ */
+async function cacheCollectedAvatars(job, args) {
+  const lists = [job.followers, job.following, job.blocked];
+  // Unique {username, url} requests across the three channels (a person can
+  // appear in followers AND following; the cache dedupes by username anyway).
+  const requests = [];
+  const seen = new Set();
+  for (const list of lists) {
+    if (!list || !Array.isArray(list.people)) continue;
+    for (const person of list.people) {
+      if (typeof person.avatarUrl !== "string" || person.avatarUrl === "") continue;
+      if (seen.has(person.username)) continue;
+      seen.add(person.username);
+      requests.push({ username: person.username, url: person.avatarUrl });
+    }
+  }
+
+  const outcomes = args.avatarsDir
+    ? await cacheAvatars(requests, args.avatarsDir, {
+        allowedHostSuffixes: args.avatarHostSuffixes,
+        allowInsecureHttp: args.avatarAllowInsecureHttp,
+      })
+    : [];
+  const keyByUsername = new Map();
+  for (const outcome of outcomes) keyByUsername.set(outcome.username, outcome.key);
+
+  // Rewrite every person: {username, displayName, following, avatarKey} — the
+  // signed avatarUrl is REMOVED (never reported).
+  for (const list of lists) {
+    if (!list || !Array.isArray(list.people)) continue;
+    list.people = list.people.map((person) => ({
+      username: person.username,
+      displayName: person.displayName,
+      following: person.following,
+      avatarKey: keyByUsername.get(person.username) ?? null,
+    }));
+  }
 }
 
 function collectStatus(args) {

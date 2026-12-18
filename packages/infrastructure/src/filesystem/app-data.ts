@@ -23,6 +23,13 @@ export interface AppDataLayout {
    * Run folders persist for the app session and are cleared at startup.
    */
   readonly storyTempDir: string;
+  /**
+   * Avatar cache root (design D3): `<root>/avatars/<username>.webp`. The
+   * collect run downloads each collected person's profile picture here at
+   * capture time; the API serves the files loopback-only. 0700 dir, 0600
+   * files.
+   */
+  readonly avatarsDir: string;
 }
 
 function homeDirectory(env: Record<string, string | undefined>): string {
@@ -60,16 +67,19 @@ export function resolveAppDataDir(
 export async function ensureAppDataLayout(root: string): Promise<AppDataLayout> {
   const browserProfilesDir = join(root, "browser-profiles");
   const storyTempDir = join(root, "story-temp");
+  const avatarsDir = join(root, "avatars");
   // Restrictive permissions where the platform allows (spec §10.2).
   await mkdir(root, { recursive: true, mode: 0o700 });
   await mkdir(browserProfilesDir, { recursive: true, mode: 0o700 });
   await mkdir(storyTempDir, { recursive: true, mode: 0o700 });
+  await mkdir(avatarsDir, { recursive: true, mode: 0o700 });
 
   const layout: AppDataLayout = {
     root,
     databasePath: join(root, "instagram-privacy.db"),
     browserProfilesDir,
     storyTempDir,
+    avatarsDir,
   };
   return layout;
 }

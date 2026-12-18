@@ -410,6 +410,11 @@ includes the file imports cleanly without a Close Friends section.
   avatar a background-image div. Inner divs carry `pointer-events: none` (the row is the clickable
   unit — the wbloks family of §5.1). The Unblock control is `div[role='button']` with
   `aria-label="Unblock"` (inner span fw 700).
+  **AMENDED 2026-12-17 (probe `job-tmp/blocked-avatar-probe.mjs`):** the row avatar is a **native
+  `<img>`** (44×44, signed fbcdn `src`, host `*.fna.fbcdn.net`) on all 166 rows — the
+  "background-image div" note above is **stale** (superseded; the agent file header carries the
+  same correction). The collect run reads the `<img>` src (CDN-host allowlist) and downloads the
+  picture server-side at capture time (spec `data-collection`: profile pictures).
 - **Render cap:** all rows render at once (165 on the census run); incremental bottom-scrolls add
   nothing (no lazy-load). Whether a cap exists above the list length is **unobserved** (the CF
   page's ~200 render cap, §5.6, suggests one may exist; 165 < 200 cannot tell).

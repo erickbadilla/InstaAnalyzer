@@ -32,8 +32,18 @@ const snapshot = {
 
 const counts = { followers: 3, following: 2, mutual: 1, notFollowingBack: 2, fans: 2 };
 
-/** The followers pool the default view lists. */
-const followerRows = [
+/** The followers pool the default view lists. Mutable per test (avatar test). */
+interface FollowerRow {
+  profileId: string;
+  username: string;
+  displayName: string | null;
+  profilePicUrl: string | null;
+  isPrivate: boolean | null;
+  usernameAtCapture: string;
+  relationship: "fan" | "not-following-back";
+}
+
+const DEFAULT_FOLLOWER_ROWS: FollowerRow[] = [
   {
     profileId: "p-alice",
     username: "alice",
@@ -41,7 +51,7 @@ const followerRows = [
     profilePicUrl: null,
     isPrivate: null,
     usernameAtCapture: "alice",
-    relationship: "fan" as const,
+    relationship: "fan",
   },
   {
     profileId: "p-carol",
@@ -50,9 +60,10 @@ const followerRows = [
     profilePicUrl: null,
     isPrivate: true,
     usernameAtCapture: "carol",
-    relationship: "not-following-back" as const,
+    relationship: "not-following-back",
   },
 ];
+let followerRows: FollowerRow[] = DEFAULT_FOLLOWER_ROWS;
 
 /** The browser session state the gate's fresh check reads. Mutable per test. */
 let browserState: { phase: string; message: string | null; loggedIn: boolean | null } = {
@@ -166,6 +177,7 @@ const { Relationships } = await import("../src/screens/Relationships");
 
 beforeEach(() => {
   useUiStore.getState().setActiveAccount("acc-1");
+  followerRows = DEFAULT_FOLLOWER_ROWS;
   browserState = { phase: "active", message: null, loggedIn: true };
   // Module-level stores: start each test with no pending gate / selection.
   useBrowserGateStore.setState({ reason: null, pending: null, launchedByGate: false });
@@ -176,6 +188,7 @@ beforeEach(() => {
 afterEach(() => {
   restoreFetch?.();
   restoreFetch = null;
+  localStorage.removeItem("igpm.session-token");
   useBrowserGateStore.setState({ reason: null, pending: null, launchedByGate: false });
   useUiStore.getState().setActiveAccount(null);
   cleanup();
@@ -232,4 +245,34 @@ test("fetch control: a closed session shows the gate prompt and fires no collect
 
   // Cancel the prompt so the pending gate settles before cleanup.
   fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+});
+
+test("avatar src: a local serve URL carries the session token; an external URL never does", async () => {
+  localStorage.setItem("igpm.session-token", "tok-123");
+  followerRows = [
+    { ...DEFAULT_FOLLOWER_ROWS[0]!, profilePicUrl: "/api/avatars/alice.webp" },
+    { ...DEFAULT_FOLLOWER_ROWS[1]!, profilePicUrl: "https://example.invalid/pic.jpg" },
+  ];
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  renderWithClient(<Relationships />);
+
+  await screen.findByText("@alice");
+
+  // The <img> cannot send the x-igpm-session header, so the local serve URL
+  // gets the token as a query param (the StoryViewer file-endpoint pattern).
+  const local = document.querySelector<HTMLImageElement>(
+    'img.avatar[src*="/api/avatars/alice.webp"]',
+  );
+  expect(local).not.toBeNull();
+  expect(local!.getAttribute("src")).toBe("/api/avatars/alice.webp?token=tok-123");
+
+  // An external URL (an export-imported picture) must NEVER receive the
+  // token — the session credential stays on the loopback origin.
+  const external = document.querySelector<HTMLImageElement>(
+    'img.avatar[src*="example.invalid"]',
+  );
+  expect(external).not.toBeNull();
+  expect(external!.getAttribute("src")).toBe("https://example.invalid/pic.jpg");
 });
