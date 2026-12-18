@@ -17,7 +17,7 @@ Each subdirectory here is one unit of proposed work (an OpenSpec **change**). Th
 3. **Archive** — `bunx openspec archive <name>` (or `/openspec-archive-change`) moves the
    change to `changes/archive/<date>-<name>/` and merges its `specs/` deltas into the main
    `openspec/specs/`. Then run the `doc-sync` skill to sync the periphery (ADR index,
-   feasibility, security review, architecture, CLAUDE.md module-status table) — archive
+   feasibility, security review, architecture, AGENTS.md module-status table) — archive
    only merges spec deltas, it does not touch those.
 
 ## Validation

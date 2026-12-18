@@ -1,7 +1,8 @@
 # InstaAnalyzer documentation map
 
 One-page index: what question each document answers, when to read it, who maintains it.
-**The session entry point is `CLAUDE.md`** — start there, then come here for the doc you
+**The session entry point is `AGENTS.md`** (the agent-neutral orientation map; Claude Code
+reads it through the thin `CLAUDE.md` adapter) — start there, then come here for the doc you
 need. This repo is developed AI-first with [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 requirements live in small per-capability specs, pending work lives as change proposals.
 
@@ -27,7 +28,7 @@ requirements live in small per-capability specs, pending work lives as change pr
 | What stack/version constraints apply? | `docs/feasibility/stack-integrations.md` | `doc-sync` |
 | What's pending to be developed? | `openspec/changes/` | the change workflow (`/openspec-propose` → apply → archive) |
 | Project constraints for OpenSpec artifacts | `openspec/config.yaml` | this repo |
-| How do I orient at session start? | `CLAUDE.md` | this repo |
+| How do I orient at session start? | `AGENTS.md` | this repo |
 
 ## Capability specs (`openspec/specs/`)
 

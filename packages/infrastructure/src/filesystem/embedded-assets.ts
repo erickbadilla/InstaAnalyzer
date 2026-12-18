@@ -18,7 +18,7 @@
  * is derived here — from `import.meta.dir` when Bun virtualizes it (a
  * non-bytecode compiled executable), falling back to the documented scheme
  * root (`/$bunfs/root`) under `--bytecode`, where `import.meta.dir` points at
- * the build machine's source directory instead (a Bun gotcha — CLAUDE.md).
+ * the build machine's source directory instead (a Bun gotcha — AGENTS.md).
  *
  * `Bun.isStandaloneExecutable` is the cheap compiled-mode signal: unlike
  * `Bun.embeddedFiles.length > 0`, reading it materializes no Blob objects, so
