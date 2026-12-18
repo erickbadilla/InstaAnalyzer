@@ -2,7 +2,7 @@ schema: spec-driven
 
 # Constraints that guide OpenSpec artifacts and workflows — only what an agent
 # cannot infer by reading the code. General project context (tech stack,
-# architecture, module status) lives in CLAUDE.md and docs/README.md, not here.
+# architecture, module status) lives in AGENTS.md and docs/README.md, not here.
 context: |
   InstaAnalyzer is a local-first Instagram analytics/cleanup tool (Bun + Elysia +
   React 19 + bun:sqlite + a Playwright browser co-process). These security
@@ -41,9 +41,9 @@ operations:
   apply:
     guidance:
       - Account-changing tasks are read-back verified (no assumed success).
-      - Run targeted checks for the changed area, then the full gate (CLAUDE.md).
+      - Run targeted checks for the changed area, then the full gate (AGENTS.md).
   archive:
     guidance:
       - After archiving, run the doc-sync skill to sync the periphery (ADR index,
-        feasibility, security review, architecture, CLAUDE.md module status table);
+        feasibility, security review, architecture, AGENTS.md module status table);
         archive only merges spec deltas.

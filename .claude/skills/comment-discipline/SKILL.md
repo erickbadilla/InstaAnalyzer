@@ -73,5 +73,5 @@ user wants it):
 
 - Load-bearing comments (why / gotcha / invariant / pointer).
 - File headers — especially `playwright-agent.mjs` (the live-DOM census;
-  CLAUDE.md says "read before touching any agent code").
+  AGENTS.md says "read before touching any agent code").
 - Comments that point to a doc (they're the cheap navigation aid).

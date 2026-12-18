@@ -1,0 +1,175 @@
+# InstaAnalyzer — orientation for coding sessions
+
+Local-first **InstaAnalyzer**: follower analytics (fast browser collect — the sole
+data path), batch unfollow, remove-follower, story exclusion/inclusion, Close Friends
+lists, durable operation history. Stack: Bun + Elysia + React 19
+(Eden Treaty) + `bun:sqlite`, plus a **Bun Playwright co-process** (stdio JSON-RPC,
+never a port) that drives a *visible* Chromium in the user's own session. Hexagonal
+architecture (`packages/` → domain/application; `apps/` → cli/api/dashboard). Git repo
+(branch `main`); releases are tagged `v*` and published to repo releases.
+
+This file is the orientation map for every coding session; `docs/README.md` is the
+full documentation index. The repo is developed **AI-first with OpenSpec**: current
+requirements live in small per-capability specs (`openspec/specs/<capability>/`), and
+pending work lives as change proposals (`openspec/changes/`). **Keep docs current in
+the same session as the change that makes them stale** — the `doc-sync` skill maps each
+change type to its home document; invoke it after any non-trivial change. Local skills:
+`doc-sync`, `verify`, `live-probe`, plus the OpenSpec workflow skills (`/openspec-propose`,
+`/openspec-apply-change`, `/openspec-archive-change`).
+
+## Start of session
+
+1. **Pending work** — `bunx openspec list --changes`: what's proposed and in flight. If
+   resuming, read that change's `openspec/changes/<name>/tasks.md` (Resume notes first).
+2. **Current requirements** — read `openspec/specs/<capability>/spec.md` for your area
+   (`bunx openspec list --specs` for the inventory). **Never** the frozen `docs/spec.md`.
+3. **Decisions & live-DOM facts** — `docs/adr/` (index `docs/adr/README.md`) and the
+   `playwright-agent.mjs` file header.
+4. Then the area table below.
+
+## The gate (run after any code change, from the repo root)
+
+```bash
+cd /Users/exampleuser/Documents/Programming/InstaAnalyzer
+bun install && bun run typecheck && bun run lint && bun test && bun run build
+```
+
+~2.5 min; `bun test` is real headless Chromium against local fixtures (self-skips when
+Chromium is absent).
+
+## Build & releases (executables — ADR 0019/0020)
+
+- `bun run build:executable` — builds single-file executables (Windows, macOS arm64 + x64,
+  Linux) into `dist-exe/` as zips: the binary only. The dashboard is embedded via `--asset`;
+  the Playwright agent + pure-JS `playwright`/`playwright-core` are embedded as a single
+  `agent-payload.tar.gz` (~4 MB compressed) that is extracted to a platform cache directory
+  on first use (keyed on a SHA-256 stamp). Bytecode mode (`--bytecode`; `--no-bytecode`
+  builds the source-embedding variant — the Windows-startup-failure isolation fallback,
+  ADR 0019 amendment 2026-12-06). No Bun install needed at runtime.
+- CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
+  lint → **secret & PII scan** (`scripts/check-no-secrets.mjs`) → unit tests (backend +
+  frontend) → dashboard build. Branch protection on `main` should require the **Unit tests
+  (backend + frontend)** check. The same scan runs locally as a **pre-commit hook**
+  (`scripts/install-hooks.mjs`, wired through `postinstall` — `bun install` installs it):
+  it refuses commits carrying credentials, signed Instagram CDN URLs, embedded base64
+  images, or any image file (security review §13). On macOS the same hook also builds +
+  smokes the native executable (`scripts/smoke-mac.mjs` — version/help/doctor/serve; ~16s,
+  `git commit --no-verify` skips it; see ADR 0019). Native **executable smoke
+  test** jobs (Windows, Linux runners — macOS stays build-verified via cross-compilation +
+  the tag-time compatibility matrix; macOS runners bill at 10× the Linux rate) build the
+  shipped bytecode config on real runners and assert non-empty output + exit codes for
+  `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP
+  serving (`scripts/smoke-exe.mjs`).
+- Releases (`.github/workflows/release.yml`) publish the zips to repo releases on `v*` tag
+  push (version stamped from the tag).
+- Compatibility (`.github/workflows/compatibility.yml`) — builds each platform's target on its
+  own runner and smoke-tests the binary via `scripts/smoke-exe.mjs` (asserted output + exit
+  codes, no Bun/Node.js setup in the test step) on `v*` tag pushes and manual dispatch, plus a
+  **bytecode isolation** job (dispatch or `v*` tags — no event guard): builds Windows with
+  and without `--bytecode` and records which variant smokes clean. Cross-compilation of all four targets is verified;
+  runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are unverified
+  until a full run passes there.
+- Gotcha: in a `--bytecode`-compiled binary `import.meta.url`/`import.meta.dir` point at the
+  build machine's source path (a non-bytecode compiled executable virtualizes them to
+  `/$bunfs/root`) — never resolve assets from either. Embedded assets are located through
+  `Bun.embeddedFiles` + `Bun.isStandaloneExecutable` (`packages/infrastructure/src/filesystem/
+  embedded-assets.ts`): `resolveAgentRuntime()` reads the embedded tarball's bytes straight
+  from its Blob and extracts them to a cache directory; `resolveStaticDir()` returns the
+  embedded dashboard's virtual directory derived from the entry names. Never pass a
+  `/$bunfs/...` path through `node:path`'s win32 helpers — they rewrite it to `\$bunfs\...`,
+  which `Bun.file` cannot read (serveStatic joins virtual bases with POSIX semantics).
+- **Browser install** — `browser install` (both modes; compiled binary re-invokes itself with
+  `BUN_BE_BUN=1`) downloads the pinned Playwright Chromium. It resolves the agent runtime
+  parent-side (extracting the embedded payload first), then runs `node_modules/playwright/cli.js`
+  via the same runtime — no external Node.js or Bun needed. In a source checkout the command is
+  `bun browser install`; in the compiled binary, `InstaAnalyzer browser install`.
+
+## Read before working on…
+
+| Area | Start here |
+| --- | --- |
+| Current requirements | `openspec/specs/<capability>/spec.md` (per-capability; `bunx openspec list --specs`) — **not** the frozen `docs/spec.md` |
+| Pending work (what to develop next) | `openspec/changes/` (`bunx openspec list --changes`; propose → apply → archive) |
+| Why a decision was made | `docs/adr/` — index in `docs/adr/README.md` |
+| System shape (processes, layers, data model, state machines) | `docs/architecture/README.md` |
+| What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
+| Security analysis (threat model, accepted risks) | `docs/security/review.md` |
+| Full documentation index | `docs/README.md` |
+| **Browser automation** | **`packages/infrastructure/src/browser/playwright-agent.mjs` — its file header is the map: live-DOM census (2026-11-18/19/20/22), hydration races, trusted-click mechanics, probe rationale. Read it before touching any agent code.** |
+
+## Module status (what exists; the detail lives in the capability spec)
+
+| Module | Status | Spec | ADR |
+| --- | --- | --- | --- |
+| Collect (followers / following / blocked) | implemented | `openspec/specs/data-collection/` | 0017 |
+| Analytics (views, relationship calcs) | implemented | `openspec/specs/analytics/` | — |
+| Follower movement | implemented | `openspec/specs/follower-movement/` | 0016 |
+| Unfollow / remove-follower | implemented | `openspec/specs/unfollow/` | 0013 |
+| Story exclusion (`hideStory`) | implemented | `openspec/specs/story-privacy/` | 0013 |
+| Story inclusion (`includeStory`) | implemented | `openspec/specs/story-privacy/` | 0014 |
+| Close Friends lists | implemented | `openspec/specs/close-friends/` | 0015 |
+| Block / unblock | implemented | `openspec/specs/block-unblock/` | 0023 |
+| Story-tray scan (active-stories discovery) | implemented | `openspec/specs/story-tray-scan/` | — |
+| Story viewing (experimental, silent) | implemented | `openspec/specs/story-viewing/` | 0024 |
+| Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
+| Post audience | **removed** 2026-12-06 | — | 0022 |
+
+Pending work is not a module state — it lives in `openspec/changes/` (`bunx openspec list
+--changes`). The `doc-sync` skill adds a `pending` row (linked to its change) when a module
+is proposed.
+
+## Security invariants (never break these — specs `auth-sessions` + `browser-agent` + `api-security`; ADR 0009/0010)
+
+- Never collect or enter passwords; authentication is the user's manual act in the
+  visible window. No stealth, no device spoofing, no proxy rotation, no remote-debug.
+- A challenge/restriction **hard-stops** the run; the user resolves it and resumes.
+  Never auto-retry a restricted or failed account-changing request.
+- **No assumed success:** every account-changing click is read back; a change that
+  doesn't stick is reported `failed` with a "verify in the open window" message.
+- Loopback-only API with a per-startup token; 0700/0600 data files; agent messages
+  are length-capped and redacted (`password`/`token`/`cookie`/`sessionid`).
+- Verification tiers are distinct and never conflated: `unverified` /
+  `user_confirmed` / `externally_verified` (read-back is of UI state, not an
+  Instagram API acknowledgment).
+
+## Gotchas (learned the hard way)
+
+- **Editing `playwright-agent.mjs` does not affect a running app** — the agent is a
+  spawned Bun co-process. Kill it (or close its windows); it respawns with the new
+  code on next use.
+- **`$bunfs` is not mounted under `BUN_BE_BUN=1`** — the compiled agent child must never read
+  embedded assets in place; it executes the extracted agent from its absolute filesystem path.
+  Extraction happens in the parent (normal mode) before the child is spawned.
+- **A Windows executable that exits silently (code 0, no output) while `BUN_BE_BUN=1` still
+  executes JS** means the failure is *below* the JS layer — bytecode-compiled entrypoint
+  execution on windows-x64, not app code. Diagnose with `IGPM_STARTUP_TRACE=1`: zero trace
+  lines = the process died before module eval; a partial trace localizes the stop in the app.
+  The ci.yml Windows job tests the shipped bytecode config; the compatibility.yml isolation
+  job (manual dispatch) compares `--bytecode` vs `--no-bytecode` on a native runner. Bytecode
+  is not disabled until that run demonstrates it causes the failure (ADR 0019 amendment
+  2026-12-06).
+- **Live Instagram pages are client-rendered shells** — profile widgets hydrate
+  ~300ms, story-page rows ~3.5s after `domcontentloaded`. Every post-navigation read
+  must be a *bounded poll* (deadline + poll interval), never a one-shot read.
+- **The "Hide story from" page (wbloks layout)**: usernames are bold `<span>`s (NOT
+  links); the row is the clickable unit (the toggle has `pointer-events: none`);
+  state is the icon-mask token; a row click commits (no Done/Save); the list
+  **re-sorts/re-renders on every commit** (a row can leave the DOM — re-anchor with
+  the in-list search filter, a read gesture; always clear the filter before a
+  re-scan). Followers only; the hidden list is global.
+- **Story viewing (experimental, ADR 0024)**: the view-record block is the agent's best-effort
+  request interception — reported as *applied by the agent*, never externally verified (the
+  author-side view list is not read). The story-items bucket rides the story-viewer PAGE
+  DOCUMENT's SSR `data-sjs` blob (probe v10, 2026-12-16) — page-HTML extraction is the primary
+  capture source, the GraphQL bucket capture is a fallback. Story temp files
+  (`<dataDir>/story-temp/<runId>/`, 0700) are **all removed at app startup**, and the
+  `story_media` rows are purged alongside them (rows never outlive their files — no phantom
+  authors/items) — a run's media survives only for the session that captured it; Save is a copy,
+  never a move. Signed fbcdn
+  URLs are downloaded server-side at capture time and never reach the DB/API/dashboard/logs
+  (rows carry local paths only).
+- **Browser tests are hermetic**: local `file://`/loopback fixtures, headless,
+  self-skip without Chromium. Fixtures are *static* — page state re-initializes on
+  every navigation, so assert on per-run results, never on environment state across
+  runs. Session options (`*WaitMs`, `*DelaysMs`, `collectionParallelLists`,
+  `actionIncludeStory`) exist to shrink production defaults in tests.
