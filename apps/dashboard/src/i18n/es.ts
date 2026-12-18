@@ -314,6 +314,38 @@ export const es: Record<MsgKey, string> = {
   "story.deleteConfirm": "Eliminar",
   "story.deleted": "{count} historias eliminadas.",
 
+  // Historias activas (escaneo de la bandeja — spec `story-tray-scan`)
+  "nav.activeStories": "Historias activas",
+  "tray.title": "Historias activas",
+  "tray.intro":
+    "Descubre qué personas que sigues tienen historias activas ahora mismo — leído de la bandeja de historias de tu inicio. Leer la bandeja no deja recibo: nunca dispara un registro de vista.",
+  "tray.scan": "Escanear bandeja",
+  "tray.scanning": "Escaneando…",
+  "tray.rescan": "Volver a escanear",
+  "tray.scannedAt": "Escaneado {date}",
+  "tray.listTitle": "Personas con historias activas",
+  "tray.empty": "Aún no hay escaneo",
+  "tray.emptyBody":
+    "Ejecuta un escaneo para ver qué personas que sigues tienen historias activas. El escaneo lee la bandeja de historias de tu inicio — nunca dispara un registro de vista.",
+  "tray.noHits": "No se encontraron historias activas",
+  "tray.noHitsBody":
+    "El último escaneo no encontró historias de personas que sigues. Las historias expiran en unas 24 horas — vuelve a escanear para actualizar.",
+  "tray.noMatches": "Ningún usuario coincide",
+  "tray.noMatchesBody":
+    "Ninguna historia activa coincide con tu búsqueda — prueba con otro nombre de usuario.",
+  "tray.keptNote": "{kept} de {total} usuarios de la bandeja conservados — solo personas que sigues.",
+  "tray.searchPlaceholder": "Buscar usuario…",
+  "tray.selectTarget": "Seleccionar @{username} como objetivo de visualización",
+  "tray.new": "NUEVA",
+  "tray.seen": "Vista",
+  "tray.selectAll": "Seleccionar todo",
+  "tray.deselectAll": "Deseleccionar todo",
+  "tray.viewSelected": "Ver seleccionadas ({count})",
+  "tray.optInTitle": "La visualización de historias está desactivada",
+  "tray.optInBody":
+    "Ver historias requiere la opt-in experimental de visualización de historias. Actívala para pasar estos objetivos al visor — no se verá nada hasta que confirmes el consentimiento de la ejecución.",
+  "tray.optInEnable": "Activar la visualización de historias",
+
   // Accounts
   "acc.title": "Cuentas",
   "acc.new": "Añadir cuenta",

@@ -313,6 +313,38 @@ export const en = {
   "story.deleteConfirm": "Delete",
   "story.deleted": "Deleted {count} stories.",
 
+  // Active stories (story-tray scan — spec `story-tray-scan`)
+  "nav.activeStories": "Active stories",
+  "tray.title": "Active stories",
+  "tray.intro":
+    "See which people you follow have active stories right now — read from your home feed's stories tray. Reading the tray is receipt-free: it never triggers a view record.",
+  "tray.scan": "Scan tray",
+  "tray.scanning": "Scanning…",
+  "tray.rescan": "Re-scan",
+  "tray.scannedAt": "Scanned {date}",
+  "tray.listTitle": "People with active stories",
+  "tray.empty": "No scan yet",
+  "tray.emptyBody":
+    "Run a scan to see which people you follow have active stories. The scan reads your home feed's stories tray — it never triggers a view record.",
+  "tray.noHits": "No active stories found",
+  "tray.noHitsBody":
+    "The latest scan found no stories from people you follow. Stories expire in about 24 hours — re-scan to refresh.",
+  "tray.noMatches": "No matching users",
+  "tray.noMatchesBody":
+    "No active stories match your search — try a different username.",
+  "tray.keptNote": "{kept} of {total} tray users kept — people you follow only.",
+  "tray.searchPlaceholder": "Search username…",
+  "tray.selectTarget": "Select @{username} as a story-viewing target",
+  "tray.new": "NEW",
+  "tray.seen": "Seen",
+  "tray.selectAll": "Select all",
+  "tray.deselectAll": "Deselect all",
+  "tray.viewSelected": "View selected ({count})",
+  "tray.optInTitle": "Story viewing is off",
+  "tray.optInBody":
+    "Viewing stories requires the experimental story-viewing opt-in. Enable it to hand these targets to the story viewer — nothing is viewed until you confirm the run's consent.",
+  "tray.optInEnable": "Enable story viewing",
+
   // Accounts
   "acc.title": "Accounts",
   "acc.new": "Add account",

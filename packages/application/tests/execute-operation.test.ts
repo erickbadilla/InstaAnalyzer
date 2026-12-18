@@ -13,6 +13,7 @@ import {
   type BrowserCollectStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
+  type StoryTrayScanResult,
   type StoryViewOptions,
   type StoryViewRunResult,
 } from "../src/index";
@@ -150,6 +151,10 @@ class ScriptedActionBrowser implements BrowserSessionPort {
       items: [],
       message: null,
     };
+  }
+
+  async scanStoryTray(): Promise<StoryTrayScanResult> {
+    throw new Error("not used");
   }
 }
 

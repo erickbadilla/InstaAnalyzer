@@ -13,6 +13,7 @@ import {
 } from "../lib/queries";
 import { useT } from "../lib/use-t";
 import { useRequireBrowser } from "../lib/use-require-browser";
+import { useStoryTrayHandoffStore } from "../state/story-tray-handoff-store";
 import { useUiStore } from "../state/ui-store";
 import { ProfilePicker, type MemberDisplay } from "../components/profile-picker";
 import {
@@ -120,6 +121,21 @@ export function StoryViewer() {
       return changed ? next : prev;
     });
   }, []);
+
+  // Hand-off from the active-stories screen (spec `story-tray-scan`, design
+  // D6): the tray screen hands selected usernames over as ONE run's targets —
+  // pre-fill the free-text chips. Applied during render (not an effect — the
+  // codebase's adjust-during-render pattern, StrictMode-safe via the guard):
+  // the pending targets are consumed once, then the hand-off is cleared. The
+  // run still requires the opt-in gate and the explicit per-run consent (the
+  // server normalizes + de-dupes targets).
+  const pendingHandoff = useStoryTrayHandoffStore((s) => s.pendingTargets);
+  const [handoffConsumed, setHandoffConsumed] = useState(false);
+  if (pendingHandoff !== null && !handoffConsumed) {
+    setHandoffConsumed(true);
+    setUsernames(pendingHandoff);
+    useStoryTrayHandoffStore.getState().setPendingTargets(null);
+  }
 
   const addUsername = useCallback(() => {
     const name = normalizeUsername(draft);

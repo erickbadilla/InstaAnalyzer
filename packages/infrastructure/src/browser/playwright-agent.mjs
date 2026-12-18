@@ -11,7 +11,7 @@
  * directly (no Node driver subprocess), so the Bun runtime is sufficient.
  *
  * Protocol (one JSON object per line):
- *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories", "args": {...} }
+ *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories|scanStoryTray", "args": {...} }
  *   response: { "id": 1, "result": ... }  or  { "id": 1, "error": { "message": "..." } }
  *
  * Security invariants (spec §10 / §16):
@@ -24,10 +24,13 @@
  *    the URL/title (feeding a conservative restriction heuristic), the
  *    follower/following counts on the account's own profile header, the
  *    profile rows (username, display name, follow-button state) of the
- *    follower/following modals, and — only when the user has applied a
- *    story-privacy list — the rows of the "Hide story from" settings page
- *    (username + hidden-state icon). Nothing else is read, and nothing
- *    resembling a credential is ever sent back.
+ *    follower/following modals, the home feed's stories tray (which users
+ *    have active stories + the viewer's seen-state — read-only discovery,
+ *    spec story-tray-scan: no interception, no view-record), and — only
+ *    when the user has applied a story-privacy list — the rows of the
+ *    "Hide story from" settings page (username + hidden-state icon).
+ *    Nothing else is read, and nothing resembling a credential is ever
+ *    sent back.
  *  - Collection follows the same steps a person would: open the account's
  *    own profile, read the follower/following counts from the header, and
  *    click a count to open its list as a modal, then scroll that modal.
@@ -347,6 +350,30 @@
  *    elements) — the record mutation then never fires and no view is
  *    recorded; the run reports "no view-record mutation fired" (the block
  *    is still installed and applied to anything that does fire).
+ *  - TRAY RE-CENSUS 2026-12-17 (story-tray-probe, add-story-tray-scan
+ *    Phase 0; docs/feasibility §5.8 carries the same): the home SSR still
+ *    ships `"tray":[…]` — now inside an `application/json` script tag,
+ *    present at domcontentloaded (55 entries, 0 parse errors). The core
+ *    shape is UNCHANGED ({id, reel_type, seen, latest_reel_media,
+ *    expiring_at, ranked_position, user:{pk, username, profile_pic_url}});
+ *    the new keys are additions, not drift (top level: has_besties_media,
+ *    latest_besties_reel_media, muted, seen_ranked_position,
+ *    latest_wearables_reel_media_long, unseen_wearables_media_igids,
+ *    __typename; user: live_broadcast_visibility, live_broadcast_id,
+ *    is_unpublished, id, hd_profile_pic_url_info, latest_reel_media,
+ *    reel_media_seen_timestamp). SEEN-STATE SEMANTICS: `seen` is the
+ *    last-view timestamp of the reel — the CURRENT story is unseen when
+ *    seen===0 || seen < latest_reel_media (21/55 unseen on the census
+ *    run); the DOM "not seen|seen" label matches that rule 12/12. THE DOM
+ *    MIRROR RENDERS ONLY THE FIRST 12 TRAY ITEMS (ranked_position 1–12,
+ *    hydration ~2.7s) — a partial mirror; the SSR blob is the COMPLETE
+ *    source (all 12 DOM users ⊆ SSR). ranked_position is present on every
+ *    entry, monotonic, no duplicate user pks — no de-dup/ordering needed.
+ *    profile_pic_url carries a query string (fbcdn avatar URL) — never
+ *    embed it in committed fixtures (secret scanner); loopback delivery is
+ *    fine. Receipt-free re-confirmed: viewSeenAt=0, reels_media=0,
+ *    reels_tray=0, unified_cvc=0 across the run (170 requests), with NO
+ *    interception installed.
  */
 
 /*
@@ -6199,6 +6226,269 @@ async function viewStories(args) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Story tray scan (spec story-tray-scan; read-only discovery)         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Tray scan pacing and bounds. The home feed is a client-rendered shell:
+ * the SSR `"tray":[…]` blob is present at domcontentloaded (census
+ * 2026-12-17), but the DOM mirror strip hydrates ~2.7 s later. The SSR is
+ * the PRIMARY source (complete: seen-state + user ids); the DOM mirror is
+ * the FALLBACK — and a partial one (it renders only the first ~12 items).
+ */
+const STORY_TRAY = {
+  /** Bounded wait for the DOM mirror after navigation (the SSR needs no wait). */
+  trayTimeoutMs: 15_000,
+  trayPollMs: 300,
+};
+
+/**
+ * The story-tray variant (spec story-tray-scan: challenge hard-stop): the
+ * scan stops for user review, never retries, and points at the visible
+ * window.
+ */
+const STORY_TRAY_RESTRICTION_MESSAGE =
+  "Instagram showed a security challenge or restriction screen, so the story-tray scan stopped. " +
+  "Resolve it in the open browser window, then scan again.";
+
+/** The raw and string-escaped forms of the tray key in the page HTML. */
+const TRAY_RAW_KEY = '"tray":';
+const TRAY_ESCAPED_KEY = '\\"tray\\":';
+
+/**
+ * Single-pass JSON-string unescape (\" \\ \/ \n \t \uXXXX). The escaped
+ * tray form lives inside a JS string literal, so its quotes and
+ * backslashes are escaped; a sequential replace would mis-handle `\\\"`.
+ */
+function unescapeJsonString(text) {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[i + 1];
+      if (next === '"') { out += '"'; i += 1; continue; }
+      if (next === "\\") { out += "\\"; i += 1; continue; }
+      if (next === "/") { out += "/"; i += 1; continue; }
+      if (next === "n") { out += "\n"; i += 1; continue; }
+      if (next === "t") { out += "\t"; i += 1; continue; }
+      if (next === "u" && i + 5 < text.length) {
+        out += String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16));
+        i += 5;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Balanced-bracket scan: `startIdx` points at the opening `[`; returns the
+ * full array substring (inclusive) or null when unbalanced. String-aware:
+ * brackets inside JSON strings never count toward the depth.
+ */
+function extractBalancedArray(text, startIdx) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { if (inString) escaped = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === "[") depth += 1;
+    else if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) return text.slice(startIdx, i + 1);
+    }
+  }
+  return null;
+}
+
+/** One SSR tray entry → the domain hit shape (census 2026-12-17). */
+function trayHitFromEntry(entry) {
+  const user = entry?.user ?? {};
+  return {
+    username: typeof user.username === "string" ? user.username : "",
+    userId: user.pk != null ? String(user.pk) : "",
+    seen: typeof entry.seen === "number" ? entry.seen : 0,
+    latestReelMedia:
+      typeof entry.latest_reel_media === "number" ? entry.latest_reel_media : null,
+    profilePicUrl: typeof user.profile_pic_url === "string" ? user.profile_pic_url : null,
+    rankedPosition:
+      typeof entry.ranked_position === "number" ? entry.ranked_position : null,
+  };
+}
+
+/**
+ * Extract the stories tray from the home page HTML: the SSR `"tray":[…]`
+ * blob (raw or string-escaped form) is the PRIMARY source (census
+ * 2026-12-17: present at domcontentloaded, inside an application/json
+ * script). Returns the hits in tray order, de-duplicated by user id (the
+ * census run had none — 55 unique pks — but a duplicated blob must not
+ * duplicate the view); empty when no tray is present.
+ */
+function extractStoryTrayFromHtml(html) {
+  const hits = [];
+  const seenKeys = new Set();
+  const scan = (key, escaped) => {
+    let from = 0;
+    for (;;) {
+      const keyIdx = html.indexOf(key, from);
+      if (keyIdx === -1) break;
+      from = keyIdx + key.length;
+      // The `[` follows the key (allowing whitespace).
+      let cursor = keyIdx + key.length;
+      while (cursor < html.length && /\s/.test(html[cursor])) cursor += 1;
+      if (html[cursor] !== "[") continue;
+      let candidate = html;
+      let start = cursor;
+      if (escaped) {
+        // Unescape from the `[` onward, then scan the unescaped text.
+        candidate = unescapeJsonString(html.slice(cursor));
+        start = 0;
+      }
+      const arrayText = extractBalancedArray(candidate, start);
+      if (arrayText === null) continue;
+      let tray;
+      try {
+        tray = JSON.parse(arrayText);
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(tray)) continue;
+      for (const entry of tray) {
+        const hit = trayHitFromEntry(entry);
+        if (hit.username === "") continue;
+        const dedupeKey = hit.userId !== "" ? `id:${hit.userId}` : `name:${hit.username.toLowerCase()}`;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+        hits.push(hit);
+      }
+    }
+  };
+  scan(TRAY_RAW_KEY, false);
+  scan(TRAY_ESCAPED_KEY, true);
+  return hits;
+}
+
+/**
+ * Parse a DOM mirror label: "Story by <username>, not seen|seen" (census
+ * 2026-12-07/17). The mirror carries only the binary seen-state — the
+ * sentinel `seen: 1` marks "seen at some point" (isUnseenStory: seen=0 is
+ * unseen; a nonzero seen with no latestReelMedia is seen). An unknown
+ * suffix keeps the username but reads as unseen (the conservative
+ * direction: a possibly-seen story shows as NEW rather than hiding a new
+ * one). Returns null for a label that is not a tray item.
+ */
+function parseStoryTrayLabel(label) {
+  if (typeof label !== "string" || !label.startsWith("Story by ")) return null;
+  const rest = label.slice("Story by ".length);
+  const base = { userId: "", latestReelMedia: null, profilePicUrl: null, rankedPosition: null };
+  if (rest.endsWith(", not seen")) {
+    return { ...base, username: rest.slice(0, -", not seen".length), seen: 0 };
+  }
+  if (rest.endsWith(", seen")) {
+    return { ...base, username: rest.slice(0, -", seen".length), seen: 1 };
+  }
+  return { ...base, username: rest, seen: 0 };
+}
+
+/**
+ * In-page read of the DOM mirror strip: the aria-labels of every
+ * `div[aria-label^="Story by"]` (census 2026-12-07/17: divs, not anchors —
+ * anchor-based selectors find nothing). The strip hydrates ~2.7 s after
+ * navigation, so callers poll with it (bounded).
+ */
+const STORY_TRAY_DOM_READ = () => {
+  const els = [...document.querySelectorAll("div[aria-label^='Story by']")];
+  return els.map((el) => el.getAttribute("aria-label"));
+};
+
+/**
+ * Reads the home feed's stories tray (spec story-tray-scan): which users
+ * have active stories right now, plus the viewer's seen-state. READ-ONLY
+ * discovery — NO request interception is installed (design D3): the tray is
+ * receipt-free by nature (census 2026-12-17: viewSeenAt=0 across the run,
+ * no bucket query fires). A challenge hard-stops the scan; the result
+ * reports it, never retries.
+ */
+async function scanStoryTray(args) {
+  const { accountId } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+
+  const homeUrl = args.homeUrl || HOME_URL;
+  const trayTimeoutMs = args.trayTimeoutMs ?? STORY_TRAY.trayTimeoutMs;
+  const trayPollMs = args.trayPollMs ?? STORY_TRAY.trayPollMs;
+
+  const none = (message, restricted = false) => ({
+    hits: [],
+    source: "none",
+    restricted,
+    message,
+  });
+
+  // Navigate to the home feed (the tray's only home).
+  try {
+    await session.page.goto(homeUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: ACTIONS.navTimeoutMs,
+    });
+  } catch (error) {
+    return none(`Could not open the home feed: ${plainMessage(error)}`);
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    return none("The session was redirected to the login page. Log in in the open window.");
+  }
+  const snapshot = await describe(session);
+  if (snapshot.looksRestricted) {
+    // Challenge hard-stop (spec story-tray-scan): never retry, user reviews.
+    return none(STORY_TRAY_RESTRICTION_MESSAGE, true);
+  }
+
+  // PRIMARY source: the SSR `"tray":[…]` blob in the page document (census
+  // 2026-12-17: present at domcontentloaded). The DOM mirror is the
+  // FALLBACK — and a partial one (it renders only the first ~12 items).
+  let html = "";
+  try {
+    html = await session.page.content();
+  } catch {
+    // The page may be mid-navigation; fall through to the DOM poll.
+  }
+  const ssrHits = html === "" ? [] : extractStoryTrayFromHtml(html);
+  if (ssrHits.length > 0) {
+    return { hits: ssrHits, source: "ssr", restricted: false, message: null };
+  }
+
+  // FALLBACK: bounded poll for the DOM mirror strip (the home feed is a
+  // client-rendered shell — the strip hydrates ~2.7 s after navigation).
+  const deadline = Date.now() + trayTimeoutMs;
+  let domHits = [];
+  for (;;) {
+    try {
+      const labels = await session.page.evaluate(STORY_TRAY_DOM_READ);
+      domHits = labels
+        .map(parseStoryTrayLabel)
+        .filter((hit) => hit !== null && hit.username !== "");
+    } catch {
+      // The page may be mid-navigation; keep polling until the deadline.
+    }
+    if (domHits.length > 0 || Date.now() > deadline) break;
+    await sleep(trayPollMs);
+  }
+  if (domHits.length > 0) {
+    return { hits: domHits, source: "dom", restricted: false, message: null };
+  }
+
+  // Honest "no tray found" — never fabricate hits (design: risks).
+  return none("No stories tray was found on the home feed.");
+}
+
+/* ------------------------------------------------------------------ */
 /* Methods                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -6329,6 +6619,7 @@ const HANDLERS = {
   actionStatus,
   cancelActionRun,
   viewStories,
+  scanStoryTray,
 };
 
 function send(message) {

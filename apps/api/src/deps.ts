@@ -32,6 +32,7 @@ import type {
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
   StoryMediaRepository,
+  StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
 } from "@instaanalyzer/application";
@@ -113,6 +114,12 @@ export interface AppDependencies {
   readonly storyTempRoot: string;
   /** Opt-in gate + per-run consent + orchestration of the agent run. */
   readonly storyViewing: StoryViewingUseCase;
+  /**
+   * Read-only story-tray scan (spec `story-tray-scan`): discovers which
+   * followings have active stories from the home feed's tray. The result is
+   * an ephemeral snapshot held in memory for the session (design D2).
+   */
+  readonly storyTrayScan: StoryTrayScanUseCase;
   /**
    * Native "choose folder" dialog for the save flow (design D8). The server
    * opens the platform dialog so any browser gets a real picker and the saved

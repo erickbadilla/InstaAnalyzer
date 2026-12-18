@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 
 import { StoryViewer } from "../src/screens/StoryViewer";
+import { useStoryTrayHandoffStore } from "../src/state/story-tray-handoff-store";
 import { useUiStore } from "../src/state/ui-store";
 
 /**
@@ -280,6 +281,8 @@ beforeEach(() => {
   // The save dialog pre-fills from the last-used folder; start each test clean
   // so the picker is what sets the destination.
   window.localStorage.removeItem("igpm.story-save-folder");
+  // The tray hand-off is ephemeral: start each test with nothing pending.
+  useStoryTrayHandoffStore.getState().setPendingTargets(null);
   window.location.hash = "";
 });
 
@@ -665,4 +668,31 @@ test("viewer: cancel closes the delete dialog without deleting", async () => {
 
   expect(calls.some((c) => c.method === "DELETE")).toBe(false);
   expect(document.querySelector("dialog.modal")).toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// Hand-off from the active-stories screen (spec `story-tray-scan`, design D6)
+// ---------------------------------------------------------------------------
+
+test("hand-off: the tray screen's selected targets pre-fill the run", async () => {
+  optInEnabled = true;
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  // The active-stories screen handed these usernames over as ONE run's
+  // targets. "bob"/"carol" are deliberately NOT in the picker's pool, so the
+  // chips are unique.
+  useStoryTrayHandoffStore.getState().setPendingTargets(["bob", "carol"]);
+
+  renderWithClient(<StoryViewer />);
+  await screen.findByText(/capture stories/i);
+
+  // The targets are pre-filled as chips; the run still requires the explicit
+  // per-run consent (the button only prepares it).
+  expect(await screen.findByText("@bob")).toBeTruthy();
+  expect(screen.getByText("@carol")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /view stories \(2\)/i })).toBeEnabled();
+
+  // The hand-off is consumed: it never re-fills on a later mount.
+  expect(useStoryTrayHandoffStore.getState().pendingTargets).toBeNull();
 });

@@ -30,6 +30,11 @@ never sees or touches them.
   resumable operation history with honest verification levels — done by you in the browser, or by a
   supervised run you start and can stop.
 - **Saved privacy groups** — reusable story exclusion / inclusion / Close Friends lists.
+- **Active-stories scan** — a read-only scan of the home feed's stories tray shows which people you
+  follow have active stories right now, with new (unseen) stories marked and listed first. The
+  result is an ephemeral snapshot (held for the session only — re-scan to refresh), and selected
+  targets hand off to silent story viewing as one consented run. The scan reads the tray only: it
+  never opens a story, so it never triggers a view-record.
 - **Silent story viewing (experimental)** — opt-in, per-run-consented runs view selected accounts'
   stories in your visible browser with the view-record blocked by the agent, and download the media
   to a temp folder so you can save what you want to a folder of your choice. Captured media never
@@ -185,7 +190,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (629 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (670 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
