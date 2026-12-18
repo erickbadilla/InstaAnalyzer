@@ -8,6 +8,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryTrayScanOptions,
+  StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
 } from "@instaanalyzer/application";
@@ -139,6 +141,20 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       abortedCount: 0,
       restricted: false,
       items: [],
+      message: this.reason,
+    };
+  }
+
+  async scanStoryTray(
+    accountId: string,
+    _options: StoryTrayScanOptions = {},
+  ): Promise<StoryTrayScanResult> {
+    void accountId;
+    void _options;
+    return {
+      hits: [],
+      source: "none",
+      restricted: false,
       message: this.reason,
     };
   }

@@ -16,6 +16,7 @@ import { Movement } from "../screens/Movement";
 import { Operations } from "../screens/Operations";
 import { Privacy } from "../screens/Privacy";
 import { Blocked } from "../screens/Blocked";
+import { ActiveStories } from "../screens/ActiveStories";
 import { StoryViewer } from "../screens/StoryViewer";
 import { Accounts } from "../screens/Accounts";
 import { Browser } from "../screens/Browser";
@@ -113,6 +114,8 @@ function RouteSwitch() {
       return <Privacy />;
     case "blocked":
       return <Blocked />;
+    case "active-stories":
+      return <ActiveStories />;
     case "stories":
       return <StoryViewer />;
     case "accounts":

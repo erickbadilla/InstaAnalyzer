@@ -36,6 +36,8 @@ export type {
 } from "./privacy";
 export { createStoryMedia, markStoryMediaSaved } from "./story-media";
 export type { CreateStoryMediaInput, StoryMedia, StoryMediaType } from "./story-media";
+export { isUnseenStory } from "./story-tray";
+export type { StoryTrayHit } from "./story-tray";
 export {
   assertTransition,
   canTransition,

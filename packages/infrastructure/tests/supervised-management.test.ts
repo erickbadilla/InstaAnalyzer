@@ -9,6 +9,7 @@ import type {
   BrowserCollectStatus,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
 } from "@instaanalyzer/application";
@@ -94,6 +95,9 @@ class ScriptedBrowser implements BrowserSessionPort {
   async viewStories(_accountId: string, _options: StoryViewOptions): Promise<StoryViewRunResult> {
     void _accountId;
     void _options;
+    throw new Error("not used");
+  }
+  async scanStoryTray(): Promise<StoryTrayScanResult> {
     throw new Error("not used");
   }
 }

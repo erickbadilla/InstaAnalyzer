@@ -19,6 +19,7 @@ import type {
   RelationshipEntryKind,
   RelationshipSnapshot,
   StoryMedia,
+  StoryTrayHit,
 } from "@instaanalyzer/domain";
 
 // ---------------------------------------------------------------------------
@@ -600,6 +601,33 @@ export interface StoryViewOptions {
   readonly viewerPollMs?: number;
 }
 
+export interface StoryTrayScanOptions {
+  /** Test override: the home-feed URL the scan navigates to. */
+  readonly homeUrl?: string;
+  /** Timing overrides for tests (production uses the agent's bounded poll). */
+  readonly trayTimeoutMs?: number;
+  readonly trayPollMs?: number;
+}
+
+/** The result of one account's story-tray scan (spec `story-tray-scan`). */
+export interface StoryTrayScanResult {
+  /** The tray's users with active stories (raw hits — the use case
+   * cross-references them against the latest followings snapshot). */
+  readonly hits: readonly StoryTrayHit[];
+  /** Which capture source produced the hits: the SSR `"tray":[…]` blob is
+   * primary, the DOM `aria-label="Story by …"` mirror the fallback (design
+   * D1); `"none"` when no tray was found. */
+  readonly source: "ssr" | "dom" | "none";
+  /**
+   * True when Instagram presented a challenge / restriction screen during the
+   * scan. The scan hard-stops (spec story-tray-scan): the user resolves it in
+   * the visible window and re-scans; the app never auto-retries.
+   */
+  readonly restricted: boolean;
+  /** Non-sensitive, honest message (e.g. "no tray found"); never a signed URL. */
+  readonly message: string | null;
+}
+
 export interface BrowserSessionPort {
   launch(accountId: string): Promise<BrowserSessionState>;
   close(accountId: string): Promise<BrowserSessionState>;
@@ -646,6 +674,14 @@ export interface BrowserSessionPort {
    * gate + per-run consent before calling this.
    */
   viewStories(accountId: string, options: StoryViewOptions): Promise<StoryViewRunResult>;
+  /**
+   * Reads the home feed's stories tray (spec `story-tray-scan`): which users
+   * have active stories right now, plus the viewer's seen-state. Read-only
+   * discovery — the agent installs NO request interception and triggers no
+   * view-record (the tray is receipt-free by nature). A challenge
+   * hard-stops the scan; the result reports it instead of retrying.
+   */
+  scanStoryTray(accountId: string, options?: StoryTrayScanOptions): Promise<StoryTrayScanResult>;
   /** Graceful shutdown hook (close all sessions, release the adapter). No-op for stubs. */
   dispose(): Promise<void>;
 }

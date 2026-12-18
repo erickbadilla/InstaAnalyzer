@@ -22,6 +22,7 @@
     "apps/api/tests",
     "apps/dashboard/src",
     "apps/dashboard/tests",
+    "apps/dashboard/vite.config.ts",
     "packages/shared/src",
     "packages/shared/tests",
     "packages/domain/src",

@@ -16,7 +16,18 @@ const API_PORT = Number(process.env.IGPM_PORT ?? 4321);
  *   unchanged). In production the Elysia server serves this build.
  */
 export default defineConfig({
-  plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
+  plugins: [
+    react(),
+    babel({
+      presets: [reactCompilerPreset()],
+      // The react compiler optimizes React components, so it must only run on
+      // the dashboard's own sources. Workspace packages (domain/application/…)
+      // are plain TypeScript with no React, and the compiler's parser rejects
+      // their syntax (e.g. the `export type` re-exports in domain's index) —
+      // exclude them. node_modules stays excluded (the plugin's default).
+      exclude: [/[/\\]node_modules[/\\]/, /[/\\]packages[/\\]/],
+    }),
+  ],
   server: {
     port: 5173,
     proxy: {

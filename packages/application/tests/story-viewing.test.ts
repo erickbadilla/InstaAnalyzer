@@ -9,6 +9,7 @@ import {
   type BrowserCollectStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
+  type StoryTrayScanResult,
   type StoryViewOptions,
   type StoryViewRunResult,
 } from "../src/index";
@@ -67,6 +68,9 @@ class ScriptedStoryBrowser implements BrowserSessionPort {
 
   // The story-viewing use case only calls viewStories; the rest of the port
   // is unused here and fails loudly if it ever is.
+  async scanStoryTray(): Promise<StoryTrayScanResult> {
+    throw new Error("not used");
+  }
   async launch(): Promise<BrowserSessionState> {
     throw new Error("not used");
   }

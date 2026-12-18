@@ -30,6 +30,7 @@ import {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
   type BrowserProfileStore,
@@ -96,6 +97,10 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     storyTempStore,
     browser,
   );
+  // Story-tray scan (spec `story-tray-scan`): read-only discovery of which
+  // followings have active stories; the ephemeral snapshot lives in the use
+  // case's in-memory hold (design D2 — no DB table).
+  const storyTrayScan = new StoryTrayScanUseCase(db.accounts, db.snapshots, browser);
   return {
     guard: config.guard,
     version: config.version,
@@ -171,6 +176,7 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     storyMedia: db.storyMedia,
     storyTempRoot: config.storyTempDir,
     storyViewing,
+    storyTrayScan,
     folderPicker: new NativeFolderPicker(),
     staticDir: config.staticDir,
   };

@@ -107,6 +107,7 @@ Chromium is absent).
 | Story inclusion (`includeStory`) | implemented | `openspec/specs/story-privacy/` | 0014 |
 | Close Friends lists | implemented | `openspec/specs/close-friends/` | 0015 |
 | Block / unblock | implemented | `openspec/specs/block-unblock/` | 0023 |
+| Story-tray scan (active-stories discovery) | implemented | `openspec/specs/story-tray-scan/` | — |
 | Story viewing (experimental, silent) | implemented | `openspec/specs/story-viewing/` | 0024 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |

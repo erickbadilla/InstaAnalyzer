@@ -11,6 +11,7 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
 } from "../src/ports";
@@ -184,6 +185,9 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
       items: [],
       message: null,
     };
+  }
+  async scanStoryTray(): Promise<StoryTrayScanResult> {
+    throw new Error("not used");
   }
 }
 

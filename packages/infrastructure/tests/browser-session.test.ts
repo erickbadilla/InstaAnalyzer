@@ -129,6 +129,16 @@ describe("UnavailableBrowserSession", () => {
     expect(state.phase).toBe("error");
     expect(state.message).toContain("browser install");
   });
+
+  test("scanStoryTray reports an honest unavailable result", async () => {
+    // The stub holds no session: the tray scan reports the reason instead of
+    // pretending a tray exists (spec story-tray-scan: never fabricate hits).
+    const result = await session.scanStoryTray("acc");
+    expect(result.hits).toEqual([]);
+    expect(result.source).toBe("none");
+    expect(result.restricted).toBe(false);
+    expect(result.message).toBeTruthy();
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -360,6 +370,16 @@ if (chromiumInstalled) {
     test("profileDir is traversal-safe", () => {
       expect(session.profileDir("../../etc")).toBe(join(root, "profiles", "etc"));
       expect(() => session.profileDir("..")).toThrow();
+    });
+
+    test("scanStoryTray without a session reports an actionable error", async () => {
+      // The tray scan needs the account's visible session; without one the
+      // adapter reports the reason instead of navigating anywhere.
+      const result = await session.scanStoryTray("acc-never-launched");
+      expect(result.source).toBe("none");
+      expect(result.hits).toEqual([]);
+      expect(result.restricted).toBe(false);
+      expect(result.message ?? "").toMatch(/no browser session/i);
     });
   });
 }

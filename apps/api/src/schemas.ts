@@ -530,6 +530,53 @@ export const pickFolderResultSchema = t.Object({
   path: t.Union([t.String(), t.Null()]),
 });
 
+// ---------------------------------------------------------------------------
+// Story tray scan (spec `story-tray-scan`)
+// ---------------------------------------------------------------------------
+
+/** One tray hit: a user with an active story (the tray's raw shape). */
+export const storyTrayHitSchema = t.Object({
+  username: t.String(),
+  /** The tray user's pk; `""` when the DOM mirror carried no id. */
+  userId: t.String(),
+  /** Last-view timestamp of the reel; `0` = never seen. */
+  seen: t.Number(),
+  latestReelMedia: t.Union([t.Number(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
+  rankedPosition: t.Union([t.Number(), t.Null()]),
+});
+
+/**
+ * The cross-referenced, ephemeral result of one scan (design D2): held in
+ * memory per account for the session, never persisted. `scannedAt` makes a
+ * stale snapshot honest.
+ */
+export const storyTraySnapshotSchema = t.Object({
+  accountId: t.String(),
+  scannedAt: t.String(),
+  hits: t.Array(storyTrayHitSchema),
+  source: t.Union([t.Literal("ssr"), t.Literal("dom"), t.Literal("none")]),
+  /** Tray hits BEFORE the following cross-reference (honest filtering). */
+  totalTrayHits: t.Number(),
+  message: t.Union([t.String(), t.Null()]),
+});
+export type StoryTraySnapshotDto = Static<typeof storyTraySnapshotSchema>;
+
+/** The scan outcome: the fresh snapshot, or the challenge hard-stop report. */
+export const storyTrayScanOutcomeSchema = t.Object({
+  accountId: t.String(),
+  restricted: t.Boolean(),
+  snapshot: t.Union([storyTraySnapshotSchema, t.Null()]),
+  message: t.String(),
+});
+export type StoryTrayScanOutcomeDto = Static<typeof storyTrayScanOutcomeSchema>;
+
+/** The GET re-fetch: the held snapshot, or `null` when never scanned. */
+export const storyTrayCurrentSchema = t.Object({
+  snapshot: t.Union([storyTraySnapshotSchema, t.Null()]),
+});
+export type StoryTrayCurrentDto = Static<typeof storyTrayCurrentSchema>;
+
 /** Generic error envelope for every non-2xx response. */
 export const errorSchema = t.Object({
   error: t.Object({

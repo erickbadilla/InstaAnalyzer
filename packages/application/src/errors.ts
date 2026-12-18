@@ -28,6 +28,7 @@ export type ApplicationErrorCode =
   | "EXTERNAL_VERIFICATION_UNAVAILABLE"
   | "STORY_VIEWING_NOT_ENABLED"
   | "STORY_VIEWING_CONSENT_REQUIRED"
+  | "STORY_TRAY_NO_FOLLOWINGS_SNAPSHOT"
   | "STORY_MEDIA_NOT_FOUND"
   | "STORY_MEDIA_PATH_FORBIDDEN"
   | "STORY_MEDIA_INVALID_DESTINATION"
@@ -133,6 +134,15 @@ export class ApplicationError extends Error {
     return new ApplicationError(
       "STORY_VIEWING_CONSENT_REQUIRED",
       "A story-viewing run requires explicit per-run consent restating the experimental nature and account risk.",
+    );
+  }
+
+  static storyTrayNoFollowingsSnapshot(accountId: string): ApplicationError {
+    return new ApplicationError(
+      "STORY_TRAY_NO_FOLLOWINGS_SNAPSHOT",
+      "Collect your followings first — the story-tray scan keeps only people you follow, " +
+        "and it cannot filter without a followings snapshot.",
+      { accountId },
     );
   }
 

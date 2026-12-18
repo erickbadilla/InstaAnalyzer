@@ -891,6 +891,37 @@ export function useDeleteStoryMedia() {
 }
 
 // ---------------------------------------------------------------------------
+// Story tray scan (spec `story-tray-scan`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The current held tray snapshot (GET re-fetch): null when never scanned.
+ * The snapshot is ephemeral (design D2) — re-scanning refreshes it.
+ */
+export function useStoryTrayCurrent(accountId: string | null) {
+  return useQuery({
+    queryKey: ["story-tray", accountId],
+    queryFn: () =>
+      call(api("/api/story-tray", { method: "GET", query: { accountId: accountId! } })),
+    enabled: accountId !== null,
+  });
+}
+
+/**
+ * Runs the read-only tray scan. The POST stays open for the scan (like the
+ * collect endpoint); a challenge hard-stops it and the held snapshot stays
+ * as-is until a clean scan replaces it.
+ */
+export function useScanStoryTray() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (accountId: string) =>
+      call(api("/api/story-tray/scan", { method: "POST", body: { accountId } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["story-tray"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Health / server info
 // ---------------------------------------------------------------------------
 

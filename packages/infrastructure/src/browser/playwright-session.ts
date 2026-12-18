@@ -11,6 +11,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  StoryTrayScanOptions,
+  StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
 } from "@instaanalyzer/application";
@@ -516,6 +518,36 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
   }
 
   /**
+   * Reads the home feed's stories tray (spec `story-tray-scan`): which users
+   * have active stories right now, plus the viewer's seen-state. Read-only
+   * discovery — the agent installs NO request interception and triggers no
+   * view-record. A challenge hard-stops the scan (the result reports it).
+   */
+  async scanStoryTray(
+    accountId: string,
+    options: StoryTrayScanOptions = {},
+  ): Promise<StoryTrayScanResult> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return storyTrayErrorStatus(
+        "No browser session is running for this account. Start the session first.",
+      );
+    }
+    try {
+      return await broker.request<StoryTrayScanResult>("scanStoryTray", {
+        accountId,
+        // The explicit override wins (tests point it at a fixture page);
+        // production omits it and the session's start URL is the home feed.
+        homeUrl: options.homeUrl ?? this.options.startUrl,
+        trayTimeoutMs: options.trayTimeoutMs,
+        trayPollMs: options.trayPollMs,
+      });
+    } catch (error) {
+      return storyTrayErrorStatus(safeMessage(error));
+    }
+  }
+
+  /**
    * Explicit browser-profile deletion (spec §10.2). Invoked when the
    * account is deleted: close the session first, then remove the profile
    * directory, which may hold the Instagram session cookie.
@@ -676,6 +708,15 @@ function storyViewErrorStatus(message: string): StoryViewRunResult {
     abortedCount: 0,
     restricted: false,
     items: [],
+    message,
+  };
+}
+
+function storyTrayErrorStatus(message: string): StoryTrayScanResult {
+  return {
+    hits: [],
+    source: "none",
+    restricted: false,
     message,
   };
 }

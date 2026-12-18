@@ -35,8 +35,10 @@ import {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  type StoryTrayScanResult,
   type StoryViewItemResult,
   type StoryViewOptions,
   type StoryViewRunResult,
@@ -124,6 +126,9 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     new FilesystemStoryTempStore(storyTempRoot),
     browser,
   );
+  // Story-tray scan (spec `story-tray-scan`): the ephemeral snapshot lives in
+  // the use case's in-memory hold (design D2 — no DB table).
+  const storyTrayScan = new StoryTrayScanUseCase(db.accounts, db.snapshots, browser);
   const deps: AppDependencies = {
     guard: new LocalSessionGuard({ port: 4321, protocol: "http" }, TOKEN),
     version: "0.0.0-test",
@@ -198,6 +203,7 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     storyMedia: db.storyMedia,
     storyTempRoot,
     storyViewing,
+    storyTrayScan,
     folderPicker: new FakeFolderPicker({ path: "/picked/folder" }),
     ...overrides,
   };
@@ -2408,5 +2414,206 @@ describe("Story viewing API", () => {
     const del = await request(app, "DELETE", `/api/story-media?accountId=missing`);
     expect(del.status).toBe(404);
     expect(errorOf(await readJson(del)).code).toBe("ACCOUNT_NOT_FOUND");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Story tray scan (spec `story-tray-scan`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Scripted tray session for the API integration tests: extends the
+ * unavailable stub and overrides `scanStoryTray` with a scripted result.
+ * The script is reassignable so one session can serve a clean scan followed
+ * by a challenged one (the hard-stop scenario).
+ */
+class ScriptedTraySession extends UnavailableBrowserSession {
+  private result: StoryTrayScanResult | null = null;
+  /** The account ids scanStoryTray was actually called with, in order. */
+  readonly calls: string[] = [];
+
+  scriptWith(result: StoryTrayScanResult): this {
+    this.result = result;
+    return this;
+  }
+
+  async scanStoryTray(accountId: string): Promise<StoryTrayScanResult> {
+    this.calls.push(accountId);
+    if (!this.result) return super.scanStoryTray(accountId);
+    return this.result;
+  }
+}
+
+/** A tray hit with the given overrides (defaults: unseen, no media id). */
+function trayHit(
+  username: string,
+  userId: string,
+  overrides: Partial<StoryTrayScanResult["hits"][number]> = {},
+): StoryTrayScanResult["hits"][number] {
+  return {
+    username,
+    userId,
+    seen: 0,
+    latestReelMedia: null,
+    profilePicUrl: null,
+    rankedPosition: null,
+    ...overrides,
+  };
+}
+
+describe("Story tray scan API", () => {
+  test("scan returns the cross-referenced snapshot (only followings kept)", async () => {
+    // FIRST_EXPORT follows bob (ig:3) + dave (ig:5); alice/carol are fans and
+    // erin is a follower — none of them are followed, so the cross-reference
+    // keeps only bob and dave.
+    const browser = new ScriptedTraySession().scriptWith({
+      hits: [
+        trayHit("alice", "2", { seen: 0, latestReelMedia: 1797537084, rankedPosition: 0 }),
+        trayHit("bob", "3", { seen: 0, latestReelMedia: 1797532412, rankedPosition: 1 }),
+        trayHit("carol", "4", { seen: 1797515117, latestReelMedia: 1797500000, rankedPosition: 2 }),
+        trayHit("dave", "5", { seen: 0, latestReelMedia: 1797537084, rankedPosition: 3 }),
+        trayHit("erin", "", { rankedPosition: 4 }),
+      ],
+      source: "ssr",
+      restricted: false,
+      message: null,
+    });
+    const { app } = await makeApp({ browser });
+    const { account } = await accountWithSnapshot(app);
+
+    const response = await request(app, "POST", "/api/story-tray/scan", {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.accountId).toBe(account.id);
+    expect(body.restricted).toBe(false);
+    expect(body.snapshot.source).toBe("ssr");
+    expect(body.snapshot.totalTrayHits).toBe(5);
+    expect(body.snapshot.hits.map((h: LooseJson) => h.username)).toEqual(["bob", "dave"]);
+    // The honest aggregate message reports what the filter kept.
+    expect(body.message).toContain("5 tray users");
+    expect(body.message).toContain("2 kept");
+    expect(browser.calls).toEqual([account.id]);
+  });
+
+  test("a hit with no user id is kept by the username join", async () => {
+    // Browser collects key people by `un:<username>` (no platform key): the
+    // username join must keep a followed user even when the tray hit carries
+    // no pk (the DOM mirror's shape).
+    const browser = new ScriptedTraySession().scriptWith({
+      hits: [trayHit("BOB", "")],
+      source: "dom",
+      restricted: false,
+      message: null,
+    });
+    const { app } = await makeApp({ browser });
+    const { account } = await accountWithSnapshot(app);
+
+    const response = await request(app, "POST", "/api/story-tray/scan", {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.snapshot.source).toBe("dom");
+    expect(body.snapshot.hits.map((h: LooseJson) => h.username)).toEqual(["BOB"]);
+  });
+
+  test("GET re-fetches the held snapshot; null before any scan", async () => {
+    const browser = new ScriptedTraySession().scriptWith({
+      hits: [trayHit("bob", "3")],
+      source: "ssr",
+      restricted: false,
+      message: null,
+    });
+    const { app } = await makeApp({ browser });
+    const { account } = await accountWithSnapshot(app);
+
+    // Before any scan: null (never scanned).
+    const before = await request(app, "GET", `/api/story-tray?accountId=${account.id}`);
+    expect(before.status).toBe(200);
+    expect((await readJson(before)).snapshot).toBeNull();
+
+    await request(app, "POST", "/api/story-tray/scan", { json: { accountId: account.id } });
+
+    // After the scan: the held snapshot (same object the POST returned).
+    const after = await request(app, "GET", `/api/story-tray?accountId=${account.id}`);
+    expect(after.status).toBe(200);
+    const body = await readJson(after);
+    expect(body.snapshot.accountId).toBe(account.id);
+    expect(body.snapshot.hits.map((h: LooseJson) => h.username)).toEqual(["bob"]);
+    expect(typeof body.snapshot.scannedAt).toBe("string");
+  });
+
+  test("a challenge hard-stops the scan and leaves the held snapshot untouched", async () => {
+    const browser = new ScriptedTraySession().scriptWith({
+      hits: [trayHit("bob", "3")],
+      source: "ssr",
+      restricted: false,
+      message: null,
+    });
+    const { app } = await makeApp({ browser });
+    const { account } = await accountWithSnapshot(app);
+
+    await request(app, "POST", "/api/story-tray/scan", { json: { accountId: account.id } });
+
+    // The next scan is challenged: the outcome reports the hard-stop, the
+    // held snapshot stays as-is until a clean scan replaces it (never retried).
+    browser.scriptWith({
+      hits: [],
+      source: "none",
+      restricted: true,
+      message: "Instagram showed a security challenge or restriction screen.",
+    });
+    const challenged = await request(app, "POST", "/api/story-tray/scan", {
+      json: { accountId: account.id },
+    });
+    expect(challenged.status).toBe(200);
+    const body = await readJson(challenged);
+    expect(body.restricted).toBe(true);
+    expect(body.snapshot).toBeNull();
+    expect(body.message).toMatch(/challenge or restriction/i);
+
+    // The clean snapshot from before the challenge is still held.
+    const held = await request(app, "GET", `/api/story-tray?accountId=${account.id}`);
+    const heldBody = await readJson(held);
+    expect(heldBody.snapshot.hits.map((h: LooseJson) => h.username)).toEqual(["bob"]);
+  });
+
+  test("409 when there is no followings snapshot to cross-reference", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const response = await request(app, "POST", "/api/story-tray/scan", {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(409);
+    const body = await readJson(response);
+    expect(errorOf(body).code).toBe("STORY_TRAY_NO_FOLLOWINGS_SNAPSHOT");
+    expect(errorOf(body).message).toMatch(/collect your followings/i);
+  });
+
+  test("404s for an unknown account on both routes", async () => {
+    const { app } = await makeApp();
+    const post = await request(app, "POST", "/api/story-tray/scan", {
+      json: { accountId: "ghost" },
+    });
+    expect(post.status).toBe(404);
+    expect(errorOf(await readJson(post)).code).toBe("ACCOUNT_NOT_FOUND");
+
+    const get = await request(app, "GET", "/api/story-tray?accountId=ghost");
+    expect(get.status).toBe(200); // GET is a pure re-fetch: null, not an error
+    expect((await readJson(get)).snapshot).toBeNull();
+  });
+
+  test("token-gated: 401 without a session token", async () => {
+    const { app } = await makeApp();
+    const post = await request(app, "POST", "/api/story-tray/scan", {
+      token: "no",
+      json: { accountId: "x" },
+    });
+    expect(post.status).toBe(401);
+    const get = await request(app, "GET", "/api/story-tray?accountId=x", { token: "no" });
+    expect(get.status).toBe(401);
   });
 });

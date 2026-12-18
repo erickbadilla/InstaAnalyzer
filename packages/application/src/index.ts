@@ -38,6 +38,8 @@ export type {
   StoryMediaRepository,
   StoryTempStore,
   StoryViewItemResult,
+  StoryTrayScanOptions,
+  StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
   UnitOfWork,
@@ -139,3 +141,5 @@ export type {
   StoryViewingCommand,
   StoryViewingResult,
 } from "./use-cases/story-viewing";
+export { StoryTrayScanUseCase } from "./use-cases/story-tray-scan";
+export type { StoryTrayScanOutcome, StoryTraySnapshot } from "./use-cases/story-tray-scan";

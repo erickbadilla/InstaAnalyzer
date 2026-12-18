@@ -22,6 +22,11 @@ import {
 
 import type {
   AccountRepository,
+  BrowserActionStatus,
+  BrowserCollectResult,
+  BrowserCollectStatus,
+  BrowserSessionPort,
+  BrowserSessionState,
   OperationListQuery,
   OperationRepository,
   PrivacyListRepository,
@@ -31,6 +36,8 @@ import type {
   SnapshotRepository,
   StoryMediaRepository,
   StoryTempStore,
+  StoryTrayScanResult,
+  StoryViewRunResult,
   UnitOfWork,
   ImportRecordRepository,
   RelationshipManagementPort,
@@ -538,4 +545,65 @@ export class UserGuidedManagement implements RelationshipManagementPort {
       verified: false,
     };
   }
+}
+
+/**
+ * Scriptable browser fake for story-tray-scan tests (spec `story-tray-scan`):
+ * returns a prepared tray scan result, or an honest empty one when nothing
+ * is scripted. The rest of the port is unused here and fails loudly if it
+ * ever is.
+ */
+export class FakeStoryTrayBrowser implements BrowserSessionPort {
+  private tray: StoryTrayScanResult | null = null;
+  /** The account ids scanStoryTray was actually called with, in order. */
+  readonly scanCalls: string[] = [];
+
+  scriptTray(result: StoryTrayScanResult): this {
+    this.tray = result;
+    return this;
+  }
+
+  async scanStoryTray(accountId: string): Promise<StoryTrayScanResult> {
+    this.scanCalls.push(accountId);
+    return (
+      this.tray ?? {
+        hits: [],
+        source: "none",
+        restricted: false,
+        message: "No tray found.",
+      }
+    );
+  }
+
+  async launch(): Promise<BrowserSessionState> {
+    throw new Error("not used");
+  }
+  async close(): Promise<BrowserSessionState> {
+    throw new Error("not used");
+  }
+  async inspect(): Promise<BrowserSessionState> {
+    throw new Error("not used");
+  }
+  async collectRelationships(): Promise<BrowserCollectStatus> {
+    throw new Error("not used");
+  }
+  async collectStatus(): Promise<BrowserCollectStatus> {
+    throw new Error("not used");
+  }
+  async collectResult(): Promise<BrowserCollectResult | null> {
+    throw new Error("not used");
+  }
+  async startActionRun(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async actionStatus(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async cancelActionRun(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async viewStories(): Promise<StoryViewRunResult> {
+    throw new Error("not used");
+  }
+  async dispose(): Promise<void> {}
 }
