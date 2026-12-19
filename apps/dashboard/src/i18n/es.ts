@@ -314,6 +314,53 @@ export const es: Record<MsgKey, string> = {
   "story.deleteConfirm": "Eliminar",
   "story.deleted": "{count} historias eliminadas.",
 
+  // Lectura silenciosa de MD (experimental — ADR 0025; spec `dm-reading`)
+  "nav.dmViewer": "Mensajes directos",
+  "dm.title": "Mensajes directos",
+  "dm.intro":
+    "Lee los hilos de Direct seleccionados sin activar el acuse de «Visto» de Instagram, y ve los mensajes capturados aquí. Experimental — bajo tu propio riesgo.",
+  "dm.gateTitle": "La lectura de MD está desactivada",
+  "dm.gateBody":
+    "Esta es una función experimental. Instagram registra un acuse de «Visto» cada vez que se abre un hilo de Direct, y no existe un modo incógnito oficial. Esta función bloquea ese acuse — una forma de evasión de la plataforma que Instagram puede detectar. Actívala solo si aceptas el riesgo para la cuenta.",
+  "dm.enable": "Activar la lectura de MD",
+  "dm.scanTitle": "Descubrir hilos",
+  "dm.scanBody":
+    "Escanea tu bandeja de Direct de solo lectura — lista tus hilos sin abrir ninguno ni dejar acuse. Elige los hilos que quieres leer en silencio.",
+  "dm.scan": "Escanear bandeja",
+  "dm.scanning": "Escaneando…",
+  "dm.rescan": "Volver a escanear",
+  "dm.scanEmpty": "No se encontraron hilos",
+  "dm.scanEmptyBody":
+    "El escaneo de la bandeja no devolvió hilos. Inténtalo de nuevo, o comprueba que tu sesión tenga inicio de sesión.",
+  "dm.selectThreads": "Selecciona los hilos a leer",
+  "dm.selectAll": "Seleccionar todo",
+  "dm.deselectAll": "Desseleccionar todo",
+  "dm.read": "Leer seleccionados ({count})",
+  "dm.reading": "Leyendo…",
+  "dm.threadUnread": "sin leer",
+  "dm.threadGroup": "grupo",
+  "dm.noPreview": "(sin vista previa)",
+  "dm.consentTitle": "Antes de leer MD",
+  "dm.consentConfirm": "Entiendo — leer MD",
+  "dm.viewerTitle": "Mensajes capturados",
+  "dm.empty": "Aún no se han capturado mensajes",
+  "dm.emptyBody":
+    "Escanea tu bandeja y lee un hilo arriba; los mensajes capturados aparecerán aquí, agrupados por hilo.",
+  "dm.threadLabel": "Hilo",
+  "dm.messageCount": "{count} mensajes",
+  "dm.delete": "Eliminar",
+  "dm.deleteAll": "Eliminar todo",
+  "dm.deleteTitle": "Eliminar mensajes capturados",
+  "dm.deleteThreadBody":
+    "¿Eliminar los {count} mensajes de este hilo? Esto no se puede deshacer.",
+  "dm.deleteAllBody": "¿Eliminar los {count} mensajes capturados? Esto no se puede deshacer.",
+  "dm.deleteConfirm": "Eliminar",
+  "dm.deleted": "{count} mensajes eliminados.",
+  "dm.noTimestamp": "sin marca de tiempo",
+  "dm.mediaCard": "Medio",
+  "dm.mediaUnavailable": "Vista previa no disponible — el medio se conserva solo durante esta sesión",
+  "dm.reactionsLabel": "Reacciones",
+
   // Historias activas (escaneo de la bandeja — spec `story-tray-scan`)
   "nav.activeStories": "Historias activas",
   "tray.title": "Historias activas",
@@ -486,6 +533,11 @@ export const es: Record<MsgKey, string> = {
     "Ve historias sin activar el acuse de recibo de Instagram, y descarga el contenido multimedia. Evasión experimental de la plataforma — bajo tu propio riesgo. Desactivado de forma predeterminada; cada ejecución aún pide consentimiento explícito.",
   "set.storyViewingEnable": "Activar la visualización de historias",
   "set.storyViewingDisable": "Desactivar la visualización de historias",
+  "set.dmReading": "Lectura silenciosa de MD (experimental)",
+  "set.dmReadingBody":
+    "Lee hilos de Direct sin activar el acuse de «Visto» de Instagram, y ve los mensajes capturados. Evasión experimental de la plataforma — bajo tu propio riesgo. Desactivado de forma predeterminada; cada ejecución aún pide consentimiento explícito.",
+  "set.dmReadingEnable": "Activar la lectura de MD",
+  "set.dmReadingDisable": "Desactivar la lectura de MD",
   "set.about": "Acerca de",
   "set.version": "Versión",
   "set.schema": "Esquema de base de datos",

@@ -570,6 +570,73 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_story_media_run ON story_media (account_id, run_id);
     `,
   },
+  {
+    // DM messages captured during an experimental silent DM-reading run
+    // (ADR 0025; spec `dm-reading`). Message text is SENSITIVE (design D10):
+    // it lives here (0600 data files) + the read-only dashboard viewer ONLY —
+    // never logged. Unlike story media (temp files + expiring signed URLs),
+    // text has no expiry, so it persists (design D8) with a per-thread delete
+    // control. Additive only — no existing table changes.
+    version: 7,
+    name: "dm_messages",
+    up: `
+      CREATE TABLE dm_messages (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        thread_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        text TEXT NOT NULL,
+        timestamp_ms INTEGER,
+        captured_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_dm_messages_account ON dm_messages (account_id, captured_at DESC);
+      CREATE INDEX idx_dm_messages_thread ON dm_messages (account_id, thread_id, timestamp_ms);
+    `,
+  },
+  {
+    // DM message media (reel/GIF link previews) — the xma thumbnail columns
+    // (ADR 0025; spec `dm-reading`). The agent downloads the preview thumbnail
+    // SERVER-SIDE to the per-run temp folder, so `media_temp_path` is a LOCAL
+    // path only (the signed fbcdn URL never reaches the database — secret
+    // scanner). Media is SESSION-ONLY: the temp files are purged at startup
+    // (like story media), so the viewer degrades to a placeholder once the file
+    // is gone (the text persists; the thumbnail does not). Additive only — no
+    // existing columns change.
+    version: 8,
+    name: "dm_messages_media",
+    up: `
+      ALTER TABLE dm_messages ADD COLUMN media_type TEXT;
+      ALTER TABLE dm_messages ADD COLUMN media_temp_path TEXT;
+      ALTER TABLE dm_messages ADD COLUMN media_title TEXT;
+    `,
+  },
+  {
+    // DM message tap-through link — the xma `target_url` permalink (ADR 0025;
+    // spec `dm-reading`). The viewer makes the preview card clickable to it.
+    // Unlike the signed thumbnail (session-only temp file), the tap-through is a
+    // PUBLIC Instagram permalink, so it persists. The agent's host guard stores
+    // ONLY an https instagram.com URL — a signed fbcdn URL or other host is
+    // never written here (secret scanner). Additive only — no existing columns
+    // change.
+    version: 9,
+    name: "dm_messages_target_url",
+    up: `
+      ALTER TABLE dm_messages ADD COLUMN media_target_url TEXT;
+    `,
+  },
+  {
+    // DM message emoji reactions (ADR 0025; spec `dm-reading`). The message
+    // node's `reactions` array ({emoji, senderFbid} each) — message metadata,
+    // so it persists with the row (unlike session-only media). Stored as a JSON
+    // array (the operation-repo `payload` pattern); NULL when the message
+    // carries no reactions. Additive only — no existing columns change.
+    version: 10,
+    name: "dm_messages_reactions",
+    up: `
+      ALTER TABLE dm_messages ADD COLUMN reactions TEXT;
+    `,
+  },
 ];
 
 /**

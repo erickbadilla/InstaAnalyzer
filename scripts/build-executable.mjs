@@ -101,6 +101,11 @@ const interceptionSrc = join(root, "packages/infrastructure/src/browser/story-in
 // The agent also imports the bucket capture + download module (ADR 0024
 // story-viewing, task 3.2); same payload requirement as the interception one.
 const captureSrc = join(root, "packages/infrastructure/src/browser/story-capture.ts");
+// The agent imports the DM read-receipt interception + message/thread capture
+// modules (ADR 0025 dm-reading); same payload requirement — they must ship
+// beside the agent or the extracted agent fails to resolve its relative imports.
+const dmInterceptionSrc = join(root, "packages/infrastructure/src/browser/dm-interception.ts");
+const dmCaptureSrc = join(root, "packages/infrastructure/src/browser/dm-capture.ts");
 // The agent imports the avatar cache module (spec data-collection: profile
 // pictures). It lives under filesystem/ in the source tree, so the payload
 // mirrors that layout (browser/ + filesystem/) and the agent's relative
@@ -136,6 +141,14 @@ if (!existsSync(captureSrc)) {
   console.error(`Story-capture module not found: ${captureSrc}`);
   process.exit(1);
 }
+if (!existsSync(dmInterceptionSrc)) {
+  console.error(`DM-interception module not found: ${dmInterceptionSrc}`);
+  process.exit(1);
+}
+if (!existsSync(dmCaptureSrc)) {
+  console.error(`DM-capture module not found: ${dmCaptureSrc}`);
+  process.exit(1);
+}
 if (!existsSync(avatarCacheSrc)) {
   console.error(`Avatar-cache module not found: ${avatarCacheSrc}`);
   process.exit(1);
@@ -166,6 +179,10 @@ try {
   cpSync(interceptionSrc, join(browserDir, "story-interception.ts"));
   // Same for the bucket capture + download module (ADR 0024, task 3.2).
   cpSync(captureSrc, join(browserDir, "story-capture.ts"));
+  // Same for the DM read-receipt interception + message/thread capture modules
+  // (ADR 0025 dm-reading) — copy them beside the agent.
+  cpSync(dmInterceptionSrc, join(browserDir, "dm-interception.ts"));
+  cpSync(dmCaptureSrc, join(browserDir, "dm-capture.ts"));
   // Same for the avatar cache module (spec data-collection) — under filesystem/
   // so the agent's `../filesystem/avatar-cache.ts` import resolves.
   cpSync(avatarCacheSrc, join(filesystemDir, "avatar-cache.ts"));

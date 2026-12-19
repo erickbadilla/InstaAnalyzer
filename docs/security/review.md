@@ -448,6 +448,74 @@ security properties mirror the story-media pattern (§14) — a signed URL never
   an export-imported profile-picture URL) never receives it, so the session credential stays on
   the loopback origin.
 
+## 16. Silent DM reading: experimental request interception (ADR 0025)
+
+The DM-reading feature (spec `dm-reading`) extends the story-viewing interception carve-out (§14,
+ADR 0024) to Direct threads: the agent aborts the "Seen" read-receipt mutations to suppress the
+receipt, and captures recent messages from the GraphQL response. Experimental, opt-in, and
+consented per run; its security properties:
+
+- **The interception is a deliberate, disclosed carve-out.** The agent's `page.route()` handler
+  aborts POSTs to `/api/graphql` whose body carries the receipt mutations' structural `{data,
+  metadata}` variable pair (relay flags stripped — never doc_id, which is unstable; feasibility
+  §5.9). The messages query is **never** flagged. This is platform evasion Instagram may detect; it
+  is **never** presented as safe, and the user accepts the account risk via the opt-in + per-run
+  consent (the consent text restates the experimental nature, the best-effort block, and the
+  suspension/restriction risk — ADR 0013 disclosure style). No stealth, no device spoofing, no
+  proxy rotation, no remote-debug: the run is a visible browser in the user's own session (the
+  `browser-agent` invariants hold).
+- **The block is reported as applied by the agent, never externally verified.** The sender-side
+  "Seen" state is not read at runtime, so suppression is the agent's best-effort block — the result
+  message says "blocked by the agent (best effort — NOT externally verified)", never that Instagram
+  confirmed the receipt was not recorded (spec dm-reading: honest suppression reporting).
+- **The challenge hard-stops the run.** A challenge/restriction screen halts the loop; the app
+  never auto-retries a restricted request (the same invariant as every supervised run, ADR 0010).
+- **Message text is sensitive and never reaches logs (design D10).** DM message bodies travel only
+  to the local database and the read-only dashboard viewer — the agent's diagnostics log COUNTS
+  only, never message text (stricter redaction than story-viewing, whose diagnostics safely logged
+  usernames). The inbox-scan preview text is equally sensitive. The viewer is read-only: no reply /
+  send / compose control in v1 (reply is account-changing and deferred).
+- **Media previews are downloaded server-side; the signed URL never leaves the agent.** Reel/GIF/
+  link messages carry an `xma` rich-link preview whose thumbnail URL is a SIGNED fbcdn URL; GIF-picker
+  GIFs/stickers carry an `animated_media` WebP (`attachment_webp_url`) — also a SIGNED fbcdn URL. The
+  agent downloads either SERVER-SIDE (Bun fetch, no browser) into the per-run temp folder — the signed
+  URL never crosses the agent boundary, reaches the database, logs, or API (the row carries a LOCAL
+  temp path only; secret scanner). Media is SESSION-ONLY: the temp files are purged at startup (like
+  story media) — and the message rows themselves are too (design D8, amended 2026-12-19), so a
+  capture never outlives its session. A failed download is silent (no temp path, no URL in any error).
+- **The tap-through link is host-guarded before it persists.** The `xma` node's `target_url` is a
+  PUBLIC `https://www.instagram.com/reel/…` permalink — unlike the signed thumbnail, it MAY cross
+  the agent boundary and persist with the row (`media_target_url`, migration v9). A host guard
+  stores it ONLY when it is an https instagram.com URL (exact-suffix; `cdninstagram.com` and
+  lookalikes excluded); a signed fbcdn URL or any other host is rejected (never stored). The viewer
+  renders the card as a link that opens the tap-through in a new tab.
+- **Emoji reactions ride the message row; they are not sensitive like text.** A reacted-to
+  message carries `reactions[{reaction, sender_fbid, …}]`; the capture records `{emoji, senderFbid}`
+  per item (a reaction without a non-empty emoji is skipped — never fabricated). Reactions are
+  message metadata, so they ride the row (`reactions`, migration v10, a JSON column — no separate
+  store). They are NOT sensitive like message text (D10): a reaction is an emoji + a
+  user id, the same kind of identifier the message sender already carries. They are never logged
+  (the run message carries counts only).
+- **Inbox discovery is receipt-free.** The inbox scan enumerates threads from the mailbox GraphQL
+  response WITHOUT opening a thread, marking anything read, or blocking any request — discovery
+  cannot fire a receipt (spec dm-reading: read-only inbox discovery).
+- **The endpoints are loopback + token-gated and traversal-safe.** `GET/POST /api/dm-reading/*`,
+  `GET/DELETE /api/dm-messages`, and `GET /api/dm-messages/:id/file` sit behind the same
+  `securityPlugin` as every `/api` route (§1). The delete endpoint rejects a `threadId` carrying a
+  `..` segment (400 `INVALID_DM_THREAD_ID` — defensive; DM text has no temp files, so the id is
+  never a filesystem path). The file endpoint resolves the row's temp path under the story temp
+  root — a path escaping the root is rejected (403 `DM_MESSAGE_PATH_FORBIDDEN`), and a missing or
+  startup-purged file is an honest 404 (`DM_MESSAGE_NOT_FOUND`).
+- **The feature is gated twice.** A global opt-in setting (off by default) gates the inbox scan,
+  preparation, and execution; each run additionally requires explicit per-run consent. Preparation
+  and confirmation never open the browser or block any request — only `execute` drives the agent.
+  Delete is NOT gated by the opt-in (a local-data management action that never opens the browser).
+- **Captured messages are SESSION-ONLY (bounded by the startup purge).** DM captures are purged at
+  startup alongside the story-media purge and the temp-folder wipe (design D8, amended 2026-12-19 —
+  a re-read never duplicates a previous session's captures): the data files stay
+  0700/0600 (§3), the API loopback-only, and the per-thread + delete-all controls bound
+  accumulation within a session.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
@@ -463,6 +531,7 @@ security properties mirror the story-media pattern (§14) — a signed URL never
 | Close Friends apply's list-wide blast radius    | One apply sets the account's **entire global** Close Friends list to exactly the list's members — and any content already shared to the Close Friends audience is re-scoped to the new membership immediately. Accepted because: the consent states exactly that before the run starts (the named removals from the export preview when available, a count otherwise); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every row change is read back, and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the outcome is re-reconcilable — a list seeded from the previous Close Friends snapshot state (§13.5.5) re-applied restores it (ADR 0015). |
 | Block's both-ways blast radius                   | Block hides **all** content both ways and severs the follow both ways — the most destructive action in the product, and unlike the inclusion/CF reconciliations its side effect is not re-reconcilable in bulk (unblock is per person). Accepted because: the consent descriptor discloses exactly that before the run starts (§12); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every item is read back (menu state before AND after the click; row-absence polling for unblock) and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the action is reversible per person through the supervised unblock flow (ADR 0023). The batch block-rate challenge risk is the same accepted residual risk as any supervised run ("Account restriction during a supervised run", above). |
 | Story viewing's platform-evasion risk            | The view-record interception (ADR 0024) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, wider than a supervised run's because the mutation is suppressed rather than performed. Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§14); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; and the user can simply not enable it — every other capability works without it. |
+| DM reading's platform-evasion risk               | The "Seen"-receipt interception (ADR 0025) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, and the suppressed receipt is a read-marking mutation (wider than a supervised run's because the mutation is suppressed rather than performed). Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§16); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; inbox discovery is receipt-free (it never opens a thread); and the user can simply not enable it — every other capability works without it. |
 
 ## Verification
 
@@ -527,4 +596,31 @@ The story-viewing feature (ADR 0024) has automated coverage:
   navigation, Save / Save all via the native folder picker (chosen, cancelled, unavailable → typed
   fallback), and delete (per-author, delete-all, cancel)
 
-Gate: `typecheck` 0, `lint` 0, `bun test` 614 pass / 0 fail, `build` OK.
+The DM-reading feature (ADR 0025) has automated coverage:
+
+- `packages/infrastructure/tests/dm-reading.test.ts` — the agent flow against hermetic Chromium
+  fixtures: the read-only inbox scan (threads extracted from the mailbox response; zero receipt
+  hits — discovery opens no thread), the receipt block (both mutations aborted; the server receives
+  0 receipt hits; the agent's own aborted count proves the block), the GraphQL-response capture
+  (messages extracted, filtered to the thread being read), the honest message (counts only — never
+  message text), and the challenge hard-stop
+- `packages/infrastructure/tests/dm-interception.test.ts` + `dm-capture.test.ts` — the structural
+  receipt match (the relay-flag gotcha: the messages query is NEVER flagged), the depth-capped
+  message/thread extraction, the `xma` preview media extraction (thumbnail URL + title; minimal
+  nodes yield no URL), and the server-side thumbnail downloader (local server: the file lands in
+  temp; failures are silent; a text-only thread creates no folder; maxBytes)
+- `packages/application/tests/dm-reading.test.ts` — the use case: the opt-in gate, per-run consent,
+  thread selection, inbox discovery, orchestration + challenge hard-stop, and delete (not gated by
+  the opt-in)
+- `apps/api/tests/app.test.ts` — the DM routes end to end: the opt-in gate (scan/prepare/execute
+  refused while off), consent required for execute, execute → captured messages listed, the
+  challenge hard-stop (`stoppedEarly`), delete (per-thread + all), path traversal on delete (400
+  `INVALID_DM_THREAD_ID`), the media file endpoint (serves real bytes; a temp path escaping the root
+  is 403 `DM_MESSAGE_PATH_FORBIDDEN`; a missing/purged file or a text message is 404
+  `DM_MESSAGE_NOT_FOUND`), and token-gating
+- `apps/dashboard/tests/dm-viewer.test.tsx` — the opt-in gate card, the inbox-scan selection, the
+  per-run consent dialog (the server's `consentMessage` is the single source of truth; cancel never
+  executes), per-thread tabs + message rendering, the absence of reply/send/compose controls, and
+  delete (per-thread, delete-all, cancel)
+
+Gate: `typecheck` 0, `lint` 0, `bun test` 807 pass / 0 fail, `build` OK.

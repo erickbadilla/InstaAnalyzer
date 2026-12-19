@@ -1092,3 +1092,102 @@ dialog:modal {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+/* ---------------------------- DM viewer ---------------------------------- */
+
+/* The captured-message list for one thread: a bounded, scrollable column of
+   message rows (the viewer is read-only — no composer, no reply controls). */
+.dm-message-list {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dm-message {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.dm-message-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 2px;
+}
+.dm-message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The emoji reactions on a message: small chips aggregated by emoji (a count
+   when more than one person reacted with it — the Instagram affordance). */
+.dm-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.dm-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  line-height: 1.5;
+}
+.dm-reaction-count {
+  color: var(--text-muted);
+  font-size: 0.78em;
+}
+
+/* The xma preview thumbnail card (reel/GIF/link messages): an Instagram-style
+   link preview — thumbnail + title. Session-only media: when the temp file is
+   gone (after a restart) the card degrades to a placeholder. */
+.dm-media-card {
+  margin-top: 6px;
+  max-width: 320px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+.dm-media-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 240px;
+  object-fit: cover;
+}
+.dm-media-card-title {
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.dm-media-placeholder {
+  padding: 12px 10px;
+}
+/* The tap-through wrapper: the whole preview card is a link to the reel/GIF
+   permalink (opens in a new tab). Rendered as a plain block — no underline or
+   link colour; the card's own border/background carry the affordance, and the
+   pointer cursor signals it is clickable. */
+.dm-media-link {
+  display: block;
+  max-width: 320px;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius-sm);
+}
+.dm-media-link:hover .dm-media-card,
+.dm-media-link:focus-visible .dm-media-card {
+  border-color: var(--accent);
+}
+.dm-media-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

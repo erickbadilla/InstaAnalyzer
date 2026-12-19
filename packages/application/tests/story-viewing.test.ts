@@ -9,6 +9,8 @@ import {
   type BrowserCollectStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
+  type DMInboxScanResult,
+  type DMReadResult,
   type StoryTrayScanResult,
   type StoryViewOptions,
   type StoryViewRunResult,
@@ -69,6 +71,12 @@ class ScriptedStoryBrowser implements BrowserSessionPort {
   // The story-viewing use case only calls viewStories; the rest of the port
   // is unused here and fails loudly if it ever is.
   async scanStoryTray(): Promise<StoryTrayScanResult> {
+    throw new Error("not used");
+  }
+  async scanDMInbox(): Promise<DMInboxScanResult> {
+    throw new Error("not used");
+  }
+  async readDMs(): Promise<DMReadResult> {
     throw new Error("not used");
   }
   async launch(): Promise<BrowserSessionState> {

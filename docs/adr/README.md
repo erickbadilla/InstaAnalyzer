@@ -30,6 +30,7 @@
 | [0022](0022-remove-post-audience-feature.md) | Remove the post-audience feature (no per-person control exists for existing posts/Reels) | accepted (2026-12-06; supersedes in part 0011, 0013, 0015's post-audience boundaries) |
 | [0023](0023-block-unblock-supervised-operations.md) | Batch block and unblock as supervised per-item operations; the blocked list as a third snapshot channel | accepted (2026-12-07; census gate passed and the supervised round-trip live-verified the same day — spec §12.6/§12.7; extends 0013's supervised boundary) |
 | [0024](0024-silent-story-viewing.md) | Experimental silent story viewing via request interception (block the view-record mutation; auto-download to temp) | accepted (2026-12-15; Phase 0 probe gate passed the same day — feasibility §5.8; amends the browser-agent boundary with an experimental request-interception carve-out; addendum 2026-12-16 — capture source moved into the story-viewer page document's SSR `data-sjs` blob, probe v10) |
+| [0025](0025-silent-dm-reading.md) | Experimental silent DM reading via request interception (block the "Seen" read-receipt mutations; capture messages from the GraphQL response; read-only inbox discovery) | accepted (2026-12-18; Phase 0 probe gate passed the same day — feasibility §5.9; extends 0024's request-interception carve-out to dm-reading) |
 
 Supersession chain for the browser boundary: 0008 (never automated) → 0013
 (supervised runs: unfollow, remove-follower, story exclusion) → 0014 (story
@@ -42,5 +43,6 @@ added) → 0017 (browser collection sole data path).
 
 Request-interception carve-out: 0024 amends the browser boundary with an experimental, opt-in,
 per-run-consented interception (block the story view-record mutation) — the first
-request-interception behavior in the agent. It does not extend the supervised account-changing
-chain and authorizes no stealth / spoofing / proxies / challenge bypass.
+request-interception behavior in the agent. 0025 extends the same carve-out to dm-reading (block
+the Direct "Seen" read-receipt mutations). Neither extends the supervised account-changing chain
+and neither authorizes stealth / spoofing / proxies / challenge bypass.

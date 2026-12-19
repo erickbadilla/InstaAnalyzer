@@ -11,6 +11,8 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  DMInboxScanResult,
+  DMReadResult,
   StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
@@ -187,6 +189,12 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
     };
   }
   async scanStoryTray(): Promise<StoryTrayScanResult> {
+    throw new Error("not used");
+  }
+  async scanDMInbox(): Promise<DMInboxScanResult> {
+    throw new Error("not used");
+  }
+  async readDMs(): Promise<DMReadResult> {
     throw new Error("not used");
   }
 }

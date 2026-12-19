@@ -9,6 +9,7 @@ import {
   DeleteAccountUseCase,
   DeletePrivacyListUseCase,
   DeleteSnapshotUseCase,
+  DmReadingUseCase,
   ExecuteOperationUseCase,
   GetAccountUseCase,
   GetFollowerMovementUseCase,
@@ -106,6 +107,18 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
   // followings have active stories; the ephemeral snapshot lives in the use
   // case's in-memory hold (design D2 — no DB table).
   const storyTrayScan = new StoryTrayScanUseCase(db.accounts, db.snapshots, browser);
+  // Silent DM reading (experimental, ADR 0025): the opt-in / consent /
+  // orchestration use case. Message text is sensitive (design D10) — it
+  // travels only to the local DB + the read-only dashboard viewer. The xma
+  // preview thumbnails are downloaded into the SAME per-run temp store as
+  // story media (session-only; purged at startup).
+  const dmReading = new DmReadingUseCase(
+    db.accounts,
+    db.settings,
+    db.dmMessages,
+    storyTempStore,
+    browser,
+  );
   return {
     guard: config.guard,
     version: config.version,
@@ -183,6 +196,8 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     avatarsRoot: config.avatarsDir,
     storyViewing,
     storyTrayScan,
+    dmReading,
+    dmMessages: db.dmMessages,
     folderPicker: new NativeFolderPicker(),
     staticDir: config.staticDir,
   };

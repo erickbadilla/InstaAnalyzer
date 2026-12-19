@@ -28,6 +28,11 @@ export type ApplicationErrorCode =
   | "EXTERNAL_VERIFICATION_UNAVAILABLE"
   | "STORY_VIEWING_NOT_ENABLED"
   | "STORY_VIEWING_CONSENT_REQUIRED"
+  | "DM_READING_NOT_ENABLED"
+  | "DM_READING_CONSENT_REQUIRED"
+  | "INVALID_DM_THREAD_ID"
+  | "DM_MESSAGE_NOT_FOUND"
+  | "DM_MESSAGE_PATH_FORBIDDEN"
   | "STORY_TRAY_NO_FOLLOWINGS_SNAPSHOT"
   | "STORY_MEDIA_NOT_FOUND"
   | "STORY_MEDIA_PATH_FORBIDDEN"
@@ -136,6 +141,38 @@ export class ApplicationError extends Error {
     return new ApplicationError(
       "STORY_VIEWING_CONSENT_REQUIRED",
       "A story-viewing run requires explicit per-run consent restating the experimental nature and account risk.",
+    );
+  }
+
+  static dmReadingNotEnabled(): ApplicationError {
+    return new ApplicationError(
+      "DM_READING_NOT_ENABLED",
+      "Silent DM reading is experimental and disabled by default. Enable the opt-in setting first.",
+    );
+  }
+
+  static dmReadingConsentRequired(): ApplicationError {
+    return new ApplicationError(
+      "DM_READING_CONSENT_REQUIRED",
+      "A DM-reading run requires explicit per-run consent restating the experimental nature and account risk.",
+    );
+  }
+
+  static invalidDmThreadId(input: string, reason: string): ApplicationError {
+    return new ApplicationError("INVALID_DM_THREAD_ID", `Invalid DM thread id: ${reason}`, {
+      input: input.slice(0, 64),
+    });
+  }
+
+  static dmMessageNotFound(id: string): ApplicationError {
+    return new ApplicationError("DM_MESSAGE_NOT_FOUND", `DM message not found: ${id}`, { id });
+  }
+
+  static dmMessagePathForbidden(id: string): ApplicationError {
+    return new ApplicationError(
+      "DM_MESSAGE_PATH_FORBIDDEN",
+      "The DM message media path is not accessible (it does not resolve under the story temp root)",
+      { id },
     );
   }
 

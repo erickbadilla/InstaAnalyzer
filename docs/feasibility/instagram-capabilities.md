@@ -60,6 +60,7 @@ Classification semantics used in the matrix:
 | m   | Close Friends list — read, add, remove (web page + export)                | **Officially supported with restrictions.** Instagram keeps **one global Close Friends list per account** — a whitelist defining the "Close Friends" audience level for content shared to it (membership does not affect content shared to "Followers"). It is managed in the standard web settings page (`accounts/close_friends/`), the **HTML export** contains a point-in-time Close Friends people page, and the list is capped (5,000 [NEEDS-VERIFICATION]). No API. **The web page layout is live-verified (census 2026-11-22, §5.6):** a checklist of the people the account FOLLOWS (per-row checkbox state; hard 200-row render cap — un-rendered targets are reached via the in-panel GLOBAL people search, which is not an in-list filter and can surface arbitrary accounts), immediate-commit affordance (no Done bar) — the ADR 0015 gate passes, and the app's Close Friends apply is a supervised, human-paced, resumable whole-list reconciliation on it (spec §13.5). | Instagram Help Center: "How to use Close Friends" (topic [NEEDS-VERIFICATION]); the import parser's fixtures already model the export's `connections/…/close_friends.html` (a fresh-export confirmation is on the §8 checklist). | 2026-11-21 — feature existence and audience-level semantics [STABLE]; list cap [NEEDS-VERIFICATION]; web-page layout [UNVERIFIED — census required]; export file [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-22 — web-page layout census complete [VERIFIED, §5.6]**: page composition = the following list (live followers-modal cross-check), 200-row RENDER cap [VERIFIED — the 5,000 membership cap remains [NEEDS-VERIFICATION], no on-page counter]; export file still [NEEDS-VERIFICATION vs. a fresh export]. **2026-11-23 — the import parser now consumes the Close Friends file** (`close_friends.json` / `close_friends.html`, by basename; §4.2), so a fresh export is no longer a gate on the feature — only on the confidence of that one file's presence/shape |
 | n   | Block / unblock accounts (web)                                         | **Available as native Instagram manual workflow — one account at a time.** Instagram provides **no** bulk block/unblock UI and **no** bulk API. Native web flows: profile → ⋯ → **Block**, or the blocked-accounts settings page's per-row **Unblock** — both commit on click; **no confirm dialog was observed** in the live supervised runs (2026-12-07, §5.7). The app's batch capability is **supervised visible-browser execution** of those per-person flows with per-item read-back (ADR 0023): block via the profile ⋯ menu ("Block" vs "Unblock" item is the state oracle), unblock via rows on `accounts/blocked_accounts/`. The blocked list is collected as a third channel of the full collect and stored as snapshot data; blocked rows are absent from both relationship lists (full-modal cross-check, §5.7). | Instagram Help Center: "How to block someone on Instagram" (topic [NEEDS-VERIFICATION]); Instagram Terms of Use (as above) [NEEDS-VERIFICATION]; live-page census 2026-12-07 (§5.7). | 2026-12-07 — feature existence, blocked-page layout, and the ⋯ menu oracle in BOTH states [VERIFIED, §5.7]; blocked-list disjointness from followers/following [VERIFIED]; **supervised round-trip (block → re-collect → unblock) [VERIFIED — every step read back and externally verified; no confirm dialogs observed, both actions commit on click; the ⋯ anchor's tag varies by page variant (§5.7)]**; empty state + render cap above 166 [NEEDS-VERIFICATION]; bulk absence [STABLE] |
 | o   | View followers' stories (carousel) — with or WITHOUT a view receipt    | **Viewing is available as a native Instagram workflow; the view receipt is unavoidable.** Story items are only served to the story player's own request chain (the internal `reels_media` bucket query); opening the player records a view to the author — the record is a player-driven mutation fired ~300ms after the bucket query (live-verified 2026-12-07, §5.8). **Private viewing (no receipt) is NOT achievable:** [AMENDED 2026-12-15/16 — probe v9 blocks the record mutation while the player is mounted, so silent viewing IS achievable; §5.8] the bucket query cannot be replicated outside the player — Instagram's request-authenticity layer rejects every replication tried (replayed one-time nonce → app-shell HTML; nonce stripped → session error 1357004; 7 variants across probes v5–v7, §5.8). Replicating past that layer means reverse-engineering Instagram's anti-bot nonce minting = stealth, which is forbidden (spec `browser-agent`; ADR 0013). What IS clean: **discovery** — the home page's SSR ships a `"tray"` of active-story users with seen-state, and profile visits / tray hovers record nothing and serve no items (§5.8). The honest mechanism is therefore normal-mode viewing (viewer opens; view recorded as usual), with the dashboard carousel rendering from the bucket response the viewer itself fetches. | Live-page census 2026-12-07 (§5.8; probe scripts in `packages/infrastructure/job-tmp/story-probe*.mjs`, gitignored — raw dumps removed 2026-12-16, they carried signed URLs). Instagram offers no incognito story viewing [STABLE]. | 2026-12-07 — tray discovery + viewer/record mechanics [VERIFIED, §5.8]; bucket-query replication failure [VERIFIED — 7 variants, three probe generations]; story-page SSR meta-only + `?__a=1` wall [VERIFIED — v8]; server-side media-URL fetch [VERIFIED — 200 image/jpeg]; author-side confirmation of the receipt [CONFIRMED 2026-12-16 — author-side view list empty on a non-followed account]; **2026-12-15/16 — AMENDED by probe v9 (§5.8): the view-record CAN be blocked (structural viewSeenAt match), so silent viewing IS achievable; bucket doc_id UNSTABLE (match structurally via reel_ids_arr); EXPERIMENTAL opt-in carve-out (ADR 0024)**; **2026-12-16 — probe v10 (§5.8): the bucket moved into the story-viewer page document's SSR `data-sjs` blob (no longer a capturable GraphQL response) — page-HTML extraction is the primary capture source**; **2026-12-17 — tray re-census (§5.8): shape unchanged (additive keys only); seen-state = `seen===0 || seen<latest_reel_media`; the DOM mirror renders only the first 12 items — SSR is the complete source; receipt-free re-confirmed (viewSeenAt=0, no interception)** |
+| p   | Read Direct threads — with or WITHOUT the "Seen" read receipt          | **Viewing is available as a native Instagram workflow; the read receipt is BLOCKABLE (experimental).** The "Seen" receipt is TWO GraphQL mutations fired when a thread with unread messages opens (live-verified 2026-12-18, §5.9) — NOT a WebSocket frame (every realtime connection sent 0 frames). Aborting both mutations structurally (`page.route`, never doc_id) suppresses the receipt: the sender-side "Seen" did NOT fire, the thread still rendered, and messages were captured from the GraphQL response. The inbox thread list is enumerable READ-ONLY via a GraphQL response (discovery is receipt-free — no thread opened, no receipt fired). No official API exposes Direct thread reads for a general account (the Graph API messaging scope is business-account scoped). EXPERIMENTAL opt-in carve-out (ADR 0025). | Live-page probe 2026-12-18 (§5.9; probe script `packages/infrastructure/job-tmp/dm-probe.mjs`, gitignored — raw dumps removed after review, they carried message text). No official DM-read API for general accounts [STABLE]. | 2026-12-18 — receipt channel (GraphQL, two mutations), blockability (both aborted, zero client retries), capture source (GraphQL response, not SSR), inbox enumeration (read-only, receipt-free) [VERIFIED, §5.9]; sender-side "Seen" silence [CONFIRMED 2026-12-18 — second-account check after a blocked run] |
 
 ---
 
@@ -600,6 +601,126 @@ includes the file imports cleanly without a Close Friends section.
   is fine. **Receipt-free re-confirmed:** `viewSeenAt`=0, `reels_media`=0,
   `reels_tray`=0, `unified_cvc`=0 across the run (170 requests), with no
   request interception installed.
+
+### 5.9 Direct threads — inbox, thread load, and the "Seen" read-receipt mechanics (web)
+
+**Live-verified 2026-12-18** (probe `packages/infrastructure/job-tmp/dm-probe.mjs`, gitignored;
+raw dumps removed after review — they carried message text; report metadata in
+`job-tmp/dm-probe-out/report.json`). Test thread `12345678901234567`, account
+`example.self`, visible session. Change `add-silent-dm-reading`, ADR 0025.
+
+**The "Seen" receipt is a GraphQL mutation — NOT a WebSocket frame.** Opening a thread with
+unread messages fires TWO `/api/graphql` POSTs; every realtime WebSocket connection in the run
+(11–16 across runs) showed `sent: 0` — the client never sends a frame over the socket:
+
+- `xig_direct_item_seen_mutation_with_slide_messaging_response` — variables
+  `{data: {item_id, message_id}, metadata}`; response carries `participant_eimu_id` +
+  `watermark_timestamp_ms` (the receipt watermark).
+- `xig_direct_mark_read_id_validation` — variables `{data: {message_id,
+  message_timestamp_ms}, metadata}`; response is a bool.
+
+**Structural match (never doc_id).** Both mutations carry EXACTLY the variable pair
+`{data, metadata}` once `__relay_internal__*` relay flags are stripped — a distinctive
+signature (no other Direct request in the capture uses that pair). The nested `data` shape
+(`{item_id, message_id}` / `{message_id, message_timestamp_ms}`) is a deeper structural marker.
+Gotcha that invalidated the first run: the thread-messages query carries the relay flag
+`__relay_internal__pv__IGDHideSeenWhenReadReceiptsOffGKrelayprovider` whose NAME contains
+"Seen"/"ReadReceipts" — raw-substring markers matched it and aborted the MESSAGES QUERY (48×)
+instead of the receipt. Strip relay flags before matching; verify the messages query is never
+flagged.
+
+**Blockability CONFIRMED.** With a structural abort handler installed before navigation
+(`--block-only` run, fresh unread message): both receipt mutations aborted (one abort each),
+ZERO client retries (no retry storm), the thread still rendered, and messages were captured.
+Sender-side verdict: the second account confirmed "Seen" did NOT fire — the blocked mutations
+were the only read-marking path. The block is reported as APPLIED by the agent, never as
+externally verified (the author-side seen state is not read by the app).
+
+**Thread-load marks read as a side effect.** The receipt fires when a thread with UNREAD
+messages opens; an unblocked open fires it and marks the thread read (observed: both receipt
+mutations fired in the unblocked observe phase, none in the subsequent blocked phase — no
+unread left to mark). A silent-read run therefore needs the interception active from the FIRST
+thread open.
+
+**Capture source = GraphQL response, NOT SSR `data-sjs`** (differs from story viewing, §5.8).
+Messages arrive via the `get_slide_thread_nullable` query → `slide_messages.edges` (each edge:
+`node` with message fields). The thread page document is a client-rendered shell for messages —
+Direct uses OBFUSCATED class names (zero `data-testid`, zero `class*="message"`, zero
+`role="listitem"` in the captured document); the only DOM render signal is the message composer
+(`role="textbox"`). The GraphQL capture is the authoritative "messages loaded" signal.
+
+**Inbox is enumerable READ-ONLY — and receipt-free.** The thread list arrives via the
+`get_slide_mailbox_for_iris_subscription` GraphQL response → `threads_by_folder.edges` (80
+threads in the census run; each edge's `node.as_ig_direct_thread` carries `thread_id`, `users`,
+`marked_as_unread`, `slide_read_receipts`, `last_activity_timestamp_ms`, `thread_title`,
+`is_group`). It is NOT in the DOM as `/direct/t/` links (0 found — the inbox is a client-rendered
+shell too). Loading the inbox fired ZERO receipt candidates: discovery never opens a thread and
+never marks anything read.
+
+**The inbox preview is the OTHER participant's last message** (2026-12-19, live feedback + shape
+census). The LIVE mailbox thread's `users[]` carries ONLY the OTHER participant — the viewer is NOT
+in it (it is identified via `viewer_id` + `viewer`) — and the preview message nodes' `sender_fbid`
+is the INTEROP messaging id (`viewer.interop_messaging_user_fbid`), NOT the user PK. So the logged-in
+user is identified by a SET of the viewer's known ids: the username (read from the LIVE session —
+the nav bar's profile link, READ_SELF, the same identity source the collect flow uses — falling back
+to the account's stored username) matched case-insensitively against `users[]`, PLUS `viewer_id`,
+`viewer.id`, and `viewer.interop_messaging_user_fbid`. The preview is the most-recent message whose
+`sender_fbid` is NOT in that set. (Username matching ALONE never found the viewer live — the viewer
+is absent from `users[]` — so every preview fell back to the most-recent message, the user's own:
+the live failure of 2026-12-19, fixed by the viewer-id set.) When no id source matches, the preview
+falls back to the most-recent message (never fabricate an identity); a thread whose only preview
+messages are the user's own previews empty. Only the inbox preview is filtered — the thread read
+still captures ALL messages.
+
+**Message text is sensitive** (design D10): never logged; raw dumps live only in gitignored
+`job-tmp/` and are deleted after review.
+
+**Thread-id matching gotcha** (live failure 2026-12-18, account "Example Viewer", post-probe):
+opening a thread fired the receipt (the block applied) but **0 messages matched** — the message
+nodes in the `get_slide_thread_nullable` response carried no `thread_fbid` (or one that did not
+match the inbox `thread_id`). The capture now has a **thread-context fallback**: when the nodes
+carry no id but the response's thread object (`as_ig_direct_thread.thread_fbid`) does, the
+messages are attributed to that thread (guarded against inbox listings — a `threads` array means
+per-thread previews from MANY threads). Thread ids are normalized to strings (a numeric id above
+`MAX_SAFE_INTEGER` loses precision at `JSON.parse`; Instagram sends large ids as strings). The
+capture logs secret-free diagnostics (counts + the target thread id, never text) that localize a
+0-message capture.
+
+**Reel/GIF/link messages carry an `xma` rich-link preview** (shape diagnostic 2026-12-18,
+post-probe). The message node's `content.xma` carries `preview_image.url` (the thumbnail;
+`xmaPreviewImage.url` is an alternate key), `header_title_text` (the card title), and
+`target_url` (the tap-through permalink). There is NO `image_versions2` /
+`video_versions` / `gifv_versions` on these nodes — the preview thumbnail is the only media. The
+thumbnail URL is a SIGNED fbcdn URL: the agent downloads it SERVER-SIDE to the per-run temp folder
+(mirroring story viewing, §5.8), so the signed URL never crosses the agent boundary, reaches the
+database, logs, or API — the row carries a local temp path only. Media is SESSION-ONLY (purged at
+startup; the viewer degrades to a placeholder once the file is gone). Minimal `xma` nodes
+(caption/eyebrow only, no preview image) yield no thumbnail — never fabricated.
+
+The `target_url` (tap-through) is the thumbnail's opposite: a PUBLIC `https://www.instagram.com/
+reel/…` permalink, so it MAY cross the agent boundary and PERSIST with the row (migration v9
+`media_target_url`). A host guard stores it ONLY when it is an https instagram.com URL — a signed
+fbcdn URL or any other host is rejected (never stored). The viewer renders the preview card as a
+link that opens the tap-through in a new tab; a message without a safe tap-through renders a plain,
+non-clickable card.
+
+**GIF-picker GIFs/stickers are a DIFFERENT shape — `animated_media`, NOT `xma`** (shape diagnostic
+2026-12-19, live run). A GIF sent from the picker carries `content.animated_media` (an array); its
+first item has `attachment_webp_url` (the WebP the viewer renders), `preview_cdn_url` (a preview
+fallback), `attachment_mp4_url` (the MP4), `alt_text`, and `is_sticker`. There is NO `xma` and NO
+tap-through on these nodes. The WebP is a SIGNED fbcdn URL — downloaded SERVER-SIDE exactly like the
+`xma` thumbnail (never crosses the agent boundary / DB / logs / API; the row carries a local temp
+path only; session-only). The capture prefers `attachment_webp_url` and falls back to
+`preview_cdn_url`; `alt_text` is the card title. This is why a picker GIF renders as a preview card
+(it was invisible before — `mediaOf` only looked at `content.xma`).
+
+**Emoji reactions ride the message node** (shape diagnostic 2026-12-19, live run). A reacted-to
+message carries `reactions` (an array); each item has `reaction` (the emoji), `sender_fbid` (who
+reacted), `log_message_id`, and `reaction_timestamp_ms`. The capture records `{emoji, senderFbid}`
+per item (a reaction without a non-empty emoji is skipped — never fabricated). Reactions are message
+metadata, so they PERSIST with the row (migration v10, a JSON column — unlike session-only media);
+they are not sensitive like message text (D10) — a user id, the same kind the message sender already
+carries. The viewer aggregates them by emoji (a count when more than one person reacted with it).
 
 ---
 

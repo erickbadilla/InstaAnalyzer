@@ -170,6 +170,7 @@ erDiagram
   accounts ||--o{ privacy_lists : has
   accounts ||--o{ import_history : has
   accounts ||--o{ story_media : has
+  accounts ||--o{ dm_messages : has
   instagram_profiles ||--o{ relationship_entries : "referenced by"
   relationship_snapshots ||--o{ relationship_entries : contains
   instagram_profiles ||--o{ privacy_list_members : "member of"
@@ -239,6 +240,21 @@ erDiagram
     text temp_path "local file only — never a signed URL"
     text saved_path
   }
+  dm_messages {
+    text id PK
+    text account_id FK
+    text thread_id "Direct thread id"
+    text message_id "Instagram message id"
+    text sender
+    text text "SENSITIVE — never logged (design D10)"
+    int timestamp_ms
+    text captured_at
+    text reactions "JSON array of {emoji, senderFbid} or null (message metadata)"
+    text media_type "xma preview kind (image) or null"
+    text media_temp_path "local file only — never a signed URL"
+    text media_title "xma card title or null"
+    text media_target_url "public instagram.com permalink or null (host-guarded)"
+  }
 ```
 
 Notes:
@@ -255,6 +271,20 @@ Notes:
   signed fbcdn URL (those expire and must never reach the DB/logs). Save is a **copy** to a
   user-chosen folder (`saved_path`), never a move, so saved items survive temp cleanup. No
   `UNIQUE(account_id, item_id)`: the same story captured in two runs is two rows.
+- `dm_messages` (experimental DM reading, ADR 0025) stores captured Direct message **text** —
+  SENSITIVE (design D10): it travels only to the local DB + the read-only dashboard viewer, never
+  to logs. Captures are **session-only** (design D8, amended 2026-12-19): the rows are purged at
+  startup alongside the story-media purge and the temp-folder wipe, so a re-read never duplicates a
+  previous session's captures; the per-thread + delete-all controls bound accumulation within a
+  session. Reel/GIF/link messages carry an `xma` rich-link preview: the agent downloads the
+  thumbnail SERVER-SIDE into the per-run story temp folder, so `media_temp_path` is a LOCAL path
+  (never a signed fbcdn URL) and the media is **session-only** (purged at startup). The `xma`
+  tap-through (`target_url`) is the opposite: a PUBLIC instagram.com permalink, host-guarded (only
+  https instagram.com is stored) and rides the row (`media_target_url`) so the viewer can
+  make the preview card clickable. Emoji reactions ride the message node (`reactions[{reaction,
+  sender_fbid, …}]`) — captured as `{emoji, senderFbid}` and stored with the row
+  (`reactions`, a JSON column; message metadata); the viewer aggregates them
+  by emoji.
 - `instagram_profiles.profile_pic_url` holds a **local serve reference** for browser-collected
   profiles (`/api/avatars/<username>.webp`): the collect run downloads each picture server-side at
   capture time (before the signed fbcdn URL expires) into the avatar cache (`<dataDir>/avatars/`,
@@ -262,9 +292,10 @@ Notes:
   review §15). The cache is a username-keyed WebP store (resized to fit inside 144×144, quality
   80), deduped across re-collects, and **persists across sessions** (unlike the per-run story temp
   media).
-- Deleting an account cascades snapshots, operations, lists, import history, and `story_media`
-  rows in one transaction, then removes the browser profile (ADR 0009); the account's story temp
-  files are removed at the next startup (nothing is open then, so cleanup never races a viewer).
+- Deleting an account cascades snapshots, operations, lists, import history, `story_media`, and
+  `dm_messages` rows in one transaction, then removes the browser profile (ADR 0009); the account's
+  story temp files are removed at the next startup (nothing is open then, so cleanup never races a
+  viewer).
 
 ## Operation state machine
 

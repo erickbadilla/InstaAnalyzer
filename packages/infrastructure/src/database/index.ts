@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 
 import type {
   AccountRepository,
+  DmMessageRepository,
   ImportRecordRepository,
   OperationRepository,
   PrivacyListRepository,
@@ -15,6 +16,7 @@ import type {
 import { closeDatabase, openDatabase } from "./database";
 import { currentSchemaVersion, migrate } from "./migrations";
 import { SqliteAccountRepository } from "./account-repo";
+import { SqliteDmMessageRepository } from "./dm-message-repo";
 import { SqliteImportRecordRepository } from "./import-record-repo";
 import { SqliteOperationRepository } from "./operation-repo";
 import { SqlitePrivacyListRepository } from "./privacy-list-repo";
@@ -35,6 +37,7 @@ export interface DatabaseContext {
   readonly importRecords: ImportRecordRepository;
   readonly settings: SettingsRepository;
   readonly storyMedia: StoryMediaRepository;
+  readonly dmMessages: DmMessageRepository;
   /** Applies all pending migrations; idempotent. */
   migrate(): { applied: number };
   schemaVersion(): number;
@@ -60,6 +63,7 @@ export function createDatabaseContext(path: string): DatabaseContext {
     importRecords: new SqliteImportRecordRepository(db),
     settings: new SqliteSettingsRepository(db),
     storyMedia: new SqliteStoryMediaRepository(db),
+    dmMessages: new SqliteDmMessageRepository(db),
     migrate: () => migrate(db),
     schemaVersion: () => currentSchemaVersion(db),
     close: () => closeDatabase(db),
@@ -68,6 +72,7 @@ export function createDatabaseContext(path: string): DatabaseContext {
 
 export { openDatabase, closeDatabase, migrate, currentSchemaVersion };
 export { SqliteAccountRepository } from "./account-repo";
+export { SqliteDmMessageRepository } from "./dm-message-repo";
 export { SqliteImportRecordRepository } from "./import-record-repo";
 export { SqliteOperationRepository } from "./operation-repo";
 export { SqlitePrivacyListRepository } from "./privacy-list-repo";

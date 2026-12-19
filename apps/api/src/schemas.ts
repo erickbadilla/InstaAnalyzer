@@ -577,6 +577,132 @@ export const storyTrayCurrentSchema = t.Object({
 });
 export type StoryTrayCurrentDto = Static<typeof storyTrayCurrentSchema>;
 
+// ---------------------------------------------------------------------------
+// Silent DM reading (spec `dm-reading`; ADR 0025)
+// ---------------------------------------------------------------------------
+
+export const dmReadingOptInSchema = t.Object({
+  enabled: t.Boolean(),
+});
+
+export const prepareDmReadingBody = t.Object({
+  accountId: t.String(),
+  threadIds: t.Array(t.String()),
+});
+
+export const preparedDmReadingRunSchema = t.Object({
+  runId: t.String(),
+  accountId: t.String(),
+  threadIds: t.Array(t.String()),
+  consentMessage: t.String(),
+});
+export type PreparedDmReadingRunDto = Static<typeof preparedDmReadingRunSchema>;
+
+export const executeDmReadingBody = t.Object({
+  accountId: t.String(),
+  threadIds: t.Array(t.String()),
+  consent: t.Boolean(),
+  runId: t.Optional(t.String()),
+});
+
+/**
+ * One captured Direct message. `text` is SENSITIVE (design D10): it travels
+ * only to the local DB + the read-only dashboard viewer — never to logs.
+ */
+export const dmMessageSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  threadId: t.String(),
+  messageId: t.String(),
+  sender: t.String(),
+  text: t.String(),
+  timestampMs: t.Union([t.Number(), t.Null()]),
+  capturedAt: t.String(),
+  /**
+   * The emoji reactions on the message (the node's `reactions` array —
+   * `{emoji, senderFbid}` each). Empty when the message carries none. The
+   * viewer aggregates them by emoji for display.
+   */
+  reactions: t.Array(
+    t.Object({
+      emoji: t.String(),
+      senderFbid: t.String(),
+    }),
+  ),
+  /**
+   * The media kind when the message carried an `xma` preview ("image" — the
+   * downloaded thumbnail), else null. The viewer renders a thumbnail card when
+   * this is set.
+   */
+  mediaType: t.Union([t.String(), t.Null()]),
+  /**
+   * The LOCAL temp path of the downloaded thumbnail (session-only; purged at
+   * startup). Null when the message has no media or the download failed — the
+   * viewer then shows a placeholder. The signed fbcdn URL never reaches this
+   * field (secret scanner).
+   */
+  mediaTempPath: t.Union([t.String(), t.Null()]),
+  /** The `xma` card title (`header_title_text`), when the preview carried one. */
+  mediaTitle: t.Union([t.String(), t.Null()]),
+  /**
+   * The `xma` tap-through permalink (`target_url`) — the reel/GIF link the
+   * viewer makes the preview card clickable to. A PUBLIC Instagram permalink
+   * (the agent's host guard rejects anything else), so it is returned here;
+   * null when the message has no preview or no safe link.
+   */
+  mediaTargetUrl: t.Union([t.String(), t.Null()]),
+});
+export type DmMessageDto = Static<typeof dmMessageSchema>;
+
+export const dmMessageListSchema = t.Object({
+  items: t.Array(dmMessageSchema),
+});
+
+/** The result of a delete-captured-messages call: how many rows were removed. */
+export const dmMessagesDeleteResultSchema = t.Object({
+  deleted: t.Number(),
+});
+
+/** One inbox thread (read-only discovery — no thread was opened). */
+export const dmThreadSchema = t.Object({
+  threadId: t.String(),
+  participants: t.Array(t.String()),
+  unread: t.Boolean(),
+  /** Last-message preview text — sensitive (design D10), never logged. */
+  preview: t.String(),
+  lastActivityMs: t.Union([t.Number(), t.Null()]),
+  isGroup: t.Boolean(),
+  title: t.Union([t.String(), t.Null()]),
+});
+
+/** The read-only inbox-scan result (spec dm-reading). */
+export const dmInboxScanResultSchema = t.Object({
+  threads: t.Array(dmThreadSchema),
+  source: t.Union([t.Literal("graphql-response"), t.Literal("none")]),
+  restricted: t.Boolean(),
+  message: t.Union([t.String(), t.Null()]),
+});
+export type DmInboxScanResultDto = Static<typeof dmInboxScanResultSchema>;
+
+export const dmReadingThreadResultSchema = t.Object({
+  threadId: t.String(),
+  opened: t.Boolean(),
+  blockApplied: t.Boolean(),
+  abortedCount: t.Number(),
+  restricted: t.Boolean(),
+  messages: t.Array(dmMessageSchema),
+  message: t.Union([t.String(), t.Null()]),
+});
+
+export const dmReadingResultSchema = t.Object({
+  runId: t.String(),
+  accountId: t.String(),
+  results: t.Array(dmReadingThreadResultSchema),
+  stoppedEarly: t.Boolean(),
+  message: t.String(),
+});
+export type DmReadingResultDto = Static<typeof dmReadingResultSchema>;
+
 /** Generic error envelope for every non-2xx response. */
 export const errorSchema = t.Object({
   error: t.Object({

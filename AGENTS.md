@@ -111,6 +111,7 @@ Chromium is absent).
 | Block / unblock | implemented | `openspec/specs/block-unblock/` | 0023 |
 | Story-tray scan (active-stories discovery) | implemented | `openspec/specs/story-tray-scan/` | — |
 | Story viewing (experimental, silent) | implemented | `openspec/specs/story-viewing/` | 0024 |
+| DM reading (experimental, silent) | implemented | `openspec/specs/dm-reading/` | 0025 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |
 
@@ -128,6 +129,8 @@ is proposed.
   doesn't stick is reported `failed` with a "verify in the open window" message.
 - Loopback-only API with a per-startup token; 0700/0600 data files; agent messages
   are length-capped and redacted (`password`/`token`/`cookie`/`sessionid`).
+- DM message text is sensitive (design D10): it travels only to the local DB + the read-only
+  dashboard viewer — never to logs, stderr, or diagnostics (the agent logs counts only).
 - Verification tiers are distinct and never conflated: `unverified` /
   `user_confirmed` / `externally_verified` (read-back is of UI state, not an
   Instagram API acknowledgment).
@@ -168,6 +171,35 @@ is proposed.
   never a move. Signed fbcdn
   URLs are downloaded server-side at capture time and never reach the DB/API/dashboard/logs
   (rows carry local paths only).
+- **DM reading (experimental, ADR 0025)**: the "Seen" receipt is TWO GraphQL mutations (not a
+  WebSocket frame) — blockable via `page.route` structural match on the `{data, metadata}` var pair
+  (relay flags stripped; the messages query is NEVER flagged). Capture source is the GraphQL
+  response (`get_slide_thread_nullable` → `slide_messages.edges`), NOT the page document's SSR
+  `data-sjs` (unlike story-viewing). Inbox discovery is receipt-free (no thread opened, no request
+  blocked); each thread's preview is the OTHER participant's last message (D9, amended
+  2026-12-19) — the viewer is identified by a SET of known ids, because the LIVE mailbox's
+  `users[]` carries ONLY the OTHER participant (the viewer is NOT in it) and the preview nodes'
+  `sender_fbid` is the INTEROP messaging id (`viewer.interop_messaging_user_fbid`), NOT the user
+  PK: the username (LIVE session nav-bar profile link — READ_SELF, authoritative even if the
+  stored username is stale; fallback the account's stored username) matched against `users[]`,
+  PLUS `viewer_id`, `viewer.id`, and `viewer.interop_messaging_user_fbid` — messages whose
+  `sender_fbid` is in that set are skipped (fallback: most-recent message when no id matches —
+  never fabricate). Message text is sensitive
+  (D10) — never logged; captures are SESSION-ONLY (D8, amended
+  2026-12-19): the `dm_messages` rows are purged at startup alongside the temp media, and re-reads
+  within a session UPSERT by message identity (account + thread + message id — latest capture
+  wins), so a re-read never duplicates; delete is a local-data action (not gated by the opt-in).
+  Reel/GIF/link messages carry an `xma` preview (`content.xma.preview_image.url` +
+  `header_title_text`) — the agent downloads the thumbnail SERVER-SIDE into the story temp folder
+  (the signed fbcdn URL never crosses the boundary); media is SESSION-ONLY (purged at startup, the
+  viewer degrades to a placeholder). The `xma` tap-through (`target_url`) is the opposite: a PUBLIC
+  instagram.com permalink, host-guarded (only https instagram.com is stored) and rides the row
+  (`media_target_url`) so the preview card is clickable. GIF-picker GIFs/stickers are a SECOND
+  shape — `content.animated_media[0]` (`attachment_webp_url`, NOT `xma`); the WebP is downloaded
+  server-side like the xma thumbnail (no tap-through). Emoji reactions ride the message node
+  (`reactions[{reaction, sender_fbid, …}]`) — captured as `{emoji, senderFbid}` and rides the row
+  (migration v10, a JSON column; message metadata); the viewer
+  aggregates them by emoji.
 - **Browser tests are hermetic**: local `file://`/loopback fixtures, headless,
   self-skip without Chromium. Fixtures are *static* — page state re-initializes on
   every navigation, so assert on per-run results, never on environment state across

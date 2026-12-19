@@ -313,6 +313,53 @@ export const en = {
   "story.deleteConfirm": "Delete",
   "story.deleted": "Deleted {count} stories.",
 
+  // Silent DM reading (experimental — ADR 0025; spec `dm-reading`)
+  "nav.dmViewer": "Direct messages",
+  "dm.title": "Direct messages",
+  "dm.intro":
+    "Read selected Direct threads without triggering Instagram's \"Seen\" receipt, and view the captured messages here. Experimental — at your own risk.",
+  "dm.gateTitle": "DM reading is off",
+  "dm.gateBody":
+    "This is an experimental feature. Instagram records a \"Seen\" receipt every time a Direct thread is opened, and there is no official incognito mode. This feature blocks that receipt — a form of platform evasion that Instagram may detect. Enable it only if you accept the risk to your account.",
+  "dm.enable": "Enable DM reading",
+  "dm.scanTitle": "Discover threads",
+  "dm.scanBody":
+    "Scan your Direct inbox read-only — it lists your threads without opening any of them or leaving a receipt. Pick the threads you want to read silently.",
+  "dm.scan": "Scan inbox",
+  "dm.scanning": "Scanning…",
+  "dm.rescan": "Re-scan",
+  "dm.scanEmpty": "No threads found",
+  "dm.scanEmptyBody":
+    "The inbox scan returned no threads. Try again, or check that your session is logged in.",
+  "dm.selectThreads": "Select the threads to read",
+  "dm.selectAll": "Select all",
+  "dm.deselectAll": "Deselect all",
+  "dm.read": "Read selected ({count})",
+  "dm.reading": "Reading…",
+  "dm.threadUnread": "unread",
+  "dm.threadGroup": "group",
+  "dm.noPreview": "(no preview)",
+  "dm.consentTitle": "Before you read DMs",
+  "dm.consentConfirm": "I understand — read DMs",
+  "dm.viewerTitle": "Captured messages",
+  "dm.empty": "No messages captured yet",
+  "dm.emptyBody":
+    "Scan your inbox and read a thread above; the captured messages will appear here, grouped by thread.",
+  "dm.threadLabel": "Thread",
+  "dm.messageCount": "{count} messages",
+  "dm.delete": "Delete",
+  "dm.deleteAll": "Delete all",
+  "dm.deleteTitle": "Delete captured messages",
+  "dm.deleteThreadBody":
+    "Delete all {count} messages in this thread? This cannot be undone.",
+  "dm.deleteAllBody": "Delete all {count} captured messages? This cannot be undone.",
+  "dm.deleteConfirm": "Delete",
+  "dm.deleted": "Deleted {count} messages.",
+  "dm.noTimestamp": "no timestamp",
+  "dm.mediaCard": "Media",
+  "dm.mediaUnavailable": "Preview unavailable — media is kept for this session only",
+  "dm.reactionsLabel": "Reactions",
+
   // Active stories (story-tray scan — spec `story-tray-scan`)
   "nav.activeStories": "Active stories",
   "tray.title": "Active stories",
@@ -478,6 +525,11 @@ export const en = {
     "View stories without triggering Instagram's view receipt, and download the media. Experimental platform evasion — at your own risk. Off by default; each run still asks for explicit consent.",
   "set.storyViewingEnable": "Enable story viewing",
   "set.storyViewingDisable": "Disable story viewing",
+  "set.dmReading": "Silent DM reading (experimental)",
+  "set.dmReadingBody":
+    "Read Direct threads without triggering Instagram's \"Seen\" receipt, and view the captured messages. Experimental platform evasion — at your own risk. Off by default; each run still asks for explicit consent.",
+  "set.dmReadingEnable": "Enable DM reading",
+  "set.dmReadingDisable": "Disable DM reading",
   "set.about": "About",
   "set.version": "Version",
   "set.schema": "Database schema",

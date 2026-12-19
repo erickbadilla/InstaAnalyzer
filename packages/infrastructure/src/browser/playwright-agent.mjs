@@ -11,7 +11,7 @@
  * directly (no Node driver subprocess), so the Bun runtime is sufficient.
  *
  * Protocol (one JSON object per line):
- *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories|scanStoryTray", "args": {...} }
+ *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories|scanStoryTray|scanDMInbox|readDMs", "args": {...} }
  *   response: { "id": 1, "result": ... }  or  { "id": 1, "error": { "message": "..." } }
  *
  * Security invariants (spec §10 / §16):
@@ -380,6 +380,84 @@
  *    fine. Receipt-free re-confirmed: viewSeenAt=0, reels_media=0,
  *    reels_tray=0, unified_cvc=0 across the run (170 requests), with NO
  *    interception installed.
+ *  - DIRECT READ-RECEIPT MECHANICS (dm-probe, 2026-12-18; add-silent-dm-
+ *    reading Phase 0; docs/feasibility §5.9 carries the same). The "Seen"
+ *    receipt is a GRAPHQL mutation — NOT a WebSocket frame (every realtime
+ *    connection sent 0 frames). Opening a thread with unread messages fires
+ *    TWO mutations: xig_direct_item_seen_mutation_with_slide_messaging_
+ *    response (vars {data:{item_id,message_id}, metadata}) and
+ *    xig_direct_mark_read_id_validation (vars {data:{message_id,
+ *    message_timestamp_ms}, metadata}). Match STRUCTURALLY on the
+ *    {data, metadata} var pair after stripping __relay_internal__* flags —
+ *    never doc_id. GOTCHA: the messages query carries the relay flag
+ *    __relay_internal__pv__IGDHideSeenWhenReadReceiptsOffGKrelayprovider
+ *    whose NAME contains "Seen"/"ReadReceipts" — raw-substring markers
+ *    abort the MESSAGES QUERY instead of the receipt (observed: 48×).
+ *    BLOCKABILITY CONFIRMED: both mutations aborted, zero client retries,
+ *    thread rendered, messages captured; sender-side "Seen" did NOT fire
+ *    (user-confirmed from a second account). Thread-load marks read as a
+ *    side effect — the interception must be active from the FIRST thread
+ *    open. Capture source = the GraphQL response (get_slide_thread_nullable
+ *    → slide_messages.edges), NOT SSR data-sjs (differs from story
+ *    viewing). The inbox thread list is enumerable READ-ONLY via
+ *    get_slide_mailbox_for_iris_subscription → threads_by_folder.edges
+ *    (NOT DOM /direct/t/ links — 0 found); inbox load is receipt-free.
+ *    INBOX PREVIEW = THE OTHER PARTICIPANT'S LAST MESSAGE (2026-12-19):
+ *    the viewer is identified by a SET of known ids, because the LIVE
+ *    mailbox's users[] carries ONLY the OTHER participant (the viewer is NOT
+ *    in it) and the preview nodes' sender_fbid is the INTEROP messaging id
+ *    (viewer.interop_messaging_user_fbid), NOT the user PK. The set = the
+ *    username (LIVE session nav-bar profile link — READ_SELF, authoritative
+ *    even if the stored username went stale; fallback args.username) matched
+ *    case-insensitively against users[], PLUS viewer_id, viewer.id, and
+ *    viewer.interop_messaging_user_fbid (ids normalized to strings). The
+ *    preview is the most-recent message whose sender_fbid is NOT in the set.
+ *    (Username matching ALONE never found the viewer live — the viewer is
+ *    absent from users[] — so every preview fell back to the most-recent
+ *    message, the user's own: the live failure, fixed by the viewer-id set.)
+ *    No id match → fall back to the most-recent message (never fabricate);
+ *    all-own messages → empty preview. Only the inbox preview is filtered —
+ *    readDMs records ALL messages.
+ *    Direct uses OBFUSCATED class names (no data-testid / message /
+ *    listitem hooks) — the GraphQL capture is the authoritative render
+ *    signal. Message text is sensitive: never log it (design D10).
+ *    THREAD-ID MATCHING GOTCHA (live failure 2026-12-18, account "Example
+ *    Viewer"): the receipt fired but 0 messages matched — the message nodes
+ *    carried no `thread_fbid`. The capture now has a thread-context FALLBACK
+ *    (extractDMThreadContext): when the nodes carry no id but the response's
+ *    thread object does, attribute them to the thread (guarded against inbox
+ *    listings — a threads array means per-thread previews from MANY threads).
+ *    Thread ids are normalized to strings; a numeric id above
+ *    MAX_SAFE_INTEGER loses precision at JSON.parse (Instagram sends large
+ *    ids as strings). The capture logs secret-free diagnostics (counts + the
+ *    target thread id, never text) that localize a 0-message capture.
+ *    XMA PREVIEW MEDIA (shape diagnostic 2026-12-18): reel/GIF/link messages
+ *    carry content.xma {preview_image.url (alt: xmaPreviewImage.url),
+ *    header_title_text, target_url} — NO image_versions2/video_versions/
+ *    gifv_versions. The thumbnail URL is a SIGNED fbcdn URL: downloadDMPreviews
+ *    fetches it SERVER-SIDE to the per-run temp folder (mirrors story
+ *    viewing), so the signed URL never crosses the agent boundary / DB / logs
+ *    / API — the row carries a local temp path only. Media is session-only
+ *    (purged at startup; the viewer degrades to a placeholder). Minimal xma
+ *    nodes (no preview image) yield no thumbnail — never fabricated. The
+ *    target_url (tap-through) is the opposite: a PUBLIC instagram.com
+ *    permalink, captured behind a host guard (safeTargetUrl — only https
+ *    instagram.com; fbcdn/external/lookalike rejected) and rides the row
+ *    so the viewer can make the preview card clickable.
+ *    ANIMATED_MEDIA (GIF-picker GIFs/stickers — shape diagnostic 2026-12-19):
+ *    a DIFFERENT shape than xma — content.animated_media[0] carries
+ *    {attachment_webp_url, preview_cdn_url, attachment_mp4_url, alt_text,
+ *    is_sticker}. mediaOf captures the WebP (fallback preview_cdn_url) as the
+ *    mediaUrl (a SIGNED fbcdn URL — downloaded server-side like the xma
+ *    thumbnail) and alt_text as the title; no tap-through. This is why a GIF
+ *    sent from the picker renders (it is NOT an xma link preview).
+ *    REACTIONS (emoji reactions — shape diagnostic 2026-12-19): the message
+ *    node carries reactions[{log_message_id, reaction (the emoji),
+ *    reaction_timestamp_ms, sender_fbid}]. reactionsOf captures {emoji,
+ *    senderFbid} per item (a reaction without a non-empty emoji is skipped —
+ *    never fabricated); reactions cross the boundary as-is and ride the
+ *    row (migration v10, a JSON column — message metadata). The viewer aggregates them by emoji. Not sensitive like text (D10)
+ *    — a user id, the same kind the message sender already carries.
  */
 
 /*
@@ -411,6 +489,28 @@ import {
   extractStoryItems,
   extractStoryItemsFromHtml,
 } from "./story-capture.ts";
+// Pure match/abort logic for the experimental DM read-receipt block (ADR 0025).
+// Same payload requirement as the story modules (build-executable.mjs). The
+// receipt is matched STRUCTURALLY on the {data, metadata} var pair (relay flags
+// stripped), never doc_id — the thread-messages query carries a relay flag whose
+// NAME contains "Seen"/"ReadReceipts" and must NEVER be blocked (probe gotcha).
+// Aliased: story-interception.ts exports the same function names.
+import {
+  classifyGqlRequest as classifyDMReceipt,
+  parseGqlBody as parseDMBody,
+} from "./dm-interception.ts";
+// Message + thread capture for the experimental DM reading feature (ADR 0025).
+// Capture source = the GraphQL response (NOT the page document's SSR data-sjs —
+// Direct messages do not ride the page document; probe outcome). Message text is
+// sensitive (design D10): the extracted text crosses the agent boundary for the
+// local DB + dashboard ONLY — it is never logged here.
+import {
+  describeDMMessageShapes,
+  downloadDMPreviews,
+  extractDMMessages,
+  extractDMThreadContext,
+  extractDMThreads,
+} from "./dm-capture.ts";
 // Avatar cache (spec data-collection: profile pictures captured at collect
 // time). The agent reads each row's avatar <img> src (CDN-host allowlist) and
 // downloads it server-side here — the signed fbcdn URL never crosses the
@@ -6633,6 +6733,533 @@ async function scanStoryTray(args) {
 }
 
 /* ------------------------------------------------------------------ */
+/* DM reading (ADR 0025; experimental, opt-in, per-run consent)        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The Direct inbox + thread URLs. The inbox thread list is enumerable
+ * READ-ONLY via the mailbox GraphQL response (`threads_by_folder.edges`) —
+ * NOT the DOM (the probe found 0 `/direct/t/` links on this surface). A
+ * thread is opened at `/direct/t/<id>/`; its messages arrive via the
+ * thread-messages GraphQL response (`get_slide_thread_nullable` →
+ * `slide_messages.edges`), NOT the page document's SSR data-sjs (probe
+ * outcome — differs from story viewing).
+ */
+const DM_INBOX_URL = "https://www.instagram.com/direct/inbox/";
+const DM_THREAD_URL = (id) => `https://www.instagram.com/direct/t/${id}/`;
+/**
+ * The home feed — the SAFE exit from a thread page. Going "back" from a thread
+ * re-opens the chat in miniature (the inbox surface), which fires a NEW
+ * read-receipt; once the run ends the block is unrouted, so that receipt would
+ * mark the messages read (defeating the silent read). A direct redirect to the
+ * home feed avoids the inbox entirely. (Live-reported 2026-12-18.)
+ */
+const DM_HOME_URL = "https://www.instagram.com/";
+/** The GraphQL route the receipt block + the response captures watch. */
+const DM_GQL_ROUTE = "**/api/graphql*";
+
+/**
+ * Inbox-scan pacing and bounds. The inbox is a client-rendered shell: the
+ * mailbox GraphQL response arrives after navigation, so the capture is a
+ * bounded wait (never a one-shot read). Discovery is receipt-free — the scan
+ * installs NO request interception (spec dm-reading).
+ */
+const DM_INBOX = {
+  /** Bounded wait for the mailbox GraphQL response after navigation. */
+  inboxTimeoutMs: 15_000,
+  /**
+   * Bounded wait for the logged-in viewer's own username (the nav-bar profile
+   * link) after the mailbox settles — the nav hydrates with the page, so the
+   * read is a bounded poll, never a one-shot. Null past this bound (the caller
+   * falls back to the stored account username — never fabricate).
+   */
+  selfTimeoutMs: 2_000,
+};
+
+/**
+ * DM-read pacing and bounds. The read-receipt mutations fire when the thread
+ * opens, so the interception must be live from the FIRST thread open (probe —
+ * no un-blocked discovery). The dwell lets the receipt fire (and be aborted)
+ * before the block is reported as APPLIED — never assumed (spec dm-reading).
+ */
+const DM_READ = {
+  /** Bounded wait for the thread-messages GraphQL response after navigation. */
+  messagesTimeoutMs: 15_000,
+  /** Dwell after the messages so the receipt fires (and is aborted). */
+  dwellMs: 2_500,
+};
+
+/**
+ * The DM-reading variant (spec dm-reading: challenge hard-stop): the run stops
+ * for user review, never retries, and points at the visible window.
+ */
+const DM_RESTRICTION_MESSAGE =
+  "Instagram showed a security challenge or restriction screen, so the DM run stopped. " +
+  "Resolve it in the open browser window, then try again.";
+
+/**
+ * Passive capture of the inbox mailbox response (READ-ONLY discovery). Watches
+ * `/api/graphql` responses and resolves with the RAW mailbox response from the
+ * FIRST response that ACTUALLY yields threads (`threads_by_folder.edges` →
+ * real thread nodes). This is response OBSERVATION, not request interception —
+ * it widens no scope and fires no receipt (spec dm-reading: discovery is
+ * receipt-free).
+ */
+function captureDMInbox(page) {
+  let resolveMailbox;
+  const mailboxPromise = new Promise((resolve) => {
+    resolveMailbox = resolve;
+  });
+  let settled = false;
+  const listener = async (response) => {
+    if (settled) return;
+    try {
+      const url = response.url();
+      if (!/\/api\/graphql/.test(url)) return;
+      const text = await response.text();
+      const parsed = JSON.parse(text);
+      // Settle on the FIRST response that ACTUALLY yields threads (strict: a
+      // threads-shaped edges array alone is NOT enough — an earlier response can
+      // carry one without real thread nodes, and settling on it would report
+      // "no threads" while the real mailbox is still in flight). Store the RAW
+      // response; the caller reads the logged-in identity from the live session,
+      // then re-extracts, so each preview excludes the user's own messages
+      // (design D9, amended 2026-12-19).
+      if (extractDMThreads(parsed).length > 0) {
+        settled = true;
+        resolveMailbox(parsed);
+      }
+    } catch {
+      // Capture is best-effort. An unparseable body must NOT settle the
+      // capture — keep listening so a later mailbox response can still be
+      // captured.
+    }
+  };
+  page.on("response", listener);
+  return {
+    /** Resolves with the raw mailbox response, or null after `timeoutMs` elapse. */
+    waitFor: (timeoutMs) =>
+      Promise.race([mailboxPromise, sleep(timeoutMs).then(() => null)]),
+    dispose: () => page.off("response", listener),
+  };
+}
+
+/**
+ * The DM read-receipt interception handler (ADR 0025). Scoped strictly to an
+ * opted-in, consented `dm-reading` run: the handler aborts the two Direct
+ * read-receipt mutations — matched STRUCTURALLY on the `{data, metadata}` var
+ * pair (relay flags stripped), never by doc_id — and lets everything else
+ * through via `route.fallback()`. It is installed by `readDMs` only, and
+ * unrouted when the run ends; no other feature ever registers it.
+ *
+ * GOTCHA (the first probe run's bug): the thread-messages query carries the
+ * relay flag __relay_internal__pv__IGDHideSeenWhenReadReceiptsOffGKrelayprovider
+ * whose NAME contains "Seen"/"ReadReceipts". Raw-substring markers matched it
+ * and aborted the MESSAGES QUERY instead of the receipt. Structural matching
+ * (dm-interception.ts) strips relay flags first, so the messages query is
+ * never flagged — it is the capture source and must pass through.
+ *
+ * The handle's `aborted` array accumulates the aborted mutations (doc_id +
+ * a truncated, secret-free variable view) for the run's honest "block
+ * applied" report — the block is reported as APPLIED by the agent, never
+ * as externally verified (the sender-side seen state is not read).
+ */
+async function installDMReceiptBlock(page) {
+  const aborted = [];
+  const handler = async (route) => {
+    const request = route.request();
+    const method = request.method();
+    const body = method === "POST" ? request.postData() : null;
+    const decision = classifyDMReceipt(method, body);
+    if (decision === "receipt") {
+      const { doc_id, vars } = parseDMBody(body);
+      aborted.push({ at: Date.now(), doc_id, vars });
+      // Diagnostic (secret-free): the receipt mutation was aborted. The
+      // receipt vars carry item/message ids — never message text (which lives
+      // in the RESPONSE, not the request).
+      process.stderr.write(`[dm-read] gql receipt ABORTED doc=${doc_id ?? "none"}\n`);
+      return route.abort();
+    }
+    // Diagnostic (secret-free): the messages query + any other GraphQL POST
+    // pass through. The messages query is the capture source — it must NEVER
+    // be flagged (the relay-flag gotcha above).
+    return route.fallback();
+  };
+  await page.route(DM_GQL_ROUTE, handler);
+  return {
+    aborted,
+    unroute: () => page.unroute(DM_GQL_ROUTE, handler),
+  };
+}
+
+/**
+ * Passive capture of the thread-messages response. Watches `/api/graphql`
+ * responses and resolves with the extracted messages from the FIRST response
+ * that carries messages FOR THE THREAD BEING READ. Messages are filtered to
+ * `threadId == threadId`: inbox previews (which the mailbox subscription may
+ * also deliver) carry no `thread_fbid`, so they come back with `threadId=""`
+ * and are excluded (probe outcome). This is response OBSERVATION, not request
+ * interception.
+ *
+ * FALLBACK (the live failure of 2026-12-18, account "Example Viewer"): when the
+ * message nodes carry no (or a non-matching) `thread_fbid` but the response's
+ * THREAD OBJECT does carry the id of the thread being read, attribute the
+ * response's messages to the thread. Guarded against inbox listings — a
+ * threads array means the messages are per-thread previews from MANY threads,
+ * so the container id is not a reliable attribution (extractDMThreadContext).
+ *
+ * The `diag` counters are secret-free (counts + the target thread id only,
+ * never message text — design D10) and localize a 0-message capture: no
+ * graphql responses, responses but no messages extracted (shape drift), or
+ * messages extracted but none matched (id mismatch).
+ */
+function captureDMThreadMessages(page, threadId) {
+  let resolveMessages;
+  const messagesPromise = new Promise((resolve) => {
+    resolveMessages = resolve;
+  });
+  let settled = false;
+  const diag = { graphql: 0, extracted: 0, matched: 0, via: "timeout" };
+  // The shape diagnostic logs once (the first response that carries messages).
+  let shapeLogged = false;
+  const listener = async (response) => {
+    if (settled) return;
+    try {
+      const url = response.url();
+      if (!/\/api\/graphql/.test(url)) return;
+      diag.graphql += 1;
+      const text = await response.text();
+      const parsed = JSON.parse(text);
+      // Structural extraction (depth-capped); messages without an id are
+      // skipped (never fabricated). Filter to the thread being read.
+      const all = extractDMMessages(parsed);
+      diag.extracted += all.length;
+      // Secret-free shape diagnostic (media-node discovery): log the shape of
+      // the message nodes the FIRST time a response carries messages, so a live
+      // run reveals where the media URL lives in a reel/GIF message. Key names +
+      // type names only — never a value (design D10 / secret scanner). Each
+      // UNIQUE shape is logged once (duplicates collapse) so a 20-message thread
+      // reveals every distinct node structure without flooding stderr.
+      if (all.length > 0 && !shapeLogged) {
+        shapeLogged = true;
+        const shapes = describeDMMessageShapes(parsed);
+        const seenShapes = new Set();
+        for (const [i, shape] of shapes.entries()) {
+          if (seenShapes.has(shape)) continue;
+          seenShapes.add(shape);
+          process.stderr.write(`[dm-read] shape node=${i} ${shape.slice(0, 1000)}\n`);
+        }
+      }
+      const messages = all.filter((m) => m.threadId === threadId);
+      if (messages.length > 0) {
+        settled = true;
+        diag.matched = messages.length;
+        diag.via = "per-message";
+        resolveMessages(messages);
+        return;
+      }
+      // Thread-level fallback: the response's thread object carries the id of
+      // the thread being read, but the message nodes carry none (or a
+      // non-matching one). Re-extract with the thread id as the fallback and
+      // keep only the messages that then match the target.
+      const context = extractDMThreadContext(parsed);
+      if (!context.isThreadsResponse && context.threadId === threadId && all.length > 0) {
+        const attributed = extractDMMessages(parsed, threadId).filter(
+          (m) => m.threadId === threadId,
+        );
+        if (attributed.length > 0) {
+          settled = true;
+          diag.matched = attributed.length;
+          diag.via = "thread-context";
+          resolveMessages(attributed);
+        }
+      }
+    } catch {
+      // Capture is best-effort — keep listening (see captureDMInbox).
+    }
+  };
+  page.on("response", listener);
+  return {
+    diag,
+    /** Resolves with the message list, or null after `timeoutMs` elapse. */
+    waitFor: (timeoutMs) =>
+      Promise.race([messagesPromise, sleep(timeoutMs).then(() => null)]),
+    dispose: () => page.off("response", listener),
+  };
+}
+
+/**
+ * Builds the honest DM-read run message. The block is reported as APPLIED by
+ * the agent, never as externally verified (the sender-side seen state is not
+ * read; spec dm-reading). Message text is NEVER included (design D10) — only
+ * counts.
+ */
+function buildDMReadMessage(opened, messageCount, abortedCount) {
+  if (!opened) {
+    return (
+      "The Direct thread could not be opened (the page did not load, or no messages " +
+      "were captured). Nothing was read."
+    );
+  }
+  const blockNote =
+    abortedCount > 0
+      ? `The read-receipt mutations were blocked by the agent (${abortedCount} aborted). ` +
+        "Suppression is the agent's best-effort block — it is NOT externally verified " +
+        "(the sender-side seen state is not read)."
+      : "No read-receipt mutation fired during the run (the thread may already have " +
+        "been read), so none was blocked.";
+  const countNote =
+    messageCount === 0
+      ? "No messages were captured from the thread."
+      : `${messageCount} message(s) captured.`;
+  return `${blockNote} ${countNote}`;
+}
+
+/**
+ * Reads the logged-in viewer's own username from the live session — the nav bar
+ * links the viewer's own profile (READ_SELF), authoritative even if the stored
+ * account username went stale after a rename. Bounded poll: the nav hydrates
+ * with the page, so a one-shot read can miss it. Null when the session is not
+ * logged in or the nav is absent — the caller falls back to the stored account
+ * username (never fabricate an identity).
+ */
+async function readSelfUsername(session, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const detected = await session.page.evaluate(READ_SELF).catch(() => null);
+    if (detected) return detected;
+    if (Date.now() >= deadline) return null;
+    await sleep(250);
+  }
+}
+
+/**
+ * Reads the Direct inbox READ-ONLY (spec dm-reading; ADR 0025): enumerates the
+ * inbox threads (id, participants, preview, unread state) WITHOUT opening a
+ * thread or blocking any request. The thread list arrives via the mailbox
+ * GraphQL response (`threads_by_folder.edges`), NOT the DOM. Discovery is
+ * receipt-free — the scan installs NO request interception. A challenge
+ * hard-stops the scan (the result reports it).
+ */
+async function scanDMInbox(args) {
+  const { accountId } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+
+  const inboxUrl = args.inboxUrl || DM_INBOX_URL;
+  const inboxTimeoutMs = args.inboxTimeoutMs ?? DM_INBOX.inboxTimeoutMs;
+  // The logged-in account's username — identifies the user's own participant
+  // id so each thread's preview is the OTHER participant's last message.
+  const accountUsername = typeof args.username === "string" ? args.username : null;
+
+  const none = (message, restricted = false) => ({
+    threads: [],
+    source: "none",
+    restricted,
+    message,
+  });
+
+  // The passive mailbox capture is installed BEFORE navigation (the response
+  // may arrive during the load). No interception — discovery is receipt-free.
+  // It settles on the RAW mailbox response; the identity is read after, so the
+  // preview can exclude the user's own messages.
+  const capture = captureDMInbox(session.page);
+
+  try {
+    try {
+      await session.page.goto(inboxUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: ACTIONS.navTimeoutMs,
+      });
+    } catch (error) {
+      return none(`Could not open the Direct inbox: ${plainMessage(error)}`);
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      return none("The session was redirected to the login page. Log in in the open window.");
+    }
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      // Challenge hard-stop (spec dm-reading): never retry, user reviews.
+      return none(DM_RESTRICTION_MESSAGE, true);
+    }
+
+    // Bounded wait for the mailbox GraphQL response (the authoritative thread
+    // list — the DOM /direct/t/ selector finds nothing on this surface).
+    const mailbox = await capture.waitFor(inboxTimeoutMs);
+    if (mailbox) {
+      // Identify the logged-in viewer from the LIVE session (the nav bar links
+      // the viewer's own profile — authoritative even if the stored username is
+      // stale), falling back to the stored account username. Each thread's
+      // preview is then the OTHER participant's last message — never the user's
+      // own (design D9, amended 2026-12-19).
+      const detected = await readSelfUsername(session, DM_INBOX.selfTimeoutMs);
+      const threads = extractDMThreads(mailbox, detected || accountUsername);
+      if (threads.length > 0) {
+        return { threads, source: "graphql-response", restricted: false, message: null };
+      }
+    }
+
+    // Honest "no threads found" — never fabricate (design: risks).
+    return none("No Direct threads were found in the inbox.");
+  } finally {
+    capture.dispose();
+  }
+}
+
+/**
+ * Reads one Direct thread (spec dm-reading; ADR 0025). Orchestrates: install
+ * the read-receipt interception + the message capture → open the thread →
+ * capture the messages → report the block as APPLIED (never as externally
+ * verified). The interception is installed BEFORE the thread opens: the receipt
+ * fires when the thread opens, so the handler must be live from the first open
+ * (probe — no un-blocked discovery). The thread runs in the visible browser
+ * (design D4); the run is automatic but not hidden.
+ *
+ * The interception is scoped to this run only and is unrouted when the run ends
+ * (spec browser-agent: no interception outside the feature). A challenge
+ * hard-stops the run (spec dm-reading). Message text is sensitive (design D10):
+ * it crosses the agent boundary for the local DB + dashboard ONLY — it is never
+ * logged here.
+ */
+async function readDMs(args) {
+  const { accountId, threadId } = args;
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+  if (typeof threadId !== "string" || threadId.trim() === "") {
+    throw new Error("readDMs requires a threadId");
+  }
+  const target = threadId.trim();
+
+  const threadUrl = args.threadUrl || DM_THREAD_URL(target);
+  const homeUrl = args.homeUrl || DM_HOME_URL;
+  const messagesTimeoutMs = args.messagesTimeoutMs ?? DM_READ.messagesTimeoutMs;
+  const dwellMs = args.dwellMs ?? DM_READ.dwellMs;
+  // The per-run temp folder the xma preview thumbnails are downloaded into
+  // (server-side — the signed URL never crosses the agent boundary). Absent in
+  // tests that do not exercise media; the run then records no temp paths.
+  const tempDir = typeof args.tempDir === "string" && args.tempDir !== "" ? args.tempDir : null;
+
+  const empty = (message, restricted = false) => ({
+    threadId: target,
+    opened: false,
+    blockApplied: false,
+    abortedCount: 0,
+    restricted,
+    messages: [],
+    message,
+  });
+
+  // The interception + the message capture are installed BEFORE the thread
+  // opens: the receipt fires when the thread opens, so the handler must be
+  // live from the first open (probe — no un-blocked discovery).
+  const block = await installDMReceiptBlock(session.page);
+  const capture = captureDMThreadMessages(session.page, target);
+
+  try {
+    try {
+      await session.page.goto(threadUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: ACTIONS.navTimeoutMs,
+      });
+    } catch (error) {
+      return empty(`Could not open the Direct thread: ${plainMessage(error)}`);
+    }
+    if (LOGIN_URL_RE.test(session.page.url())) {
+      return empty("The session was redirected to the login page. Log in in the open window.");
+    }
+    const snapshot = await describe(session);
+    if (snapshot.looksRestricted) {
+      // Challenge hard-stop (spec dm-reading): never retry, user reviews.
+      return empty(DM_RESTRICTION_MESSAGE, true);
+    }
+
+    // Bounded wait for the thread-messages GraphQL response (the authoritative
+    // capture source — Direct uses obfuscated class names, so the DOM render
+    // signal is unreliable; the GraphQL capture is the render signal).
+    const messages = await capture.waitFor(messagesTimeoutMs);
+
+    // Diagnostic (secret-free — counts + the target thread id only, never
+    // message text, design D10): what the capture saw. Localizes a 0-message
+    // capture: graphql=0 (the messages query never arrived), extracted=0 with
+    // graphql>0 (shape drift — the messages array wasn't found), or matched=0
+    // with extracted>0 (id mismatch — the thread-context fallback covers the
+    // missing-thread_fbid case; via=timeout means it didn't apply).
+    process.stderr.write(
+      `[dm-read] capture thread=${target} graphql=${capture.diag.graphql} ` +
+        `extracted=${capture.diag.extracted} matched=${capture.diag.matched} ` +
+        `via=${capture.diag.via}\n`,
+    );
+
+    // Dwell so the receipt fires (and is aborted) before we report the block
+    // as applied.
+    await sleep(dwellMs);
+
+    // Leave the thread page SAFELY: redirect to the home feed (NOT the back
+    // button). Going back re-opens the chat in miniature (the inbox surface),
+    // which fires a NEW read-receipt — and the block is unrouted when the run
+    // ends, so it would mark the messages read (defeating the silent read). A
+    // direct redirect to the home feed avoids the inbox entirely. Best-effort:
+    // the messages are already captured, so a navigation failure must not fail
+    // the run. The block stays ACTIVE during this navigation (safety net: if
+    // the redirect did fire a receipt, it is aborted).
+    try {
+      await session.page.goto(homeUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: ACTIONS.navTimeoutMs,
+      });
+    } catch {
+      // best-effort — the run's result is already determined
+    }
+
+    const abortedCount = block.aborted.length;
+    const opened = messages !== null;
+    // Download the xma preview thumbnails SERVER-SIDE (the signed URL never
+    // crosses the agent boundary). The returned messages carry local temp paths
+    // only; a failed download leaves the message with no temp path (the viewer
+    // shows a placeholder). Failures are silent — a bad preview never fails the
+    // run. Text-only threads download nothing (no temp folder is created).
+    const captured = messages ?? [];
+    const downloads =
+      tempDir !== null ? await downloadDMPreviews(captured, tempDir) : new Map();
+    const finalMessages = captured.map((m) => ({
+      threadId: m.threadId,
+      messageId: m.messageId,
+      sender: m.sender,
+      text: m.text,
+      timestampMs: m.timestampMs,
+      // The emoji reactions on the message (the node's `reactions` array —
+      // {emoji, senderFbid} each). Not sensitive like text (D10); crosses the
+      // boundary as-is so the viewer can render them.
+      reactions: m.reactions,
+      mediaType: m.mediaUrl !== null ? "image" : null,
+      mediaTempPath: downloads.get(m.messageId) ?? null,
+      mediaTitle: m.mediaTitle,
+      // The xma tap-through permalink (already host-guarded in dm-capture — a
+      // public instagram.com URL or null). It crosses the boundary as-is; the
+      // signed preview URL above never does.
+      mediaTargetUrl: m.mediaTargetUrl,
+    }));
+    return {
+      threadId: target,
+      opened,
+      blockApplied: abortedCount > 0,
+      abortedCount,
+      restricted: false,
+      messages: finalMessages,
+      message: buildDMReadMessage(opened, finalMessages.length, abortedCount),
+    };
+  } finally {
+    // The interception is scoped to this run only (spec browser-agent).
+    block.unroute();
+    capture.dispose();
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Methods                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -6764,6 +7391,8 @@ const HANDLERS = {
   cancelActionRun,
   viewStories,
   scanStoryTray,
+  scanDMInbox,
+  readDMs,
 };
 
 function send(message) {

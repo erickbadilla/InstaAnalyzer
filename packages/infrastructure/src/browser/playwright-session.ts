@@ -11,6 +11,10 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  DMInboxScanOptions,
+  DMInboxScanResult,
+  DMReadOptions,
+  DMReadResult,
   StoryTrayScanOptions,
   StoryTrayScanResult,
   StoryViewOptions,
@@ -573,6 +577,74 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
   }
 
   /**
+   * Reads the Direct inbox READ-ONLY (spec `dm-reading`; ADR 0025): enumerates
+   * the inbox threads without opening a thread or blocking any request. The
+   * thread list arrives via the mailbox GraphQL response, NOT the DOM.
+   * Discovery is receipt-free — the agent installs NO request interception.
+   */
+  async scanDMInbox(
+    accountId: string,
+    options: DMInboxScanOptions = {},
+  ): Promise<DMInboxScanResult> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return dmInboxErrorStatus(
+        "No browser session is running for this account. Start the session first.",
+      );
+    }
+    try {
+      return await broker.request<DMInboxScanResult>("scanDMInbox", {
+        accountId,
+        // The explicit override wins (tests point it at a fixture page);
+        // production omits it and the agent uses Instagram's inbox.
+        inboxUrl: options.inboxUrl,
+        inboxTimeoutMs: options.inboxTimeoutMs,
+        // The logged-in account's username — the agent matches it against the
+        // thread participants so the preview is the OTHER participant's last
+        // message (never the user's own).
+        username: options.username,
+      });
+    } catch (error) {
+      return dmInboxErrorStatus(safeMessage(error));
+    }
+  }
+
+  /**
+   * Reads one Direct thread (spec `dm-reading`; ADR 0025). The agent opens the
+   * thread with the read-receipt mutations blocked, captures the messages, and
+   * reports the block as APPLIED by the agent, never as externally verified.
+   * The application enforces the opt-in gate + per-run consent before calling
+   * this.
+   */
+  async readDMs(accountId: string, options: DMReadOptions): Promise<DMReadResult> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return dmReadErrorStatus(
+        "No browser session is running for this account. Start the session first.",
+      );
+    }
+    try {
+      return await broker.request<DMReadResult>("readDMs", {
+        accountId,
+        threadId: options.threadId,
+        // The per-run temp folder the xma preview thumbnails are downloaded
+        // into (server-side — the signed URL never crosses the agent boundary).
+        tempDir: options.tempDir,
+        // The explicit override wins (tests point it at a fixture page);
+        // production omits it and the agent uses Instagram's thread URL.
+        threadUrl: options.threadUrl,
+        // The safe-exit redirect target (tests point it at a fixture page);
+        // production omits it and the agent uses Instagram's home feed.
+        homeUrl: options.homeUrl,
+        messagesTimeoutMs: options.messagesTimeoutMs,
+        dwellMs: options.dwellMs,
+      });
+    } catch (error) {
+      return dmReadErrorStatus(safeMessage(error));
+    }
+  }
+
+  /**
    * Explicit browser-profile deletion (spec §10.2). Invoked when the
    * account is deleted: close the session first, then remove the profile
    * directory, which may hold the Instagram session cookie.
@@ -742,6 +814,27 @@ function storyTrayErrorStatus(message: string): StoryTrayScanResult {
     hits: [],
     source: "none",
     restricted: false,
+    message,
+  };
+}
+
+function dmInboxErrorStatus(message: string): DMInboxScanResult {
+  return {
+    threads: [],
+    source: "none",
+    restricted: false,
+    message,
+  };
+}
+
+function dmReadErrorStatus(message: string): DMReadResult {
+  return {
+    threadId: "",
+    opened: false,
+    blockApplied: false,
+    abortedCount: 0,
+    restricted: false,
+    messages: [],
     message,
   };
 }

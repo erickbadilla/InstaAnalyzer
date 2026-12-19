@@ -40,6 +40,14 @@ never sees or touches them.
   to a temp folder so you can save what you want to a folder of your choice. Captured media never
   outlives the session — saved copies are yours. The block is reported as the agent's best effort,
   never as a confirmed "view not recorded".
+- **Silent DM reading (experimental)** — opt-in, per-run-consented runs read selected Direct
+  threads in your visible browser with the "Seen" receipt blocked by the agent, and the captured
+  messages appear in a read-only viewer (no reply controls in v1). Reel/GIF/link messages render
+  as preview cards (thumbnail + title) — reel cards open the reel in a new tab. Captures are
+  session-only: the rows and the media are purged at startup, so a re-read never duplicates a
+  previous session's messages. Inbox discovery is receipt-free — it
+  never opens a thread. Message text is sensitive: it stays on this machine and is never logged.
+  The block is reported as the agent's best effort, never as a confirmed "receipt not sent".
 - **Visible browser sessions** — a per-account, visible Chromium you control; the app reads your
   relationship data from it, tracks session state (active / restricted / error), prompts you to open
   it and log in before any action that needs it, reports — never
@@ -190,7 +198,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (690 tests; hermetic — no network, no live Instagram)
+bun test               # full suite (807 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
@@ -234,12 +242,12 @@ packages/shared    Ids and time helpers
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 24 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 25 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
   operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
   the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
-  license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023), and
-  experimental silent story viewing (ADR 0024).
+  license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023),
+  experimental silent story viewing (ADR 0024), and experimental silent DM reading (ADR 0025).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

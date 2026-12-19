@@ -8,6 +8,10 @@ import type {
   BrowserProfileStore,
   BrowserSessionPort,
   BrowserSessionState,
+  DMInboxScanOptions,
+  DMInboxScanResult,
+  DMReadOptions,
+  DMReadResult,
   StoryTrayScanOptions,
   StoryTrayScanResult,
   StoryViewOptions,
@@ -155,6 +159,33 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       hits: [],
       source: "none",
       restricted: false,
+      message: this.reason,
+    };
+  }
+
+  async scanDMInbox(
+    accountId: string,
+    _options: DMInboxScanOptions = {},
+  ): Promise<DMInboxScanResult> {
+    void accountId;
+    void _options;
+    return {
+      threads: [],
+      source: "none",
+      restricted: false,
+      message: this.reason,
+    };
+  }
+
+  async readDMs(accountId: string, options: DMReadOptions): Promise<DMReadResult> {
+    void accountId;
+    return {
+      threadId: options.threadId,
+      opened: false,
+      blockApplied: false,
+      abortedCount: 0,
+      restricted: false,
+      messages: [],
       message: this.reason,
     };
   }

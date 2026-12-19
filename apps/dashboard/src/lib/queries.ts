@@ -922,6 +922,118 @@ export function useScanStoryTray() {
 }
 
 // ---------------------------------------------------------------------------
+// Silent DM reading (experimental — ADR 0025; spec `dm-reading`)
+// ---------------------------------------------------------------------------
+
+/** The global opt-in gate (off by default). */
+export function useDMReadingOptIn() {
+  return useQuery({
+    queryKey: ["dm-reading", "opt-in"],
+    queryFn: () => call(api("/api/dm-reading/opt-in", { method: "GET" })),
+    retry: false,
+  });
+}
+
+export function useSetDMReadingOptIn() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      call(api("/api/dm-reading/opt-in", { method: "POST", body: { enabled } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dm-reading", "opt-in"] }),
+  });
+}
+
+/**
+ * Runs the read-only inbox scan: enumerates the Direct threads WITHOUT opening
+ * one, marking anything read, or blocking any request (design D9). The POST
+ * stays open for the scan; a challenge hard-stops it. The result is ephemeral
+ * (the thread list the user picks from).
+ */
+export function useScanDMInbox() {
+  return useMutation({
+    mutationFn: (accountId: string) =>
+      call(api("/api/dm-reading/inbox-scan", { method: "POST", body: { accountId } })),
+  });
+}
+
+/**
+ * Prepares a run: validates the gate + thread selection and returns the run
+ * descriptor + the consent text. Opens no browser (the consent dialog shows
+ * the server's `consentMessage` — single source of truth).
+ */
+export function usePrepareDMReading() {
+  return useMutation({
+    mutationFn: (input: { accountId: string; threadIds: readonly string[] }) =>
+      call(
+        api("/api/dm-reading/prepare", {
+          method: "POST",
+          body: { accountId: input.accountId, threadIds: [...input.threadIds] },
+        }),
+      ),
+  });
+}
+
+/**
+ * Executes a run with the explicit per-run consent. The POST stays open for
+ * the whole run (like the collect endpoint); a challenge hard-stops it.
+ */
+export function useExecuteDMReading() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      threadIds: readonly string[];
+      consent: boolean;
+      runId?: string;
+    }) =>
+      call(
+        api("/api/dm-reading/execute", {
+          method: "POST",
+          body: {
+            accountId: input.accountId,
+            threadIds: [...input.threadIds],
+            consent: input.consent,
+            ...(input.runId ? { runId: input.runId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dm-messages"] }),
+  });
+}
+
+/** The captured DM messages of an account (the viewer groups them by thread). */
+export function useDMMessages(accountId: string | null) {
+  return useQuery({
+    queryKey: ["dm-messages", accountId],
+    queryFn: () => call(api("/api/dm-messages", { method: "GET", query: { accountId: accountId! } })),
+    enabled: accountId !== null,
+  });
+}
+
+/**
+ * Deletes captured DM messages: ALL of an account (`threadId` omitted) or one
+ * thread's (`threadId` set). A local-data management action — it does NOT open
+ * the browser and is NOT gated by the viewing opt-in (design D8). Returns the
+ * number of deleted rows.
+ */
+export function useDeleteDMMessages() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; threadId?: string }) =>
+      call(
+        api("/api/dm-messages", {
+          method: "DELETE",
+          query: {
+            accountId: input.accountId,
+            ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dm-messages"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Health / server info
 // ---------------------------------------------------------------------------
 

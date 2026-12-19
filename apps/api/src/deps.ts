@@ -3,12 +3,14 @@ import type {
   CancelOperationUseCase,
   CompareSnapshotsUseCase,
   ConfirmOperationUseCase,
-  ExecuteOperationUseCase,
-  CreateAccountUseCase,
-  CreatePrivacyListUseCase,
   DeleteAccountUseCase,
   DeletePrivacyListUseCase,
   DeleteSnapshotUseCase,
+  DmMessageRepository,
+  DmReadingUseCase,
+  ExecuteOperationUseCase,
+  CreateAccountUseCase,
+  CreatePrivacyListUseCase,
   GetAccountUseCase,
   GetFollowerMovementUseCase,
   GetOperationUseCase,
@@ -126,6 +128,15 @@ export interface AppDependencies {
    * an ephemeral snapshot held in memory for the session (design D2).
    */
   readonly storyTrayScan: StoryTrayScanUseCase;
+  /**
+   * Experimental silent DM reading (ADR 0025; spec `dm-reading`): opt-in gate
+   * + per-run consent + orchestration of the agent run. Message text is
+   * sensitive (design D10) — it travels only to the local DB + the read-only
+   * dashboard viewer.
+   */
+  readonly dmReading: DmReadingUseCase;
+  /** Captured DM messages (list / delete). */
+  readonly dmMessages: DmMessageRepository;
   /**
    * Native "choose folder" dialog for the save flow (design D8). The server
    * opens the platform dialog so any browser gets a real picker and the saved

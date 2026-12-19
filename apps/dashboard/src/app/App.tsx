@@ -18,6 +18,7 @@ import { Privacy } from "../screens/Privacy";
 import { Blocked } from "../screens/Blocked";
 import { ActiveStories } from "../screens/ActiveStories";
 import { StoryViewer } from "../screens/StoryViewer";
+import { DirectMessages } from "../screens/DirectMessages";
 import { Accounts } from "../screens/Accounts";
 import { Browser } from "../screens/Browser";
 import { Settings } from "../screens/Settings";
@@ -118,6 +119,8 @@ function RouteSwitch() {
       return <ActiveStories />;
     case "stories":
       return <StoryViewer />;
+    case "direct-messages":
+      return <DirectMessages />;
     case "accounts":
       return <Accounts />;
     case "browser":

@@ -8,6 +8,7 @@
 import {
   analyzeRelationships,
   type Account,
+  type DmMessage,
   type InstagramProfile,
   type ImportRecord,
   type Operation,
@@ -27,6 +28,9 @@ import type {
   BrowserCollectStatus,
   BrowserSessionPort,
   BrowserSessionState,
+  DMInboxScanResult,
+  DMReadResult,
+  DmMessageRepository,
   OperationListQuery,
   OperationRepository,
   PrivacyListRepository,
@@ -455,6 +459,77 @@ export class MemoryStoryMediaRepository implements StoryMediaRepository {
   }
 }
 
+export class MemoryDmMessageRepository implements DmMessageRepository {
+  private readonly rows = new Map<string, DmMessage>();
+  /** Insertion order, so listByAccount can return capture order. */
+  private readonly order: string[] = [];
+
+  async create(message: DmMessage): Promise<DmMessage> {
+    this.rows.set(message.id, message);
+    this.order.push(message.id);
+    return message;
+  }
+  async upsert(message: DmMessage): Promise<DmMessage> {
+    // Re-read dedup (design D8, amended 2026-12-19): the (account, thread,
+    // message id) triple is the identity — a re-capture updates the existing
+    // row (latest capture wins), a new message inserts.
+    const existingId = this.order.find((id) => {
+      const row = this.rows.get(id)!;
+      return (
+        row.accountId === message.accountId &&
+        row.threadId === message.threadId &&
+        row.messageId === message.messageId
+      );
+    });
+    if (existingId !== undefined) {
+      const updated = { ...message, id: existingId };
+      this.rows.set(existingId, updated);
+      return updated;
+    }
+    return this.create(message);
+  }
+  async getById(id: string): Promise<DmMessage | null> {
+    return this.rows.get(id) ?? null;
+  }
+  async listByThread(accountId: string, threadId: string): Promise<DmMessage[]> {
+    // Oldest first (the viewer's reading order); null timestamps sort first.
+    return this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId && m.threadId === threadId)
+      .sort((a, b) => (a.timestampMs ?? 0) - (b.timestampMs ?? 0));
+  }
+  async listByAccount(accountId: string): Promise<DmMessage[]> {
+    return this.order.map((id) => this.rows.get(id)!).filter((m) => m.accountId === accountId);
+  }
+  async deleteByThread(accountId: string, threadId: string): Promise<DmMessage[]> {
+    const deleted = this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId && m.threadId === threadId);
+    for (const message of deleted) {
+      this.rows.delete(message.id);
+      this.order.splice(this.order.indexOf(message.id), 1);
+    }
+    return deleted;
+  }
+  async deleteByAccount(accountId: string): Promise<DmMessage[]> {
+    const deleted = this.order
+      .map((id) => this.rows.get(id)!)
+      .filter((m) => m.accountId === accountId);
+    for (const message of deleted) {
+      this.rows.delete(message.id);
+      this.order.splice(this.order.indexOf(message.id), 1);
+    }
+    return deleted;
+  }
+  async deleteAll(): Promise<DmMessage[]> {
+    // Startup purge (design D8, amended 2026-12-19): captures are SESSION-ONLY.
+    const deleted = this.order.map((id) => this.rows.get(id)!);
+    this.rows.clear();
+    this.order.length = 0;
+    return deleted;
+  }
+}
+
 /**
  * In-memory temp store: records the run dirs it was asked for and the
  * clearAllRuns / deleteFiles calls, without touching the filesystem.
@@ -603,6 +678,12 @@ export class FakeStoryTrayBrowser implements BrowserSessionPort {
     throw new Error("not used");
   }
   async viewStories(): Promise<StoryViewRunResult> {
+    throw new Error("not used");
+  }
+  async scanDMInbox(): Promise<DMInboxScanResult> {
+    throw new Error("not used");
+  }
+  async readDMs(): Promise<DMReadResult> {
     throw new Error("not used");
   }
   async dispose(): Promise<void> {}

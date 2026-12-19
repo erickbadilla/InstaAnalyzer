@@ -21,6 +21,13 @@ export type {
   BrowserProfileStore,
   CollectedList,
   CollectedPerson,
+  DMInboxScanOptions,
+  DMInboxScanResult,
+  DMMessage,
+  DMReadOptions,
+  DMReadResult,
+  DMThread,
+  DmMessageRepository,
   CapabilityDescriptor,
   ExecutionMode,
   ImportRecordRepository,
@@ -143,3 +150,15 @@ export type {
 } from "./use-cases/story-viewing";
 export { StoryTrayScanUseCase } from "./use-cases/story-tray-scan";
 export type { StoryTrayScanOutcome, StoryTraySnapshot } from "./use-cases/story-tray-scan";
+export {
+  DM_READING_CONSENT_MESSAGE,
+  DM_READING_OPT_IN_KEY,
+  DmReadingUseCase,
+} from "./use-cases/dm-reading";
+export type {
+  DmReadingCommand,
+  DmReadingResult,
+  DmReadingThreadResult,
+  ExecuteDmReadingCommand,
+  PreparedDmReadingRun,
+} from "./use-cases/dm-reading";

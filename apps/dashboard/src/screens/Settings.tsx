@@ -1,4 +1,10 @@
-import { useHealth, useSetStoryViewingOptIn, useStoryViewingOptIn } from "../lib/queries";
+import {
+  useDMReadingOptIn,
+  useHealth,
+  useSetDMReadingOptIn,
+  useSetStoryViewingOptIn,
+  useStoryViewingOptIn,
+} from "../lib/queries";
 import { ApiError } from "../lib/api";
 import { useT } from "../lib/use-t";
 import { formatDateTime } from "../lib/format";
@@ -13,6 +19,9 @@ export function Settings() {
   const storyOptIn = useStoryViewingOptIn();
   const setStoryOptIn = useSetStoryViewingOptIn();
   const storyEnabled = storyOptIn.data?.enabled ?? false;
+  const dmOptIn = useDMReadingOptIn();
+  const setDMOptIn = useSetDMReadingOptIn();
+  const dmEnabled = dmOptIn.data?.enabled ?? false;
 
   return (
     <div className="stack">
@@ -71,6 +80,36 @@ export function Settings() {
               }
             >
               {setStoryOptIn.isPending ? t("common.loading") : t("set.storyViewingEnable")}
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      <Card title={t("set.dmReading")}>
+        <p className="small consent-danger">{t("set.dmReadingBody")}</p>
+        <div className="row" style={{ marginTop: 12 }}>
+          {dmOptIn.isLoading ? (
+            <Spinner label={t("common.loading")} />
+          ) : dmEnabled ? (
+            <Button
+              variant="secondary"
+              disabled={setDMOptIn.isPending}
+              onClick={() => setDMOptIn.mutate(false)}
+            >
+              {setDMOptIn.isPending ? t("common.loading") : t("set.dmReadingDisable")}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              disabled={setDMOptIn.isPending}
+              onClick={() =>
+                setDMOptIn.mutate(true, {
+                  onError: (error) =>
+                    toast("danger", error instanceof ApiError ? error.message : t("common.error")),
+                })
+              }
+            >
+              {setDMOptIn.isPending ? t("common.loading") : t("set.dmReadingEnable")}
             </Button>
           )}
         </div>

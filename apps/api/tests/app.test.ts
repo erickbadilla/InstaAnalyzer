@@ -14,6 +14,7 @@ import {
   DeleteAccountUseCase,
   DeletePrivacyListUseCase,
   DeleteSnapshotUseCase,
+  DmReadingUseCase,
   ExecuteOperationUseCase,
   GetAccountUseCase,
   GetFollowerMovementUseCase,
@@ -38,12 +39,16 @@ import {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  type DMInboxScanOptions,
+  type DMInboxScanResult,
+  type DMReadOptions,
+  type DMReadResult,
   type StoryTrayScanResult,
   type StoryViewItemResult,
   type StoryViewOptions,
   type StoryViewRunResult,
 } from "@instaanalyzer/application";
-import { createStoryMedia } from "@instaanalyzer/domain";
+import { createDmMessage, createStoryMedia } from "@instaanalyzer/domain";
 import { generateId } from "@instaanalyzer/shared";
 
 import { createApp, type App, type AppDependencies } from "@instaanalyzer/api";
@@ -121,16 +126,29 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
   const storyTempRoot = await mkdtemp(join(tmpdir(), "igpm-story-temp-"));
   // Avatar cache root (design D3): a real directory the serve endpoint reads.
   const avatarsRoot = await mkdtemp(join(tmpdir(), "igpm-avatars-"));
+  // The per-run temp store — shared by story viewing AND DM reading (the xma
+  // preview thumbnails land in the same session-only temp root).
+  const storyTempStore = new FilesystemStoryTempStore(storyTempRoot);
   const storyViewing = new StoryViewingUseCase(
     db.accounts,
     db.settings,
     db.storyMedia,
-    new FilesystemStoryTempStore(storyTempRoot),
+    storyTempStore,
     browser,
   );
   // Story-tray scan (spec `story-tray-scan`): the ephemeral snapshot lives in
   // the use case's in-memory hold (design D2 — no DB table).
   const storyTrayScan = new StoryTrayScanUseCase(db.accounts, db.snapshots, browser);
+  // Silent DM reading (experimental, ADR 0025): opt-in / consent /
+  // orchestration. The xma preview thumbnails share the story temp store
+  // (session-only; purged at startup).
+  const dmReading = new DmReadingUseCase(
+    db.accounts,
+    db.settings,
+    db.dmMessages,
+    storyTempStore,
+    browser,
+  );
   const deps: AppDependencies = {
     guard: new LocalSessionGuard({ port: 4321, protocol: "http" }, TOKEN),
     version: "0.0.0-test",
@@ -207,6 +225,8 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     avatarsRoot,
     storyViewing,
     storyTrayScan,
+    dmReading,
+    dmMessages: db.dmMessages,
     folderPicker: new FakeFolderPicker({ path: "/picked/folder" }),
     ...overrides,
   };
@@ -474,9 +494,11 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 6 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024).
-    expect(body.schemaVersion).toBe(6);
+    // 10 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024),
+    // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link (ADR 0025),
+    // DM emoji reactions (ADR 0025).
+    expect(body.schemaVersion).toBe(10);
     expect(typeof body.time).toBe("string");
   });
 
@@ -2655,5 +2677,416 @@ describe("Story tray scan API", () => {
     expect(post.status).toBe(401);
     const get = await request(app, "GET", "/api/story-tray?accountId=x", { token: "no" });
     expect(get.status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Silent DM reading (experimental, ADR 0025; spec `dm-reading`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Scripted DM session for the API integration tests: extends the unavailable
+ * stub and overrides `readDMs` + `scanDMInbox` with scripted results. Message
+ * text is synthetic (design D10 governs REAL content only).
+ */
+class ScriptedDmSession extends UnavailableBrowserSession {
+  private readonly script = new Map<string, DMReadResult>();
+  /** The thread ids readDMs was actually called with, in order. */
+  readonly calls: string[] = [];
+  /** The inbox scan result scanDMInbox returns (null → the stub's empty one). */
+  private inboxResult: DMInboxScanResult | null = null;
+
+  scriptFor(threadId: string, result: Partial<DMReadResult> = {}): this {
+    this.script.set(threadId, {
+      threadId,
+      opened: true,
+      blockApplied: true,
+      abortedCount: 1,
+      restricted: false,
+      messages: [],
+      message: null,
+      ...result,
+    });
+    return this;
+  }
+
+  scriptInbox(result: DMInboxScanResult): this {
+    this.inboxResult = result;
+    return this;
+  }
+
+  async readDMs(accountId: string, options: DMReadOptions): Promise<DMReadResult> {
+    void accountId;
+    this.calls.push(options.threadId);
+    const scripted = this.script.get(options.threadId);
+    if (!scripted) return super.readDMs(accountId, options);
+    return scripted;
+  }
+
+  async scanDMInbox(accountId: string, options: DMInboxScanOptions = {}): Promise<DMInboxScanResult> {
+    void accountId;
+    void options;
+    if (!this.inboxResult) return super.scanDMInbox(accountId);
+    return this.inboxResult;
+  }
+}
+
+describe("DM reading API", () => {
+  test("opt-in is off by default; inbox-scan, prepare and execute are refused", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const optIn = await request(app, "GET", "/api/dm-reading/opt-in");
+    expect(optIn.status).toBe(200);
+    expect((await readJson(optIn)).enabled).toBe(false);
+
+    const scan = await request(app, "POST", "/api/dm-reading/inbox-scan", {
+      json: { accountId: account.id },
+    });
+    expect(scan.status).toBe(409);
+    expect(errorOf(await readJson(scan)).code).toBe("DM_READING_NOT_ENABLED");
+
+    const prepare = await request(app, "POST", "/api/dm-reading/prepare", {
+      json: { accountId: account.id, threadIds: ["t1"] },
+    });
+    expect(prepare.status).toBe(409);
+    expect(errorOf(await readJson(prepare)).code).toBe("DM_READING_NOT_ENABLED");
+
+    const execute = await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1"], consent: true },
+    });
+    expect(execute.status).toBe(409);
+    expect(errorOf(await readJson(execute)).code).toBe("DM_READING_NOT_ENABLED");
+  });
+
+  test("opt-in can be enabled; prepare returns the run descriptor + consent text", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const enable = await request(app, "POST", "/api/dm-reading/opt-in", {
+      json: { enabled: true },
+    });
+    expect(enable.status).toBe(200);
+    expect((await readJson(enable)).enabled).toBe(true);
+    expect(await deps.dmReading.isOptedIn()).toBe(true);
+
+    const prepare = await request(app, "POST", "/api/dm-reading/prepare", {
+      json: { accountId: account.id, threadIds: ["t1", "t1", " t2 "] },
+    });
+    expect(prepare.status).toBe(200);
+    const body = await readJson(prepare);
+    expect(body.runId).toBeTruthy();
+    // Thread ids are trimmed + de-duplicated (order preserved).
+    expect(body.threadIds).toEqual(["t1", "t2"]);
+    // The consent text is the single-source disclosure (ADR 0013 style).
+    expect(body.consentMessage).toContain("Experimental");
+    expect(body.consentMessage).toContain("own risk");
+  });
+
+  test("inbox-scan returns the read-only thread list", async () => {
+    const browser = new ScriptedDmSession().scriptInbox({
+      threads: [
+        {
+          threadId: "t1",
+          participants: ["alice"],
+          unread: true,
+          preview: "hey there",
+          lastActivityMs: 1797620000000,
+          isGroup: false,
+          title: null,
+        },
+        {
+          threadId: "t2",
+          participants: ["bob", "carol"],
+          unread: false,
+          preview: "",
+          lastActivityMs: null,
+          isGroup: true,
+          title: "Weekend plans",
+        },
+      ],
+      source: "graphql-response",
+      restricted: false,
+      message: null,
+    });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+
+    const scan = await request(app, "POST", "/api/dm-reading/inbox-scan", {
+      json: { accountId: account.id },
+    });
+    expect(scan.status).toBe(200);
+    const body = await readJson(scan);
+    expect(body.source).toBe("graphql-response");
+    expect(body.threads).toHaveLength(2);
+    expect(body.threads[0].threadId).toBe("t1");
+    expect(body.threads[0].participants).toEqual(["alice"]);
+    expect(body.threads[1].isGroup).toBe(true);
+  });
+
+  test("execute requires explicit per-run consent", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1"], consent: false },
+    });
+    expect(execute.status).toBe(409);
+    expect(errorOf(await readJson(execute)).code).toBe("DM_READING_CONSENT_REQUIRED");
+  });
+
+  test("execute drives the agent, records messages, and lists them back", async () => {
+    const browser = new ScriptedDmSession().scriptFor("t1", {
+      messages: [
+        { threadId: "t1", messageId: "m1", sender: "alice", text: "hello there", timestampMs: 1797620000000 },
+        { threadId: "t1", messageId: "m2", sender: "me", text: "hi yourself", timestampMs: 1797620001000 },
+      ],
+    });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1"], consent: true },
+    });
+    expect(execute.status).toBe(200);
+    const body = await readJson(execute);
+    expect(body.runId).toBeTruthy();
+    expect(body.stoppedEarly).toBe(false);
+    const result = body.results[0] as LooseJson;
+    expect(result.threadId).toBe("t1");
+    expect(result.opened).toBe(true);
+    expect(result.blockApplied).toBe(true);
+    // The block is reported as applied by the agent — never externally verified.
+    expect(body.message).toContain("blocked by the agent");
+    expect(body.message).toContain("NOT externally verified");
+    expect(result.messages).toHaveLength(2);
+    expect((result.messages as LooseJson[]).map((m) => m.messageId)).toEqual(["m1", "m2"]);
+
+    // List by account: the captured messages in reading order (oldest first).
+    const list = await request(app, "GET", `/api/dm-messages?accountId=${account.id}`);
+    expect(list.status).toBe(200);
+    const items = (await readJson(list)).items as LooseJson[];
+    expect(items.map((m) => m.messageId)).toEqual(["m1", "m2"]);
+    expect(items[0]!.text).toBe("hello there");
+    expect(items[0]!.sender).toBe("alice");
+    expect(items[1]!.timestampMs).toBe(1797620001000);
+
+    // List by thread: only that thread's messages.
+    const byThread = await request(
+      app,
+      "GET",
+      `/api/dm-messages?accountId=${account.id}&threadId=t1`,
+    );
+    expect(((await readJson(byThread)).items as LooseJson[])).toHaveLength(2);
+  });
+
+  test("execute hard-stops at a challenge and never continues", async () => {
+    const browser = new ScriptedDmSession()
+      .scriptFor("t1", { restricted: true, opened: false, message: "challenge" })
+      .scriptFor("t2", {
+        messages: [{ threadId: "t2", messageId: "m9", sender: "bob", text: "later", timestampMs: null }],
+      });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+
+    const execute = await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1", "t2"], consent: true },
+    });
+    expect(execute.status).toBe(200);
+    const body = await readJson(execute);
+    // Only t1 ran; t2 was never attempted.
+    expect(browser.calls).toEqual(["t1"]);
+    expect(body.stoppedEarly).toBe(true);
+    expect(body.results).toHaveLength(1);
+    expect(body.results[0].restricted).toBe(true);
+    expect(body.message).toMatch(/stopped at a challenge/i);
+  });
+
+  test("delete removes one thread's messages and is NOT gated by the opt-in", async () => {
+    const browser = new ScriptedDmSession()
+      .scriptFor("t1", {
+        messages: [
+          { threadId: "t1", messageId: "m1", sender: "alice", text: "a", timestampMs: 1 },
+          { threadId: "t1", messageId: "m2", sender: "me", text: "b", timestampMs: 2 },
+        ],
+      })
+      .scriptFor("t2", {
+        messages: [{ threadId: "t2", messageId: "m3", sender: "bob", text: "c", timestampMs: 3 }],
+      });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+    await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1", "t2"], consent: true },
+    });
+
+    // Turn the opt-in OFF — deletion must still work (local-data management).
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: false } });
+
+    const del = await request(
+      app,
+      "DELETE",
+      `/api/dm-messages?accountId=${account.id}&threadId=t1`,
+    );
+    expect(del.status).toBe(200);
+    expect((await readJson(del)).deleted).toBe(2);
+
+    // Only t2's messages remain.
+    const list = await request(app, "GET", `/api/dm-messages?accountId=${account.id}`);
+    const items = (await readJson(list)).items as LooseJson[];
+    expect(items.map((m) => m.messageId)).toEqual(["m3"]);
+  });
+
+  test("delete without a threadId removes ALL of the account's messages", async () => {
+    const browser = new ScriptedDmSession().scriptFor("t1", {
+      messages: [{ threadId: "t1", messageId: "m1", sender: "alice", text: "a", timestampMs: 1 }],
+    });
+    const { app } = await makeApp({ browser });
+    const account = await createAccountFixture(app);
+    await request(app, "POST", "/api/dm-reading/opt-in", { json: { enabled: true } });
+    await request(app, "POST", "/api/dm-reading/execute", {
+      json: { accountId: account.id, threadIds: ["t1"], consent: true },
+    });
+
+    const del = await request(app, "DELETE", `/api/dm-messages?accountId=${account.id}`);
+    expect(del.status).toBe(200);
+    expect((await readJson(del)).deleted).toBe(1);
+
+    const list = await request(app, "GET", `/api/dm-messages?accountId=${account.id}`);
+    expect((await readJson(list)).items).toHaveLength(0);
+  });
+
+  test("delete rejects a path-traversal threadId", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    // An encoded traversal segment decodes to `..` — the guard rejects it
+    // before any deletion (api-security). DM text has no temp files, but the
+    // thread id is an opaque identifier and a traversal segment is never valid.
+    const del = await request(
+      app,
+      "DELETE",
+      `/api/dm-messages?accountId=${account.id}&threadId=${encodeURIComponent("../../etc/passwd")}`,
+    );
+    expect(del.status).toBe(400);
+    expect(errorOf(await readJson(del)).code).toBe("INVALID_DM_THREAD_ID");
+  });
+
+  test("delete for an unknown account is refused", async () => {
+    const { app } = await makeApp();
+    const del = await request(app, "DELETE", `/api/dm-messages?accountId=missing`);
+    expect(del.status).toBe(404);
+    expect(errorOf(await readJson(del)).code).toBe("ACCOUNT_NOT_FOUND");
+  });
+
+  test("serve returns the message's preview thumbnail (real bytes)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    // A message whose xma preview thumbnail was downloaded to the temp root.
+    const runId = generateId();
+    const tempPath = join(deps.storyTempRoot, runId, "m1.jpg");
+    await Bun.write(tempPath, "dm-preview-bytes");
+    const message = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m1",
+      sender: "alice",
+      text: "",
+      timestampMs: null,
+      mediaType: "image",
+      mediaTempPath: tempPath,
+      mediaTitle: "A",
+    });
+    await deps.dmMessages.create(message);
+
+    const file = await request(app, "GET", `/api/dm-messages/${message.id}/file`);
+    expect(file.status).toBe(200);
+    expect(await file.text()).toBe("dm-preview-bytes");
+    expect(file.headers.get("content-type")).toContain("image");
+  });
+
+  test("serve rejects a mediaTempPath escaping the temp root (path traversal)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const escaping = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m2",
+      sender: "alice",
+      text: "",
+      timestampMs: null,
+      mediaType: "image",
+      mediaTempPath: join(deps.storyTempRoot, "..", "outside.jpg"),
+      mediaTitle: null,
+    });
+    await deps.dmMessages.create(escaping);
+
+    const file = await request(app, "GET", `/api/dm-messages/${escaping.id}/file`);
+    expect(file.status).toBe(403);
+    expect(errorOf(await readJson(file)).code).toBe("DM_MESSAGE_PATH_FORBIDDEN");
+  });
+
+  test("serve returns 404 when the temp file is gone (cleaned at startup)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    // Session-only media: the temp file is purged at startup, so the row's
+    // path points at a file that no longer exists — an honest 404 (the viewer
+    // degrades to a placeholder).
+    const message = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m3",
+      sender: "alice",
+      text: "",
+      timestampMs: null,
+      mediaType: "image",
+      mediaTempPath: join(deps.storyTempRoot, "gone.jpg"), // never written
+      mediaTitle: null,
+    });
+    await deps.dmMessages.create(message);
+
+    const file = await request(app, "GET", `/api/dm-messages/${message.id}/file`);
+    expect(file.status).toBe(404);
+    expect(errorOf(await readJson(file)).code).toBe("DM_MESSAGE_NOT_FOUND");
+  });
+
+  test("serve returns 404 for a text message (no media)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    const message = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m4",
+      sender: "alice",
+      text: "hello",
+      timestampMs: null,
+      mediaType: null,
+      mediaTempPath: null,
+      mediaTitle: null,
+    });
+    await deps.dmMessages.create(message);
+
+    const file = await request(app, "GET", `/api/dm-messages/${message.id}/file`);
+    expect(file.status).toBe(404);
+    expect(errorOf(await readJson(file)).code).toBe("DM_MESSAGE_NOT_FOUND");
+  });
+
+  test("token-gated: 401 without a session token", async () => {
+    const { app } = await makeApp();
+    const scan = await request(app, "POST", "/api/dm-reading/inbox-scan", {
+      token: "no",
+      json: { accountId: "x" },
+    });
+    expect(scan.status).toBe(401);
+    const list = await request(app, "GET", "/api/dm-messages?accountId=x", { token: "no" });
+    expect(list.status).toBe(401);
+    const del = await request(app, "DELETE", "/api/dm-messages?accountId=x", { token: "no" });
+    expect(del.status).toBe(401);
+    const file = await request(app, "GET", "/api/dm-messages/x/file", { token: "no" });
+    expect(file.status).toBe(401);
   });
 });

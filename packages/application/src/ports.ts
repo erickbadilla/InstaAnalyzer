@@ -9,6 +9,8 @@
 
 import type {
   Account,
+  DmMessage,
+  DmReaction,
   InstagramProfile,
   ImportRecord,
   Operation,
@@ -547,6 +549,52 @@ export interface StoryTempStore {
 }
 
 // ---------------------------------------------------------------------------
+// DM reading (experimental, ADR 0025; spec `dm-reading`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Captured Direct messages (spec `dm-reading`). Message text is SENSITIVE
+ * (design D10): it lives in SQLite (0600) + the read-only dashboard viewer
+ * ONLY — never logged. Captures are SESSION-ONLY (design D8, amended
+ * 2026-12-19): the rows are purged at startup alongside the temp media, so a
+ * re-read never duplicates a previous session's captures. A per-thread delete
+ * control remains for within-session management.
+ */
+export interface DmMessageRepository {
+  create(message: DmMessage): Promise<DmMessage>;
+  /**
+   * Re-read dedup (design D8, amended 2026-12-19): the (account, thread,
+   * message id) triple is the message's identity — re-capturing a message
+   * UPDATES the existing row (latest capture wins) instead of inserting a
+   * duplicate; a new message inserts. Returns the stored message (the existing
+   * row's id when it updated).
+   */
+  upsert(message: DmMessage): Promise<DmMessage>;
+  /** One message by id (the file endpoint resolves its temp path). */
+  getById(id: string): Promise<DmMessage | null>;
+  /** All captured messages of one thread, oldest first (the viewer's reading order). */
+  listByThread(accountId: string, threadId: string): Promise<DmMessage[]>;
+  /** All captured messages of an account (the viewer groups them by thread). */
+  listByAccount(accountId: string): Promise<DmMessage[]>;
+  /**
+   * Deletes every captured message of one thread; returns the deleted rows.
+   * NOT gated by the viewing opt-in (design D8: a local-data management
+   * action — it never opens the browser).
+   */
+  deleteByThread(accountId: string, threadId: string): Promise<DmMessage[]>;
+  /** Deletes every captured message of an account; returns the deleted rows. */
+  deleteByAccount(accountId: string): Promise<DmMessage[]>;
+  /**
+   * Deletes EVERY captured row across all accounts; returns the deleted rows.
+   * Called at app startup alongside the story-media purge and the temp-folder
+   * wipe (design D8, amended 2026-12-19): captures are SESSION-ONLY — the rows
+   * must not outlive the session that captured them, or a re-read would show
+   * the previous session's messages duplicated alongside the new capture.
+   */
+  deleteAll(): Promise<DmMessage[]>;
+}
+
+// ---------------------------------------------------------------------------
 // Story viewing (experimental, ADR 0024; spec `story-viewing`)
 // ---------------------------------------------------------------------------
 
@@ -635,6 +683,155 @@ export interface StoryTrayScanResult {
   readonly message: string | null;
 }
 
+/**
+ * A captured Direct inbox thread (spec `dm-reading`; ADR 0025). The thread list
+ * arrives via the mailbox GraphQL response (`threads_by_folder.edges`), NOT the
+ * DOM. `preview` is the most recent message's text — sensitive (design D10):
+ * stored locally + shown in the dashboard, never logged.
+ */
+export interface DMThread {
+  readonly threadId: string;
+  /** Participant usernames (empty when the response carried none). */
+  readonly participants: string[];
+  readonly unread: boolean;
+  /** Last-message preview text (empty when the thread carried none). */
+  readonly preview: string;
+  /** Unix milliseconds of the last activity (null if absent). */
+  readonly lastActivityMs: number | null;
+  readonly isGroup: boolean;
+  readonly title: string | null;
+}
+
+/**
+ * A captured Direct message (spec `dm-reading`; ADR 0025). Message text is
+ * sensitive (design D10): it is stored in the local database + shown in the
+ * dashboard ONLY — it is never logged.
+ *
+ * Media (reel/GIF/link messages) is an `xma` rich-link preview: the agent
+ * downloads the preview thumbnail SERVER-SIDE to the per-run temp folder, so
+ * this shape carries a LOCAL temp path only — the signed fbcdn URL never
+ * crosses the agent boundary (secret scanner).
+ */
+export interface DMMessage {
+  readonly threadId: string;
+  readonly messageId: string;
+  /** The sender's username when the response carried it, else the sender id. */
+  readonly sender: string;
+  readonly text: string;
+  /** Unix milliseconds (the response's `timestamp_ms`, parsed; null if absent). */
+  readonly timestampMs: number | null;
+  /**
+   * The emoji reactions on the message (the node's `reactions` array —
+   * `{emoji, senderFbid}` each). Empty when the message carries none. Optional
+   * on the port (test fixtures may omit it) — the use case normalizes undefined
+   * to an empty array.
+   */
+  readonly reactions?: readonly DmReaction[];
+  /**
+   * The media kind when the message carried an `xma` preview ("image" — the
+   * downloaded thumbnail), else null. The viewer renders a thumbnail card when
+   * this is set. Optional on the port (the agent always provides it; test
+   * fixtures may omit it) — the use case normalizes undefined to null.
+   */
+  readonly mediaType?: string | null;
+  /**
+   * The LOCAL temp path of the downloaded thumbnail (session-only; purged at
+   * startup). Null when the message has no media or the download failed — the
+   * viewer then shows a placeholder. The signed URL never reaches this field.
+   */
+  readonly mediaTempPath?: string | null;
+  /** The `xma` card title (`header_title_text`), when the preview carried one. */
+  readonly mediaTitle?: string | null;
+  /**
+   * The `xma` tap-through permalink (`target_url`) — the reel/GIF link the
+   * viewer makes the preview card clickable to. A PUBLIC Instagram permalink
+   * (the agent's host guard rejects anything else), so it may cross the agent
+   * boundary; null when the message has no preview or no safe link. Optional on
+   * the port (test fixtures may omit it) — the use case normalizes to null.
+   */
+  readonly mediaTargetUrl?: string | null;
+}
+
+export interface DMInboxScanOptions {
+  /** Test override: the Direct inbox URL the scan navigates to. */
+  readonly inboxUrl?: string;
+  /** Timing overrides for tests (production uses the agent's bounded wait). */
+  readonly inboxTimeoutMs?: number;
+  /**
+   * The logged-in account's Instagram username. The agent matches it against
+   * each thread's participants to identify the user's own participant id, so
+   * the thread preview is the OTHER participant's last message — never the
+   * user's own. Null/absent → the preview falls back to the most recent
+   * message (never fabricate an identity).
+   */
+  readonly username?: string | null;
+}
+
+/** The result of one account's Direct inbox scan (spec `dm-reading`). */
+export interface DMInboxScanResult {
+  /** The inbox threads (read-only discovery — no thread was opened). */
+  readonly threads: DMThread[];
+  /** Which capture source produced the threads: the mailbox GraphQL response
+   * (`threads_by_folder.edges`) is the only source (the DOM finds no
+   * `/direct/t/` links); `"none"` when no threads were found. */
+  readonly source: "graphql-response" | "none";
+  /**
+   * True when Instagram presented a challenge / restriction screen during the
+   * scan. The scan hard-stops (spec dm-reading): the user resolves it in the
+   * visible window and re-scans; the app never auto-retries.
+   */
+  readonly restricted: boolean;
+  /** Non-sensitive, honest message (e.g. "no threads found"); never message text. */
+  readonly message: string | null;
+}
+
+export interface DMReadOptions {
+  /** The thread to read (`/direct/t/<threadId>/`). */
+  readonly threadId: string;
+  /**
+   * The per-run temp folder the agent downloads any `xma` preview thumbnails
+   * into (server-side — the signed URL never crosses the agent boundary). The
+   * returned messages carry local temp paths only. Session-only: the folder is
+   * purged at startup (like story media).
+   */
+  readonly tempDir: string;
+  /** Test override: the thread URL the run navigates to. */
+  readonly threadUrl?: string;
+  /**
+   * Test override: the home-feed URL the run redirects to AFTER reading (the
+   * safe exit — NOT the back button, which re-opens the chat and fires a NEW
+   * read-receipt). Production omits it and the agent uses Instagram's home.
+   */
+  readonly homeUrl?: string;
+  /** Timing overrides for tests (production uses the agent's bounded wait). */
+  readonly messagesTimeoutMs?: number;
+  readonly dwellMs?: number;
+}
+
+/** The result of one account's DM-read run (spec `dm-reading`). */
+export interface DMReadResult {
+  readonly threadId: string;
+  /** Whether the thread opened (the messages response arrived). */
+  readonly opened: boolean;
+  /**
+   * True when the agent aborted at least one read-receipt mutation. This is the
+   * agent's best-effort block — NEVER an externally verified suppression (the
+   * sender-side seen state is not read; spec dm-reading).
+   */
+  readonly blockApplied: boolean;
+  readonly abortedCount: number;
+  /**
+   * True when Instagram presented a challenge / restriction screen during the
+   * run. The run hard-stops (spec dm-reading): the user resolves it in the
+   * visible window and resumes; the app never auto-retries.
+   */
+  readonly restricted: boolean;
+  /** The captured messages (text is sensitive — design D10; never logged). */
+  readonly messages: DMMessage[];
+  /** Non-sensitive, honest run message (counts only — never message text). */
+  readonly message: string | null;
+}
+
 export interface BrowserSessionPort {
   launch(accountId: string): Promise<BrowserSessionState>;
   close(accountId: string): Promise<BrowserSessionState>;
@@ -689,6 +886,21 @@ export interface BrowserSessionPort {
    * hard-stops the scan; the result reports it instead of retrying.
    */
   scanStoryTray(accountId: string, options?: StoryTrayScanOptions): Promise<StoryTrayScanResult>;
+  /**
+   * Reads the Direct inbox READ-ONLY (spec `dm-reading`; ADR 0025): enumerates
+   * the inbox threads (id, participants, preview, unread state) WITHOUT opening
+   * a thread or blocking any request. The thread list arrives via the mailbox
+   * GraphQL response, NOT the DOM. Discovery is receipt-free — the agent
+   * installs NO request interception. A challenge hard-stops the scan.
+   */
+  scanDMInbox(accountId: string, options?: DMInboxScanOptions): Promise<DMInboxScanResult>;
+  /**
+   * Reads one Direct thread (spec `dm-reading`; ADR 0025): opens the thread with
+   * the read-receipt mutations blocked, captures the messages, and reports the
+   * block as APPLIED by the agent, never as externally verified. The
+   * application enforces the opt-in gate + per-run consent before calling this.
+   */
+  readDMs(accountId: string, options: DMReadOptions): Promise<DMReadResult>;
   /** Graceful shutdown hook (close all sessions, release the adapter). No-op for stubs. */
   dispose(): Promise<void>;
 }

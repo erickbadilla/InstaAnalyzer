@@ -51,15 +51,18 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
     `schema v${db.schemaVersion()}${applied > 0 ? ` (${applied} migration(s) applied)` : ""}`,
   );
 
-  // Story cleanup (design D8): captured story media is SESSION-only. The temp
-  // files are wiped at startup — nothing is open, so no viewer can race the
-  // cleanup — and the `story_media` rows are the session's record of that temp
-  // media, so they are purged alongside the files. Otherwise the viewer would
-  // show phantom authors/items whose media is gone. Saved copies are the user's
-  // own files (outside the temp root) and are never touched. Rows are deleted
-  // BEFORE the folders, so a crash mid-cleanup can only orphan files (cleaned
-  // at the next startup), never leave phantom rows behind.
+  // Session cleanup (design D8): captured story media AND DM captures are
+  // SESSION-only. The temp files are wiped at startup — nothing is open, so no
+  // viewer can race the cleanup — and the rows are the session's record of that
+  // capture, so they are purged alongside the files. Otherwise the viewer would
+  // show phantom authors/items whose media is gone (stories), or a re-read would
+  // show the previous session's messages duplicated alongside the new capture
+  // (DMs). Saved copies are the user's own files (outside the temp root) and are
+  // never touched. Rows are deleted BEFORE the folders, so a crash mid-cleanup
+  // can only orphan files (cleaned at the next startup), never leave phantom
+  // rows behind.
   await db.storyMedia.deleteAll();
+  await db.dmMessages.deleteAll();
   await new FilesystemStoryTempStore(layout.storyTempDir).clearAllRuns();
 
   // 3. Browser automation (Phase 8): a visible Chromium per account, driven

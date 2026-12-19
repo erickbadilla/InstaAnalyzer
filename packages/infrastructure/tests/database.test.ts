@@ -9,6 +9,7 @@ import { MIGRATIONS } from "../src/database/migrations";
 import { generateId, nowIso } from "@instaanalyzer/shared";
 import {
   createAccount,
+  createDmMessage,
   createOperation,
   createOperationItem,
   createPrivacyList,
@@ -37,9 +38,11 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 6 migrations: base schema, story operation types, close friends (ADR 0015),
-    // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024).
-    expect(context.schemaVersion()).toBe(6);
+    // 10 migrations: base schema, story operation types, close friends (ADR 0015),
+    // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024),
+    // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link
+    // (ADR 0025), DM emoji reactions (ADR 0025).
+    expect(context.schemaVersion()).toBe(10);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -59,6 +62,7 @@ describe("migrations", () => {
         "import_history",
         "application_settings",
         "story_media",
+        "dm_messages",
         "migrations",
       ]),
     );
@@ -110,9 +114,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v6 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v10 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(6);
+        expect(upgraded.schemaVersion()).toBe(10);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -238,9 +242,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4–v6 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v10 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(6);
+        expect(upgraded.schemaVersion()).toBe(10);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -348,9 +352,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5 + v6 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v5–v10 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(6);
+        expect(upgraded.schemaVersion()).toBe(10);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);
@@ -913,6 +917,320 @@ describe("story media repository (ADR 0024)", () => {
     // Both accounts are empty — deleteAll crossed the account boundary.
     expect(await context.storyMedia.listByAccount(accountA.id)).toHaveLength(0);
     expect(await context.storyMedia.listByAccount(accountB.id)).toHaveLength(0);
+  });
+});
+
+describe("dm messages repository (ADR 0025)", () => {
+  test("create / listByThread / listByAccount round-trip", async () => {
+    const account = makeAccount("DM test");
+    await context.accounts.create(account);
+
+    const m1 = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-1",
+        sender: "alice",
+        text: "hello there",
+        timestampMs: 1797620000000,
+      },
+      "2026-12-18T00:00:00.000Z",
+    );
+    const m2 = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-2",
+        sender: "me",
+        text: "hi yourself",
+        timestampMs: 1797620001000,
+      },
+      "2026-12-18T00:00:01.000Z",
+    );
+    const m3 = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-2",
+        messageId: "msg-3",
+        sender: "bob",
+        text: "other thread",
+        timestampMs: null,
+      },
+      "2026-12-18T00:00:02.000Z",
+    );
+    await context.dmMessages.create(m1);
+    await context.dmMessages.create(m2);
+    await context.dmMessages.create(m3);
+
+    // listByThread: oldest first (the viewer's reading order), only that thread.
+    const t1 = await context.dmMessages.listByThread(account.id, "thread-1");
+    expect(t1.map((m) => m.messageId)).toEqual(["msg-1", "msg-2"]);
+    // The round-trip preserves every field (text is stored exactly).
+    expect(t1[0]).toEqual(m1);
+    expect(t1[0]!.text).toBe("hello there");
+    expect(t1[0]!.timestampMs).toBe(1797620000000);
+    expect(t1[1]!.sender).toBe("me");
+
+    // A null timestamp survives the round-trip.
+    const t2 = await context.dmMessages.listByThread(account.id, "thread-2");
+    expect(t2.map((m) => m.messageId)).toEqual(["msg-3"]);
+    expect(t2[0]!.timestampMs).toBeNull();
+
+    // listByAccount: every message, grouped by thread (thread_id ASC).
+    const all = await context.dmMessages.listByAccount(account.id);
+    expect(all).toHaveLength(3);
+    expect(all.map((m) => m.threadId)).toEqual(["thread-1", "thread-1", "thread-2"]);
+  });
+
+  test("emoji reactions round-trip (persist with the message; empty when none)", async () => {
+    const account = makeAccount("DM reactions");
+    await context.accounts.create(account);
+
+    const withReactions = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-r1",
+        sender: "alice",
+        text: "reacted to",
+        timestampMs: 1797620000000,
+        reactions: [
+          { emoji: "❤️", senderFbid: "11111" },
+          { emoji: "❤️", senderFbid: "22222" },
+          { emoji: "👍", senderFbid: "33333" },
+        ],
+      },
+      "2026-12-19T00:00:00.000Z",
+    );
+    const withoutReactions = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-r2",
+        sender: "me",
+        text: "no reactions",
+        timestampMs: 1797620001000,
+      },
+      "2026-12-19T00:00:01.000Z",
+    );
+    await context.dmMessages.create(withReactions);
+    await context.dmMessages.create(withoutReactions);
+
+    const rows = await context.dmMessages.listByThread(account.id, "thread-1");
+    const r1 = rows.find((m) => m.messageId === "msg-r1");
+    const r2 = rows.find((m) => m.messageId === "msg-r2");
+    // The reactions survive the round-trip exactly (order + duplicates kept —
+    // the viewer aggregates by emoji).
+    expect(r1!.reactions).toEqual([
+      { emoji: "❤️", senderFbid: "11111" },
+      { emoji: "❤️", senderFbid: "22222" },
+      { emoji: "👍", senderFbid: "33333" },
+    ]);
+    // A message with no reactions reads back as an empty array (not null).
+    expect(r2!.reactions).toEqual([]);
+  });
+
+  test("upsert updates the existing row by message identity instead of duplicating (re-read dedup)", async () => {
+    const account = makeAccount("DM upsert");
+    await context.accounts.create(account);
+
+    const first = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-1",
+        sender: "alice",
+        text: "first capture",
+        timestampMs: 1797620000000,
+      },
+      "2026-12-19T00:00:00.000Z",
+    );
+    await context.dmMessages.create(first);
+
+    // Re-capture the same message (same account/thread/message id): the row is
+    // UPDATED (latest capture wins), keeping its original id — no duplicate.
+    const recapture = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-1",
+        sender: "alice",
+        text: "second capture",
+        timestampMs: 1797620000000,
+        reactions: [{ emoji: "❤️", senderFbid: "11111" }],
+      },
+      "2026-12-19T00:01:00.000Z",
+    );
+    const stored = await context.dmMessages.upsert(recapture);
+    expect(stored.id).toBe(first.id); // the canonical row id survives
+
+    const rows = await context.dmMessages.listByThread(account.id, "thread-1");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe(first.id);
+    expect(rows[0]!.text).toBe("second capture");
+    expect(rows[0]!.capturedAt).toBe("2026-12-19T00:01:00.000Z");
+    expect(rows[0]!.reactions).toEqual([{ emoji: "❤️", senderFbid: "11111" }]);
+
+    // A NEW message id inserts (upsert falls through to create).
+    const fresh = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-2",
+        sender: "me",
+        text: "new message",
+        timestampMs: 1797620001000,
+      },
+      "2026-12-19T00:02:00.000Z",
+    );
+    await context.dmMessages.upsert(fresh);
+    expect(await context.dmMessages.listByThread(account.id, "thread-1")).toHaveLength(2);
+  });
+
+  test("deleteByThread removes only that thread's rows (returns them)", async () => {
+    const account = makeAccount("DM delete");
+    await context.accounts.create(account);
+
+    const m1 = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "thread-1",
+      messageId: "msg-1",
+      sender: "alice",
+      text: "keep me",
+      timestampMs: 1797620000000,
+    });
+    const m2 = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "thread-1",
+      messageId: "msg-2",
+      sender: "me",
+      text: "delete me",
+      timestampMs: 1797620001000,
+    });
+    const m3 = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "thread-2",
+      messageId: "msg-3",
+      sender: "bob",
+      text: "other thread",
+      timestampMs: 1797620002000,
+    });
+    await context.dmMessages.create(m1);
+    await context.dmMessages.create(m2);
+    await context.dmMessages.create(m3);
+
+    // deleteByThread("thread-1") removes only thread-1's rows (returns them).
+    const deleted = await context.dmMessages.deleteByThread(account.id, "thread-1");
+    expect(deleted.map((m) => m.id).sort()).toEqual([m1.id, m2.id].sort());
+    // thread-2 survives.
+    expect(await context.dmMessages.listByThread(account.id, "thread-2")).toHaveLength(1);
+    expect(await context.dmMessages.listByAccount(account.id)).toHaveLength(1);
+
+    // Deleting an unknown thread is a no-op (returns []).
+    const none = await context.dmMessages.deleteByThread(account.id, "thread-x");
+    expect(none).toEqual([]);
+  });
+
+  test("deleteByAccount removes every row of the account", async () => {
+    const account = makeAccount("DM purge");
+    await context.accounts.create(account);
+
+    const m1 = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "thread-1",
+      messageId: "msg-1",
+      sender: "alice",
+      text: "a",
+      timestampMs: 1797620000000,
+    });
+    const m2 = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "thread-2",
+      messageId: "msg-2",
+      sender: "bob",
+      text: "b",
+      timestampMs: 1797620001000,
+    });
+    await context.dmMessages.create(m1);
+    await context.dmMessages.create(m2);
+
+    const deleted = await context.dmMessages.deleteByAccount(account.id);
+    expect(deleted.map((m) => m.id).sort()).toEqual([m1.id, m2.id].sort());
+    expect(await context.dmMessages.listByAccount(account.id)).toHaveLength(0);
+  });
+
+  test("deleteAll removes every row across ALL accounts (startup purge)", async () => {
+    // The startup purge (design D8, amended 2026-12-19) must not be
+    // account-scoped: captures are SESSION-ONLY, so the whole table is cleared
+    // at startup — a re-read never shows a previous session's messages.
+    const accountA = makeAccount("DM purge A");
+    const accountB = makeAccount("DM purge B");
+    await context.accounts.create(accountA);
+    await context.accounts.create(accountB);
+
+    const rowA = createDmMessage(
+      generateId(),
+      {
+        accountId: accountA.id,
+        threadId: "thread-1",
+        messageId: "msg-a1",
+        sender: "alice",
+        text: "a",
+        timestampMs: 1797620000000,
+      },
+      "2026-12-19T00:00:00.000Z",
+    );
+    const rowB = createDmMessage(
+      generateId(),
+      {
+        accountId: accountB.id,
+        threadId: "thread-2",
+        messageId: "msg-b1",
+        sender: "bob",
+        text: "b",
+        timestampMs: 1797620001000,
+      },
+      "2026-12-19T00:00:01.000Z",
+    );
+    await context.dmMessages.create(rowA);
+    await context.dmMessages.create(rowB);
+
+    const deleted = await context.dmMessages.deleteAll();
+    const deletedIds = new Set(deleted.map((m) => m.id));
+    expect(deletedIds.has(rowA.id)).toBe(true);
+    expect(deletedIds.has(rowB.id)).toBe(true);
+    // Both accounts are empty — deleteAll crossed the account boundary.
+    expect(await context.dmMessages.listByAccount(accountA.id)).toHaveLength(0);
+    expect(await context.dmMessages.listByAccount(accountB.id)).toHaveLength(0);
+  });
+
+  test("createDmMessage refuses an empty thread id or message id (never fabricates identity)", () => {
+    expect(() =>
+      createDmMessage(generateId(), {
+        accountId: "acc",
+        threadId: "",
+        messageId: "msg-1",
+        sender: "alice",
+        text: "x",
+      }),
+    ).toThrow();
+    expect(() =>
+      createDmMessage(generateId(), {
+        accountId: "acc",
+        threadId: "thread-1",
+        messageId: "",
+        sender: "alice",
+        text: "x",
+      }),
+    ).toThrow();
   });
 });
 
