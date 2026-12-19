@@ -138,6 +138,13 @@ let dmMessageItems: MockDmMessage[] = dmMessages;
 /** The global opt-in setting, mutable per test. */
 let optInEnabled = false;
 
+/**
+ * The active account's Instagram username, mutable per test — the viewer
+ * excludes it from the DERIVED thread labels (the fallback when the scanned
+ * metadata is gone, e.g. after a page refresh).
+ */
+let accountUsername: string | null = null;
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -183,6 +190,18 @@ function route(url: URL, method: string, body: unknown): Response {
   if (method === "GET" && p === "/api/browser/state") {
     // The browser gate passes through silently (active + logged in).
     return json(200, { phase: "active", message: null, loggedIn: true });
+  }
+  if (method === "GET" && p === "/api/accounts") {
+    // The account list — the viewer reads the active account's username to
+    // exclude it from the derived thread labels.
+    return json(200, [
+      {
+        id: "acc-1",
+        displayName: "Test Account",
+        instagramUsername: accountUsername,
+        isPrivate: null,
+      },
+    ]);
   }
   if (method === "GET" && p === "/api/dm-reading/opt-in") {
     return json(200, { enabled: optInEnabled });
@@ -262,6 +281,7 @@ let restoreFetch: (() => void) | null = null;
 beforeEach(() => {
   useUiStore.getState().setActiveAccount("acc-1");
   optInEnabled = false;
+  accountUsername = null;
   dmMessageItems = dmMessages;
   window.location.hash = "";
 });
@@ -425,9 +445,11 @@ test("viewer: messages group per thread; tabs switch between them", async () => 
 
   renderWithClient(<DirectMessages />);
 
-  // One tab per thread (no scan yet → the raw thread id is the honest label).
-  const thread1Tab = await screen.findByRole("tab", { name: /thread-1/ });
-  const thread2Tab = screen.getByRole("tab", { name: /thread-2/ });
+  // One tab per thread. No scan yet → the scanned metadata is absent, so the
+  // tabs DERIVE their labels from the captured senders (the account's own
+  // username excluded — none here): thread-1 = "alice, bob", thread-2 = "carol".
+  const thread1Tab = await screen.findByRole("tab", { name: /alice, bob/ });
+  const thread2Tab = screen.getByRole("tab", { name: /carol/ });
   expect(thread1Tab).toBeTruthy();
   expect(thread2Tab).toBeTruthy();
 
@@ -439,11 +461,14 @@ test("viewer: messages group per thread; tabs switch between them", async () => 
   expect(screen.getByText("Perfect, packing my bags")).toBeTruthy();
   expect(screen.getAllByText(/Dec 11, 2024/)).toHaveLength(2);
 
-  // Switch to thread-2 → its message (null timestamp → placeholder).
+  // Switch to thread-2 → its message (null timestamp → placeholder). The
+  // sender query is scoped to the panel — the derived tab label ("carol")
+  // shares the text with the message sender.
   fireEvent.click(thread2Tab);
-  expect(screen.getByText("carol")).toBeTruthy();
-  expect(screen.getByText("group hello")).toBeTruthy();
-  expect(screen.getByText(/no timestamp/i)).toBeTruthy();
+  const panel = screen.getByRole("tabpanel");
+  expect(within(panel).getByText("carol")).toBeTruthy();
+  expect(within(panel).getByText("group hello")).toBeTruthy();
+  expect(within(panel).getByText(/no timestamp/i)).toBeTruthy();
   // thread-1's messages are gone from the panel.
   expect(screen.queryByText("Perfect, packing my bags")).toBeNull();
 });
@@ -486,7 +511,7 @@ test("viewer: a reel message's preview card links to the tap-through permalink",
   ];
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   // The reel card is a link to the permalink, opening in a new tab.
   const link = screen.getByRole("link", { name: /Some Reel/i });
@@ -524,7 +549,7 @@ test("viewer: a preview card without a tap-through link is not clickable", async
   ];
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice/ });
 
   expect(screen.getByText("A GIF")).toBeTruthy();
   expect(document.querySelectorAll(".dm-media-link")).toHaveLength(0);
@@ -568,7 +593,7 @@ test("viewer: emoji reactions render as aggregated chips", async () => {
   ];
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   // Only the reacted message renders a reaction group (the plain one none).
   const group = document.querySelector(".dm-reactions");
@@ -603,13 +628,33 @@ test("viewer: the captured thread label uses the scanned metadata when known", a
   expect(screen.getByRole("tab", { name: /bob, carol/i })).toBeTruthy();
 });
 
+test("viewer: derived tab labels exclude the account's own username", async () => {
+  optInEnabled = true;
+  // The account's own username is "alice" — thread-1's senders are alice +
+  // bob, so the derived label (the fallback when the scanned metadata is gone,
+  // e.g. after a page refresh) excludes alice and names only the OTHER
+  // participant.
+  accountUsername = "alice";
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  renderWithClient(<DirectMessages />);
+
+  // thread-1: alice (the account) excluded → the label is "bob" (+ the count).
+  const thread1Tab = await screen.findByRole("tab", { name: /bob/ });
+  expect(thread1Tab).toBeTruthy();
+  expect(thread1Tab.textContent).not.toContain("alice");
+  // thread-2: carol is not the account → the label is "carol".
+  expect(screen.getByRole("tab", { name: /carol/ })).toBeTruthy();
+});
+
 test("viewer: read-only — no reply, send, or compose control exists", async () => {
   optInEnabled = true;
   const { restore } = installFetchMock(route);
   restoreFetch = restore;
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   // v1 is read-only viewing: no composer of any kind.
   expect(document.querySelectorAll("textarea").length).toBe(0);
@@ -630,7 +675,7 @@ test("viewer: Delete removes the current thread's messages after confirmation", 
   restoreFetch = restore;
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   // The viewer's per-thread Delete button (exact label — not "Delete all").
   fireEvent.click(screen.getByRole("button", { name: /^delete$/i }));
@@ -658,7 +703,7 @@ test("viewer: Delete all removes every captured message after confirmation", asy
   restoreFetch = restore;
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   fireEvent.click(screen.getByRole("button", { name: /delete all/i }));
 
@@ -682,7 +727,7 @@ test("viewer: cancel closes the delete dialog without deleting", async () => {
   restoreFetch = restore;
 
   renderWithClient(<DirectMessages />);
-  await screen.findByRole("tab", { name: /thread-1/ });
+  await screen.findByRole("tab", { name: /alice, bob/ });
 
   fireEvent.click(screen.getByRole("button", { name: /delete all/i }));
   await screen.findByText(/delete all 3 captured messages/i);

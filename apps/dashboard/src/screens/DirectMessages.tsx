@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { ApiError, getSessionToken } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import {
+  useAccounts,
   useDeleteDMMessages,
   useDMReadingOptIn,
   useDMMessages,
@@ -261,13 +262,38 @@ export function DirectMessages() {
     return order.map((threadId) => ({ threadId, messages: byThread.get(threadId)! }));
   }, [items]);
 
-  // The thread label: the scanned metadata when known (title / participants),
-  // else the raw thread id (the honest identifier).
+  // The active account's Instagram username (lowercased) — the viewer's own
+  // identity. Used to exclude the user's own messages from the DERIVED thread
+  // labels below (the scanned metadata is ephemeral — a page refresh wipes it).
+  const accounts = useAccounts();
+  const ownUsername = useMemo(() => {
+    const account = accounts.data?.find((a) => a.id === activeAccountId);
+    return account?.instagramUsername?.toLowerCase() ?? null;
+  }, [accounts.data, activeAccountId]);
+
+  // The thread label: the scanned metadata when known (title / participants).
+  // The scanned metadata is EPHEMERAL (a page refresh wipes it), so the
+  // fallback DERIVES the label from the captured messages' senders — the
+  // account's own username excluded, so the label names the OTHER participants
+  // (mirroring the scan's participants list). The raw thread id is the last
+  // resort (no senders to derive from — never fabricate).
   const threadLabel = (threadId: string): string => {
     const thread = scanThreads.find((th) => th.threadId === threadId);
-    if (thread === undefined) return threadId;
-    if (thread.title !== null && thread.title.length > 0) return thread.title;
-    if (thread.participants.length > 0) return thread.participants.join(", ");
+    if (thread !== undefined) {
+      if (thread.title !== null && thread.title.length > 0) return thread.title;
+      if (thread.participants.length > 0) return thread.participants.join(", ");
+    }
+    const group = threadGroups.find((g) => g.threadId === threadId);
+    if (group !== undefined) {
+      const names: string[] = [];
+      for (const msg of group.messages) {
+        const sender = msg.sender.trim();
+        if (sender === "") continue;
+        if (ownUsername !== null && sender.toLowerCase() === ownUsername) continue;
+        if (!names.includes(sender)) names.push(sender);
+      }
+      if (names.length > 0) return names.join(", ");
+    }
     return threadId;
   };
 
