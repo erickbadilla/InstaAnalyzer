@@ -30,7 +30,7 @@ change type to its home document; invoke it after any non-trivial change. Local 
 ## The gate (run after any code change, from the repo root)
 
 ```bash
-cd /Users/exampleuser/Documents/Programming/InstaAnalyzer
+cd "$(git rev-parse --show-toplevel)"
 bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build
 ```
 

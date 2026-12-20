@@ -24,7 +24,7 @@ edit. The full gate is the *final* word, not an after-every-edit ritual.
 ## 2. The full gate — before declaring ANY code change done
 
 ```bash
-cd /Users/exampleuser/Documents/Programming/InstaAnalyzer
+cd "$(git rev-parse --show-toplevel)"
 bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build
 ```
 
