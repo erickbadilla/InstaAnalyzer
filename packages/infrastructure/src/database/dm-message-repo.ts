@@ -17,6 +17,8 @@ interface DmMessageRow {
   media_temp_path: string | null;
   media_title: string | null;
   media_target_url: string | null;
+  audio_waveform: string | null;
+  audio_duration_ms: number | null;
 }
 
 /**
@@ -45,6 +47,32 @@ function parseReactions(raw: string | null): DmReaction[] {
   }
 }
 
+/**
+ * Parse the `audio_waveform` JSON column to a `number[] | null`. The capture
+ * stores an array of finite numbers (capped at 256 entries); this re-validates
+ * on read (defensive against shape drift / hand-edited rows). NULL / absent /
+ * malformed / empty → null (never fabricate — the viewer then shows a neutral
+ * waveform placeholder and the card still plays).
+ */
+const MAX_WAVEFORM_ENTRIES = 256;
+
+function parseWaveform(raw: string | null): number[] | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    const out: number[] = [];
+    for (const item of parsed) {
+      if (typeof item !== "number" || !Number.isFinite(item)) return null; // malformed
+      out.push(item);
+      if (out.length >= MAX_WAVEFORM_ENTRIES) break; // capped
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 function mapRow(row: DmMessageRow): DmMessage {
   return {
     id: row.id,
@@ -60,6 +88,8 @@ function mapRow(row: DmMessageRow): DmMessage {
     mediaTempPath: row.media_temp_path,
     mediaTitle: row.media_title,
     mediaTargetUrl: row.media_target_url,
+    audioWaveform: parseWaveform(row.audio_waveform),
+    audioDurationMs: row.audio_duration_ms,
   };
 }
 
@@ -71,8 +101,9 @@ export class SqliteDmMessageRepository implements DmMessageRepository {
       .query(
         `INSERT INTO dm_messages
            (id, account_id, thread_id, message_id, sender, text, timestamp_ms, captured_at,
-            reactions, media_type, media_temp_path, media_title, media_target_url)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            reactions, media_type, media_temp_path, media_title, media_target_url,
+            audio_waveform, audio_duration_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -90,6 +121,10 @@ export class SqliteDmMessageRepository implements DmMessageRepository {
         message.mediaTempPath,
         message.mediaTitle,
         message.mediaTargetUrl,
+        // The voice waveform persists as a JSON array; NULL when the message is
+        // not audio or carries no usable waveform (never "[]").
+        message.audioWaveform !== null ? JSON.stringify(message.audioWaveform) : null,
+        message.audioDurationMs,
       );
     return message;
   }
@@ -113,7 +148,7 @@ export class SqliteDmMessageRepository implements DmMessageRepository {
           `UPDATE dm_messages
               SET sender = ?, text = ?, timestamp_ms = ?, captured_at = ?,
                   reactions = ?, media_type = ?, media_temp_path = ?, media_title = ?,
-                  media_target_url = ?
+                  media_target_url = ?, audio_waveform = ?, audio_duration_ms = ?
             WHERE id = ?`,
         )
         .run(
@@ -126,6 +161,8 @@ export class SqliteDmMessageRepository implements DmMessageRepository {
           message.mediaTempPath,
           message.mediaTitle,
           message.mediaTargetUrl,
+          message.audioWaveform !== null ? JSON.stringify(message.audioWaveform) : null,
+          message.audioDurationMs,
           existing.id,
         );
       // The stored row keeps its original id (the file endpoint resolves by

@@ -203,6 +203,11 @@ export class DmReadingUseCase {
           mediaTempPath: captured.mediaTempPath ?? null,
           mediaTitle: captured.mediaTitle ?? null,
           mediaTargetUrl: captured.mediaTargetUrl ?? null,
+          // Voice-message metadata (waveform + duration) — message metadata
+          // like reactions; the port makes them optional, so undefined
+          // normalizes to null (a text-only message).
+          audioWaveform: captured.audioWaveform ?? null,
+          audioDurationMs: captured.audioDurationMs ?? null,
         });
         messages.push(await this.dmMessages.upsert(message));
       }

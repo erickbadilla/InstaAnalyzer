@@ -434,7 +434,7 @@
  *    XMA PREVIEW MEDIA (shape diagnostic 2026-12-18): reel/GIF/link messages
  *    carry content.xma {preview_image.url (alt: xmaPreviewImage.url),
  *    header_title_text, target_url} — NO image_versions2/video_versions/
- *    gifv_versions. The thumbnail URL is a SIGNED fbcdn URL: downloadDMPreviews
+ *    gifv_versions. The thumbnail URL is a SIGNED fbcdn URL: downloadDMMedia
  *    fetches it SERVER-SIDE to the per-run temp folder (mirrors story
  *    viewing), so the signed URL never crosses the agent boundary / DB / logs
  *    / API — the row carries a local temp path only. Media is session-only
@@ -451,6 +451,19 @@
  *    mediaUrl (a SIGNED fbcdn URL — downloaded server-side like the xma
  *    thumbnail) and alt_text as the title; no tap-through. This is why a GIF
  *    sent from the picker renders (it is NOT an xma link preview).
+ *    AUDIO_ATTACHMENTS (voice messages — shape diagnostic 2026-12-19): the
+ *    THIRD media shape — content.audio_attachments[0] carries
+ *    {attachment_fbid, waveform_data (an array of amplitudes),
+ *    playable_duration_ms, attachment_cdn_url (the audio — a SIGNED fbcdn
+ *    URL)}. mediaOf captures the URL as the mediaUrl (mediaKind "audio" —
+ *    downloaded server-side like the xma thumbnail; the signed URL never
+ *    crosses the boundary) plus the waveform (an array of finite numbers,
+ *    capped at 256 entries) and the duration (a finite number ≥ 0) as message
+ *    metadata (migration v11 — like reactions; malformed/absent → null, never
+ *    fabricated). An item without a non-empty attachment_cdn_url yields NO
+ *    media. The viewer renders a waveform audio card (play/pause + waveform +
+ *    duration) on the local temp file; audio inside quoted replies
+ *    (replied_to_message) is NOT captured (the capture records no replies).
  *    REACTIONS (emoji reactions — shape diagnostic 2026-12-19): the message
  *    node carries reactions[{log_message_id, reaction (the emoji),
  *    reaction_timestamp_ms, sender_fbid}]. reactionsOf captures {emoji,
@@ -506,7 +519,7 @@ import {
 // local DB + dashboard ONLY — it is never logged here.
 import {
   describeDMMessageShapes,
-  downloadDMPreviews,
+  downloadDMMedia,
   extractDMMessages,
   extractDMThreadContext,
   extractDMThreads,
@@ -7242,7 +7255,7 @@ async function readDMs(args) {
     // run. Text-only threads download nothing (no temp folder is created).
     const captured = messages ?? [];
     const downloads =
-      tempDir !== null ? await downloadDMPreviews(captured, tempDir) : new Map();
+      tempDir !== null ? await downloadDMMedia(captured, tempDir) : new Map();
     const finalMessages = captured.map((m) => ({
       threadId: m.threadId,
       messageId: m.messageId,
@@ -7253,13 +7266,21 @@ async function readDMs(args) {
       // {emoji, senderFbid} each). Not sensitive like text (D10); crosses the
       // boundary as-is so the viewer can render them.
       reactions: m.reactions,
-      mediaType: m.mediaUrl !== null ? "image" : null,
+      // The media kind the capture determined ("image" — an xma thumbnail or
+      // animated_media WebP; "audio" — a voice message; null — no media). The
+      // viewer branches on it (thumbnail card / audio card).
+      mediaType: m.mediaKind,
       mediaTempPath: downloads.get(m.messageId) ?? null,
       mediaTitle: m.mediaTitle,
       // The xma tap-through permalink (already host-guarded in dm-capture — a
       // public instagram.com URL or null). It crosses the boundary as-is; the
       // signed preview URL above never does.
       mediaTargetUrl: m.mediaTargetUrl,
+      // Voice-message metadata (waveform amplitudes + playable duration) —
+      // message metadata like reactions; not sensitive (D10). Null for
+      // non-audio messages and malformed/absent data (never fabricated).
+      audioWaveform: m.audioWaveform,
+      audioDurationMs: m.audioDurationMs,
     }));
     return {
       threadId: target,

@@ -637,6 +637,22 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE dm_messages ADD COLUMN reactions TEXT;
     `,
   },
+  {
+    // DM voice-message audio metadata (ADR 0025; spec `dm-reading`). The
+    // `audio_attachments` shape carries `waveform_data` (amplitudes) and
+    // `playable_duration_ms` — message metadata (like reactions), so it
+    // persists with the row. The waveform is a JSON array of finite numbers
+    // (the `reactions` column pattern); NULL when the message is not audio or
+    // the data is malformed/absent (never fabricated). The audio FILE itself is
+    // session-only (the per-run temp folder, purged at startup) — only its
+    // metadata rides here. Additive only — no existing columns change.
+    version: 11,
+    name: "dm_messages_audio",
+    up: `
+      ALTER TABLE dm_messages ADD COLUMN audio_waveform TEXT;
+      ALTER TABLE dm_messages ADD COLUMN audio_duration_ms INTEGER;
+    `,
+  },
 ];
 
 /**

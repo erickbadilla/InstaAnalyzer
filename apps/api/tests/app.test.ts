@@ -494,11 +494,11 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 10 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 11 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link (ADR 0025),
-    // DM emoji reactions (ADR 0025).
-    expect(body.schemaVersion).toBe(10);
+    // DM emoji reactions (ADR 0025), DM voice audio (ADR 0025).
+    expect(body.schemaVersion).toBe(11);
     expect(typeof body.time).toBe("string");
   });
 
@@ -3007,6 +3007,75 @@ describe("DM reading API", () => {
     expect(file.status).toBe(200);
     expect(await file.text()).toBe("dm-preview-bytes");
     expect(file.headers.get("content-type")).toContain("image");
+  });
+
+  test("the list endpoint returns the voice audio fields (waveform + duration)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    // A voice message: mediaType "audio" + the waveform/duration metadata.
+    const message = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m-audio",
+      sender: "alice",
+      text: "",
+      timestampMs: 1797620000000,
+      mediaType: "audio",
+      mediaTempPath: join(deps.storyTempRoot, generateId(), "m-audio.m4a"),
+      audioWaveform: [10, 40, 80, 40, 10],
+      audioDurationMs: 7400,
+    });
+    await deps.dmMessages.create(message);
+    // A text-only message: the audio fields are null (never fabricated).
+    const textOnly = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m-text",
+      sender: "me",
+      text: "plain text",
+      timestampMs: 1797620001000,
+    });
+    await deps.dmMessages.create(textOnly);
+
+    const list = await request(app, "GET", `/api/dm-messages?accountId=${account.id}`);
+    expect(list.status).toBe(200);
+    const items = (await readJson(list)).items as LooseJson[];
+    const audio = items.find((m) => m.messageId === "m-audio");
+    const text = items.find((m) => m.messageId === "m-text");
+    expect(audio!.mediaType).toBe("audio");
+    expect(audio!.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+    expect(audio!.audioDurationMs).toBe(7400);
+    expect(text!.audioWaveform).toBeNull();
+    expect(text!.audioDurationMs).toBeNull();
+  });
+
+  test("serve returns the voice audio file with an audio content-type", async () => {
+    const { app, deps } = await makeApp();
+    const account = await createAccountFixture(app);
+    // The voice audio the agent downloaded server-side (the row carries the
+    // LOCAL temp path only). The endpoint is unchanged — it serves the temp
+    // file; the .m4a extension derives an audio content-type.
+    const runId = generateId();
+    const tempPath = join(deps.storyTempRoot, runId, "m-voice.m4a");
+    await Bun.write(tempPath, "dm-voice-bytes");
+    const message = createDmMessage(generateId(), {
+      accountId: account.id,
+      threadId: "t1",
+      messageId: "m-voice",
+      sender: "alice",
+      text: "",
+      timestampMs: null,
+      mediaType: "audio",
+      mediaTempPath: tempPath,
+      audioWaveform: [10, 40, 80],
+      audioDurationMs: 7400,
+    });
+    await deps.dmMessages.create(message);
+
+    const file = await request(app, "GET", `/api/dm-messages/${message.id}/file`);
+    expect(file.status).toBe(200);
+    expect(await file.text()).toBe("dm-voice-bytes");
+    expect(file.headers.get("content-type")).toContain("audio");
   });
 
   test("serve rejects a mediaTempPath escaping the temp root (path traversal)", async () => {

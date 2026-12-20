@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,6 +62,7 @@ if (chromiumInstalled) {
   const MAILBOX_DOC = "41975842702002867";
   const THREAD_DOC = "29373939912287140";
   const THREAD_DOC_NO_FSID = "99999999999999901"; // same query, nodes lack thread_fbid
+  const THREAD_DOC_AUDIO = "29373939912287142"; // same query, a node carries audio_attachments
   const RECEIPT_DOC_1 = "27399783383056109"; // xig_direct_item_seen_mutation…
   const RECEIPT_DOC_2 = "35211594988486314"; // xig_direct_mark_read_id_validation
   const FALSE_POSITIVE_DOC = "10000000000000001"; // a threads-shaped response with NO real threads
@@ -272,6 +274,64 @@ if (chromiumInstalled) {
   }
 
   /**
+   * The thread-messages response carrying a VOICE MESSAGE (the THIRD media
+   * shape — shape diagnostic 2026-12-19): the node's content carries
+   * `audio_attachments[0]` with `attachment_cdn_url` (the audio — served by
+   * the fixture server with an audio/mp4 content-type), `waveform_data`
+   * (amplitudes), and `playable_duration_ms`. The agent downloads the audio
+   * SERVER-SIDE to the temp folder; the waveform + duration cross the boundary
+   * as message metadata.
+   */
+  function threadMessagesResponseAudio(baseUrl: string, threadId: string): unknown {
+    return {
+      data: {
+        get_slide_thread_nullable: {
+          as_ig_direct_thread: {
+            thread_fbid: threadId,
+            slide_messages: {
+              edges: [
+                {
+                  node: {
+                    id: "msg-text",
+                    sender_fbid: "54321",
+                    sender: { user_dict: { username: "alice" } },
+                    timestamp_ms: "1797620000000",
+                    text_body: "hello there",
+                    content: { text_body: "hello there" },
+                    thread_fbid: threadId,
+                    content_type: "text",
+                  },
+                },
+                {
+                  node: {
+                    id: "msg-voice",
+                    sender_fbid: "54321",
+                    sender: { user_dict: { username: "alice" } },
+                    timestamp_ms: "1797620001000",
+                    text_body: "",
+                    content: {
+                      audio_attachments: [
+                        {
+                          attachment_fbid: "att-1",
+                          attachment_cdn_url: `${baseUrl}/voice.m4a`,
+                          waveform_data: [10, 40, 80, 40, 10],
+                          playable_duration_ms: 7400,
+                        },
+                      ],
+                    },
+                    thread_fbid: threadId,
+                    content_type: "audio",
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
+  }
+
+  /**
    * A FALSE-POSITIVE response: it carries a `threads` edges array (so a loose
    * structural check would settle on it) but the nodes are NOT threads (no
    * thread id) — extraction yields 0. This is the live regression of 2026-12-19:
@@ -396,6 +456,21 @@ if (chromiumInstalled) {
     </body></html>`;
   }
 
+  /** The thread page firing the voice-audio messages query. */
+  function threadHtmlAudio(threadId: string): string {
+    return `<!doctype html><html><body>
+      <div>Thread ${threadId} (voice)</div>
+      <script>
+        fetch('/api/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: 'doc_id=${THREAD_DOC_AUDIO}&variables=' +
+            encodeURIComponent(JSON.stringify({ thread_fbid: '${threadId}', min_uq_seq_id: '0' })),
+        }).catch(function () {});
+      </script>
+    </body></html>`;
+  }
+
   describe(suiteName, () => {
     let server: Server;
     let baseUrl = "";
@@ -429,6 +504,8 @@ if (chromiumInstalled) {
               res.end(JSON.stringify(falsePositiveResponse()));
             } else if (body.includes(THREAD_DOC_NO_FSID)) {
               res.end(JSON.stringify(threadMessagesResponseNoThreadFbid(THREAD_ID)));
+            } else if (body.includes(THREAD_DOC_AUDIO)) {
+              res.end(JSON.stringify(threadMessagesResponseAudio(baseUrl, THREAD_ID)));
             } else if (body.includes(THREAD_DOC)) {
               res.end(JSON.stringify(threadMessagesResponse(THREAD_ID)));
             } else if (body.includes(RECEIPT_DOC_1) || body.includes(RECEIPT_DOC_2)) {
@@ -459,6 +536,19 @@ if (chromiumInstalled) {
         if (path.startsWith("/direct/t/no-fbid/")) {
           res.setHeader("content-type", "text/html");
           res.end(threadHtmlNoThreadFbid(THREAD_ID));
+          return;
+        }
+        if (path.startsWith("/direct/t/audio/")) {
+          res.setHeader("content-type", "text/html");
+          res.end(threadHtmlAudio(THREAD_ID));
+          return;
+        }
+        if (path === "/voice.m4a") {
+          // The voice audio the agent downloads SERVER-SIDE (the signed URL
+          // never crosses the boundary). Served with an audio content-type so
+          // the extension derivation keeps a playable .m4a extension.
+          res.setHeader("content-type", "audio/mp4");
+          res.end(Buffer.from([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]));
           return;
         }
         if (path.startsWith("/direct/t/")) {
@@ -648,6 +738,45 @@ if (chromiumInstalled) {
       // The honest message reports the capture (never message text).
       expect(result.message).toMatch(/2 message\(s\) captured/i);
       expect(result.message).not.toMatch(/hello there/);
+    }, 60_000);
+
+    test("readDMs captures voice audio: mediaType 'audio', waveform/duration cross the boundary, the temp file lands with an audio extension", async () => {
+      // The THIRD media shape (shape diagnostic 2026-12-19): the node carries
+      // content.audio_attachments[0]. The agent downloads the audio
+      // SERVER-SIDE (the signed URL never crosses the boundary) and the row
+      // carries a local temp path + the waveform/duration metadata.
+      const tempDir = join(root, "story-temp", "dm-read-audio");
+      const result = await session.readDMs("acc-dm", {
+        threadId: THREAD_ID,
+        threadUrl: `${baseUrl}/direct/t/audio/${THREAD_ID}/`,
+        homeUrl: `${baseUrl}/home`,
+        tempDir,
+        messagesTimeoutMs: 8_000,
+        dwellMs: 800,
+      });
+
+      expect(result.restricted).toBe(false);
+      expect(result.opened).toBe(true);
+      expect(result.messages).toHaveLength(2);
+
+      // The text message carries no media.
+      const text = result.messages.find((m) => m.messageId === "msg-text");
+      expect(text?.mediaType).toBeNull();
+      expect(text?.mediaTempPath).toBeNull();
+
+      // The voice message: mediaType "audio", the waveform + duration cross the
+      // boundary, and the temp file lands with an audio extension (.m4a — the
+      // served audio/mp4 content-type).
+      const voice = result.messages.find((m) => m.messageId === "msg-voice");
+      expect(voice?.mediaType).toBe("audio");
+      expect(voice?.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+      expect(voice?.audioDurationMs).toBe(7400);
+      expect(voice?.mediaTempPath).not.toBeNull();
+      expect(voice?.mediaTempPath!.endsWith(".m4a")).toBe(true);
+      expect(existsSync(voice!.mediaTempPath!)).toBe(true);
+      // The signed URL never crosses the boundary (the row carries a local
+      // path only — secret scanner): no fixture-server URL in the outcome.
+      expect(JSON.stringify(result.messages)).not.toContain(baseUrl);
     }, 60_000);
 
     test("scanDMInbox reports honestly when no threads are found", async () => {

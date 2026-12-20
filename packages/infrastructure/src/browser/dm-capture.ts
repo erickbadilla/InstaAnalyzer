@@ -20,9 +20,10 @@
  *
  * SECURITY: message text is sensitive (design D10). These functions extract it
  * for the local database + dashboard ONLY — they never log. The shapes they
- * return carry the text; callers must never log it. The `xma` preview URL is a
- * signed fbcdn URL — INTERNAL to the download step (the agent downloads it
- * server-side to the per-run temp folder; it never crosses the agent boundary).
+ * return carry the text; callers must never log it. The `xma` preview,
+ * `animated_media`, and `audio_attachments` URLs are signed fbcdn URLs —
+ * INTERNAL to the download step (the agent downloads them server-side to the
+ * per-run temp folder; they never cross the agent boundary).
  * The `xma` tap-through link (`target_url`) is the opposite: a PUBLIC Instagram
  * permalink, so it MAY cross the agent boundary and ride the row — but only after a
  * host guard (safeTargetUrl) rejects anything that is not an https instagram.com
@@ -64,13 +65,21 @@ export interface CapturedDMMessage {
   readonly reactions: readonly DmCapturedReaction[];
   /**
    * The message's media URL — the `xma` rich-link preview thumbnail (reel/GIF/
-   * link messages) OR the `animated_media` WebP attachment (GIF-picker GIFs /
-   * stickers). This is a SIGNED fbcdn URL — INTERNAL to the download step ONLY.
-   * It must never cross the agent boundary: the agent downloads it server-side
-   * to the per-run temp folder and returns a LOCAL temp path instead (secret
-   * scanner). Null when the message carries no media (a text message).
+   * link messages), the `animated_media` WebP attachment (GIF-picker GIFs /
+   * stickers), OR the `audio_attachments` voice audio (voice messages). This is
+   * a SIGNED fbcdn URL — INTERNAL to the download step ONLY. It must never
+   * cross the agent boundary: the agent downloads it server-side to the per-run
+   * temp folder and returns a LOCAL temp path instead (secret scanner). Null
+   * when the message carries no media (a text message).
    */
   readonly mediaUrl: string | null;
+  /**
+   * The kind of media the message carries: "image" (an xma preview thumbnail or
+   * an animated_media WebP), "audio" (a voice message), or null when the
+   * message carries no media. The agent maps it to the boundary's `mediaType`
+   * and the downloader uses it to pick the extension fallback kind.
+   */
+  readonly mediaKind: "image" | "audio" | null;
   /** The card title — the `xma` `header_title_text` or the `animated_media` `alt_text`. */
   readonly mediaTitle: string | null;
   /**
@@ -81,6 +90,19 @@ export interface CapturedDMMessage {
    * signed fbcdn URL or any other host is null (never stored).
    */
   readonly mediaTargetUrl: string | null;
+  /**
+   * The voice message's waveform amplitudes (`waveform_data` — an array of
+   * finite numbers, capped at 256 entries). Null when the message is not audio
+   * or the data is malformed/absent (never fabricated). Not sensitive like
+   * message text (D10) — amplitudes are not message content.
+   */
+  readonly audioWaveform: number[] | null;
+  /**
+   * The voice message's playable duration in milliseconds
+   * (`playable_duration_ms`, a finite number ≥ 0). Null when the message is not
+   * audio or the value is malformed/absent (never fabricated).
+   */
+  readonly audioDurationMs: number | null;
 }
 
 /** A captured inbox thread — the shape that crosses the agent boundary. */
@@ -161,7 +183,7 @@ function reactionsOf(node: Record<string, unknown>): DmCapturedReaction[] {
 }
 
 /**
- * The media of a message node — TWO live shapes (both SIGNED fbcdn URLs,
+ * The media of a message node — THREE live shapes (all SIGNED fbcdn URLs,
  * INTERNAL to the download step; the agent downloads them server-side and they
  * never cross the agent boundary):
  *
@@ -182,11 +204,21 @@ function reactionsOf(node: Record<string, unknown>): DmCapturedReaction[] {
  *    viewer renders), `preview_cdn_url` (a preview fallback), `attachment_mp4_url`
  *    (the MP4), `alt_text`, and `is_sticker`. The WebP is the image; these carry
  *    no tap-through.
+ *
+ * 3. `audio_attachments` (voice messages — the THIRD media shape). The live
+ *    shape (2026-12-19 diagnostic): `content.audio_attachments` is an array; its
+ *    first item carries `attachment_cdn_url` (the audio — a signed fbcdn URL),
+ *    `waveform_data` (amplitudes), and `playable_duration_ms`. An item without a
+ *    non-empty `attachment_cdn_url` yields NO media (never fabricated). The
+ *    waveform + duration ride the row as message metadata (like reactions).
  */
 function mediaOf(node: Record<string, unknown>): {
   mediaUrl: string | null;
+  mediaKind: "image" | "audio" | null;
   mediaTitle: string | null;
   mediaTargetUrl: string | null;
+  audioWaveform: number[] | null;
+  audioDurationMs: number | null;
 } {
   const content = asRecord(node.content);
   const xma = content ? asRecord(content.xma) : null;
@@ -200,7 +232,14 @@ function mediaOf(node: Record<string, unknown>): {
       typeof xma.target_url === "string" && xma.target_url !== ""
         ? safeTargetUrl(xma.target_url)
         : null;
-    return { mediaUrl, mediaTitle, mediaTargetUrl };
+    return {
+      mediaUrl,
+      mediaKind: mediaUrl !== null ? "image" : null,
+      mediaTitle,
+      mediaTargetUrl,
+      audioWaveform: null,
+      audioDurationMs: null,
+    };
   }
 
   // animated_media — a GIF/sticker attachment (the GIF picker). The WebP is the
@@ -211,12 +250,89 @@ function mediaOf(node: Record<string, unknown>): {
     if (first) {
       const mediaUrl =
         nonEmptyString(first.attachment_webp_url) ?? nonEmptyString(first.preview_cdn_url);
-      const mediaTitle = nonEmptyString(first.alt_text);
-      return { mediaUrl, mediaTitle, mediaTargetUrl: null };
+      return {
+        mediaUrl,
+        mediaKind: mediaUrl !== null ? "image" : null,
+        mediaTitle: nonEmptyString(first.alt_text),
+        mediaTargetUrl: null,
+        audioWaveform: null,
+        audioDurationMs: null,
+      };
     }
   }
 
-  return { mediaUrl: null, mediaTitle: null, mediaTargetUrl: null };
+  // audio_attachments — a voice message (the THIRD media shape, 2026-12-19
+  // diagnostic). The audio URL is a signed fbcdn URL (downloaded server-side
+  // like the xma thumbnail); the waveform + duration ride the row as metadata.
+  // An item without a non-empty attachment_cdn_url yields NO media — never
+  // fabricated.
+  if (content) {
+    const audio = asArray(content.audio_attachments);
+    const first = audio.length > 0 ? asRecord(audio[0]) : null;
+    if (first) {
+      const mediaUrl = nonEmptyString(first.attachment_cdn_url);
+      if (mediaUrl === null) {
+        return {
+          mediaUrl: null,
+          mediaKind: null,
+          mediaTitle: null,
+          mediaTargetUrl: null,
+          audioWaveform: null,
+          audioDurationMs: null,
+        };
+      }
+      return {
+        mediaUrl,
+        mediaKind: "audio",
+        mediaTitle: null,
+        mediaTargetUrl: null,
+        audioWaveform: waveformOf(first.waveform_data),
+        audioDurationMs: durationOf(first.playable_duration_ms),
+      };
+    }
+  }
+
+  return {
+    mediaUrl: null,
+    mediaKind: null,
+    mediaTitle: null,
+    mediaTargetUrl: null,
+    audioWaveform: null,
+    audioDurationMs: null,
+  };
+}
+
+/**
+ * The voice waveform amplitudes (`waveform_data`): an array of finite numbers,
+ * capped at 256 entries (defensive against shape drift). A non-array, an empty
+ * array, or ANY non-finite entry is malformed → null (never fabricated — the
+ * viewer then shows a neutral waveform placeholder and the card still plays).
+ */
+const MAX_WAVEFORM_ENTRIES = 256;
+
+function waveformOf(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const out: number[] = [];
+  for (const item of value) {
+    if (typeof item !== "number" || !Number.isFinite(item)) return null; // malformed
+    out.push(item);
+    if (out.length >= MAX_WAVEFORM_ENTRIES) break; // capped
+  }
+  return out;
+}
+
+/**
+ * The voice playable duration (`playable_duration_ms`): a finite number ≥ 0.
+ * Numeric strings are accepted too (the response stringifies some numbers —
+ * the same shape drift `timestampOf` guards). Malformed/absent → null.
+ */
+function durationOf(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === "string") {
+    const n = Number(value);
+    if (value.trim() !== "" && Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
 }
 
 /**
@@ -294,7 +410,14 @@ function toCapturedMessage(node: unknown, fallbackThreadId: string): CapturedDMM
   const messageId = messageIdOf(rec);
   if (messageId === "") return null; // no identity — never fabricate
   const threadId = threadIdOf(rec) || fallbackThreadId;
-  const { mediaUrl, mediaTitle, mediaTargetUrl } = mediaOf(rec);
+  const {
+    mediaUrl,
+    mediaKind,
+    mediaTitle,
+    mediaTargetUrl,
+    audioWaveform,
+    audioDurationMs,
+  } = mediaOf(rec);
   return {
     threadId,
     messageId,
@@ -303,8 +426,11 @@ function toCapturedMessage(node: unknown, fallbackThreadId: string): CapturedDMM
     timestampMs: timestampOf(rec),
     reactions: reactionsOf(rec),
     mediaUrl,
+    mediaKind,
     mediaTitle,
     mediaTargetUrl,
+    audioWaveform,
+    audioDurationMs,
   };
 }
 
@@ -631,10 +757,11 @@ export function extractDMThreads(
 }
 
 /* ------------------------------------------------------------------ */
-// Server-side download of xma preview thumbnails to a per-run temp folder
+// Server-side download of DM media (xma thumbnails, animated_media WebPs,
+// voice audio) to a per-run temp folder
 // ------------------------------------------------------------------ */
 
-export interface DownloadDMPreviewOptions {
+export interface DownloadDMMediaOptions {
   /** Injectable fetch (tests point it at a local server); default: global fetch. */
   readonly fetchImpl?: typeof fetch;
   /** Refuse downloads larger than this (bytes); default 100 MiB. */
@@ -647,7 +774,8 @@ const DEFAULT_MAX_BYTES = 100 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 /**
- * Download each message's `xma` preview thumbnail to `tempDir`, fetching the
+ * Download each message's media (the `xma` preview thumbnail, the
+ * `animated_media` WebP, or the voice-message audio) to `tempDir`, fetching the
  * signed URL SERVER-SIDE (Bun fetch, no browser — the signed URL never crosses
  * the agent boundary; mirrors the story-viewing downloader). Returns a map of
  * messageId → local temp path for the SUCCESSFUL downloads. Failures are
@@ -656,10 +784,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  *
  * The signed URL never appears in any outcome or error (secret scanner).
  */
-export async function downloadDMPreviews(
+export async function downloadDMMedia(
   messages: readonly CapturedDMMessage[],
   tempDir: string,
-  options: DownloadDMPreviewOptions = {},
+  options: DownloadDMMediaOptions = {},
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   // Only create the temp folder when there is something to download (a
@@ -674,9 +802,10 @@ export async function downloadDMPreviews(
   for (const message of messages) {
     const mediaUrl = message.mediaUrl;
     if (mediaUrl === null) continue;
-    const tempPath = await downloadOnePreview(
+    const tempPath = await downloadOneMedia(
       message.messageId,
       mediaUrl,
+      message.mediaKind === "audio" ? "audio" : "image",
       tempDir,
       fetchImpl,
       maxBytes,
@@ -688,14 +817,16 @@ export async function downloadDMPreviews(
 }
 
 /**
- * Download one message's preview thumbnail. Returns the local temp path, or
- * null on any failure (never thrown — a bad preview must not fail the run).
- * The extension is derived from the ACTUAL content-type (never assumed). The
+ * Download one message's media file. Returns the local temp path, or null on
+ * any failure (never thrown — a bad preview must not fail the run). The
+ * extension is derived from the ACTUAL content-type (never assumed); the
+ * message's kind picks the fallback when the content-type is absent. The
  * signed URL is never included in any outcome (secret scanner).
  */
-async function downloadOnePreview(
+async function downloadOneMedia(
   messageId: string,
   mediaUrl: string,
+  kind: "image" | "audio",
   tempDir: string,
   fetchImpl: typeof fetch,
   maxBytes: number,
@@ -711,7 +842,7 @@ async function downloadOnePreview(
     const contentType = response.headers.get("content-type");
     const buffer = await response.arrayBuffer();
     if (buffer.byteLength === 0 || buffer.byteLength > maxBytes) return null;
-    const ext = extensionForContentType(contentType, "image");
+    const ext = extensionForContentType(contentType, kind);
     const fileName = `${sanitizeFileNameSegment(messageId)}.${ext}`;
     const tempPath = join(tempDir, fileName);
     writeFileSync(tempPath, Buffer.from(buffer), { mode: 0o600 });

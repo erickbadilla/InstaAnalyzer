@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { ApiError, getSessionToken } from "../lib/api";
 import { formatDateTime } from "../lib/format";
@@ -113,6 +113,160 @@ function DmMediaCard({
     >
       {card}
     </a>
+  );
+}
+
+/** Formats a duration in seconds as mm:ss (the voice card's duration label). */
+function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const minutes = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${minutes}:${secs.toString().padStart(2, "0")}`;
+}
+
+/**
+ * The voice-message audio card (the THIRD media shape — `audio_attachments`):
+ * an Instagram-style player — a play/pause button, waveform bars normalized
+ * from the captured amplitude data (height = value / max) with a progress
+ * fill that tracks playback + click-to-seek, and a duration label (mm:ss).
+ * Backed by a hidden `<audio preload="metadata">` on the tokenized local file
+ * URL — the signed fbcdn URL never reaches the browser (the row carries a
+ * local temp path only; secret scanner).
+ *
+ * When the capture carried no usable waveform, the waveform area shows a
+ * neutral placeholder and the card still plays (the duration falls back to
+ * the audio element's own metadata). Degrades to the media-unavailable
+ * placeholder when the session-only temp file is gone or fails to load.
+ *
+ * The seek control is a native `<input type="range">` over the waveform
+ * (invisible — the bars carry the visuals): click-to-seek and keyboard
+ * arrows come from the native input (no custom widget to keep accessible).
+ */
+function DmAudioCard({
+  id,
+  hasFile,
+  waveform,
+  durationMs,
+}: {
+  id: string;
+  hasFile: boolean;
+  waveform: readonly number[] | null;
+  durationMs: number | null;
+}) {
+  const t = useT();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [elementDuration, setElementDuration] = useState<number | null>(null);
+
+  // The session-only temp file is gone (purged at startup) or failed to load —
+  // the honest placeholder (the row and the text persist).
+  if (!hasFile || failed) {
+    return (
+      <div className="dm-media-card dm-media-placeholder">
+        <span className="faint small">{t("dm.mediaUnavailable")}</span>
+      </div>
+    );
+  }
+
+  // The duration: the capture's `playable_duration_ms` when present, else the
+  // audio element's own metadata (seconds). Null until known.
+  const duration =
+    durationMs !== null ? durationMs / 1000 : elementDuration !== null ? elementDuration : null;
+  const progress = duration !== null && duration > 0 ? currentTime / duration : 0;
+
+  const bars = waveform !== null && waveform.length > 0 ? waveform : null;
+  const maxAmplitude = bars !== null ? Math.max(...bars) : 0;
+
+  const togglePlay = () => {
+    const audio = audioRef.current;
+    if (audio === null) return;
+    if (audio.paused) {
+      // A play() rejection means the file is unusable — degrade honestly.
+      audio.play().catch(() => setFailed(true));
+    } else {
+      audio.pause();
+    }
+  };
+
+  const seekTo = (seconds: number) => {
+    const audio = audioRef.current;
+    if (audio === null || duration === null || !Number.isFinite(duration)) return;
+    const target = Math.min(Math.max(seconds, 0), duration);
+    audio.currentTime = target;
+    setCurrentTime(target);
+  };
+
+  return (
+    <div className="dm-audio-card">
+      <audio
+        ref={audioRef}
+        className="dm-audio-element"
+        src={fileUrl(id)}
+        preload="metadata"
+        onTimeUpdate={() => setCurrentTime(audioRef.current?.currentTime ?? 0)}
+        onLoadedMetadata={() => {
+          const d = audioRef.current?.duration;
+          if (d !== undefined && Number.isFinite(d)) setElementDuration(d);
+        }}
+        onDurationChange={() => {
+          const d = audioRef.current?.duration;
+          if (d !== undefined && Number.isFinite(d)) setElementDuration(d);
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onError={() => setFailed(true)}
+      />
+      <button
+        type="button"
+        className="dm-audio-play"
+        onClick={togglePlay}
+        aria-label={playing ? t("dm.audioPause") : t("dm.audioPlay")}
+      >
+        <span aria-hidden="true">{playing ? "❚❚" : "▶"}</span>
+      </button>
+      <div className="dm-audio-waveform">
+        {bars !== null ? (
+          bars.map((value, i) => (
+            <span
+              key={i}
+              className={
+                i / bars.length < progress
+                  ? "dm-audio-bar dm-audio-bar-played"
+                  : "dm-audio-bar"
+              }
+              // Height = value / max (any positive range renders correctly —
+              // the capture's value range is unknown). All-zero → flat bars
+              // (honest, not fabricated).
+              style={{ height: `${maxAmplitude > 0 ? (value / maxAmplitude) * 100 : 12}%` }}
+            />
+          ))
+        ) : (
+          // No usable waveform data — a neutral placeholder (the card still
+          // plays; never fabricate amplitudes).
+          <span className="dm-audio-waveform-flat" aria-hidden="true" />
+        )}
+        {/* The seek control: a native range over the waveform (invisible — the
+            bars carry the visuals). Click-to-seek + keyboard arrows come from
+            the native input. Disabled until the duration is known. */}
+        <input
+          type="range"
+          className="dm-audio-seek"
+          min={0}
+          max={duration !== null && duration > 0 ? duration : 0}
+          step={0.5}
+          value={duration !== null ? Math.min(currentTime, duration) : 0}
+          disabled={duration === null || duration <= 0}
+          onChange={(e) => seekTo(Number(e.target.value))}
+          aria-label={t("dm.audioMessage")}
+        />
+      </div>
+      <span className="dm-audio-duration faint small">
+        {duration !== null ? formatDuration(duration) : ""}
+      </span>
+    </div>
   );
 }
 
@@ -523,11 +677,20 @@ export function DirectMessages() {
                       {msg.text.length > 0 ? (
                         <div className="dm-message-text">{msg.text}</div>
                       ) : null}
-                      {/* The xma preview thumbnail card (reel/GIF/link messages).
+                      {/* The media card: a voice message renders the audio
+                          player (waveform + play/seek); an xma preview renders
+                          the thumbnail card (reel/GIF/link messages).
                           Session-only media: degrades to a placeholder when the
                           download failed (the row and temp file are purged at
                           startup). */}
-                      {msg.mediaType !== null ? (
+                      {msg.mediaType === "audio" ? (
+                        <DmAudioCard
+                          id={msg.id}
+                          hasFile={msg.mediaTempPath !== null}
+                          waveform={msg.audioWaveform}
+                          durationMs={msg.audioDurationMs}
+                        />
+                      ) : msg.mediaType !== null ? (
                         <DmMediaCard
                           id={msg.id}
                           title={msg.mediaTitle}

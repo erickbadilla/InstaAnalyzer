@@ -38,11 +38,11 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 10 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 11 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link
-    // (ADR 0025), DM emoji reactions (ADR 0025).
-    expect(context.schemaVersion()).toBe(10);
+    // (ADR 0025), DM emoji reactions (ADR 0025), DM voice audio (ADR 0025).
+    expect(context.schemaVersion()).toBe(11);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -114,9 +114,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v10 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v11 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(10);
+        expect(upgraded.schemaVersion()).toBe(11);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -242,9 +242,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4–v10 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v11 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(10);
+        expect(upgraded.schemaVersion()).toBe(11);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -352,9 +352,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5–v10 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v5–v11 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(10);
+        expect(upgraded.schemaVersion()).toBe(11);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);
@@ -1033,6 +1033,96 @@ describe("dm messages repository (ADR 0025)", () => {
     ]);
     // A message with no reactions reads back as an empty array (not null).
     expect(r2!.reactions).toEqual([]);
+  });
+
+  test("voice audio metadata round-trips (waveform + duration persist with the row)", async () => {
+    const account = makeAccount("DM audio");
+    await context.accounts.create(account);
+
+    const voice = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-a1",
+        sender: "alice",
+        text: "",
+        timestampMs: 1797620000000,
+        mediaType: "audio",
+        mediaTempPath: "/tmp/igpm/story-temp/run-1/msg-a1.m4a",
+        audioWaveform: [10, 40, 80, 40, 10],
+        audioDurationMs: 7400,
+      },
+      "2026-12-19T00:00:00.000Z",
+    );
+    const textOnly = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-a2",
+        sender: "me",
+        text: "plain text",
+        timestampMs: 1797620001000,
+      },
+      "2026-12-19T00:00:01.000Z",
+    );
+    await context.dmMessages.create(voice);
+    await context.dmMessages.create(textOnly);
+
+    const rows = await context.dmMessages.listByThread(account.id, "thread-1");
+    const a1 = rows.find((m) => m.messageId === "msg-a1");
+    const a2 = rows.find((m) => m.messageId === "msg-a2");
+    // The waveform + duration survive the round-trip exactly.
+    expect(a1!.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+    expect(a1!.audioDurationMs).toBe(7400);
+    expect(a1!.mediaType).toBe("audio");
+    // A text-only message reads back with null audio metadata (never fabricated).
+    expect(a2!.audioWaveform).toBeNull();
+    expect(a2!.audioDurationMs).toBeNull();
+  });
+
+  test("a malformed audio_waveform column reads back as null (never fabricated)", async () => {
+    const account = makeAccount("DM audio malformed");
+    await context.accounts.create(account);
+
+    const message = createDmMessage(
+      generateId(),
+      {
+        accountId: account.id,
+        threadId: "thread-1",
+        messageId: "msg-bad",
+        sender: "alice",
+        text: "",
+        timestampMs: 1797620000000,
+        mediaType: "audio",
+      },
+      "2026-12-19T00:00:00.000Z",
+    );
+    await context.dmMessages.create(message);
+    // Hand-write malformed / empty / non-finite waveform values (shape drift or
+    // a hand-edited row): the repo re-validates on read → null.
+    context.db
+      .query("UPDATE dm_messages SET audio_waveform = ? WHERE message_id = ?")
+      .run("not json at all", "msg-bad");
+    expect((await context.dmMessages.getById(message.id))!.audioWaveform).toBeNull();
+
+    context.db
+      .query("UPDATE dm_messages SET audio_waveform = ? WHERE message_id = ?")
+      .run("[]", "msg-bad");
+    expect((await context.dmMessages.getById(message.id))!.audioWaveform).toBeNull();
+
+    context.db
+      .query("UPDATE dm_messages SET audio_waveform = ? WHERE message_id = ?")
+      .run("[10, \"loud\", 30]", "msg-bad");
+    expect((await context.dmMessages.getById(message.id))!.audioWaveform).toBeNull();
+
+    // A valid array still parses (the cap keeps at most 256 entries).
+    const long = JSON.stringify(Array.from({ length: 300 }, (_, i) => i));
+    context.db
+      .query("UPDATE dm_messages SET audio_waveform = ? WHERE message_id = ?")
+      .run(long, "msg-bad");
+    expect((await context.dmMessages.getById(message.id))!.audioWaveform).toHaveLength(256);
   });
 
   test("upsert updates the existing row by message identity instead of duplicating (re-read dedup)", async () => {

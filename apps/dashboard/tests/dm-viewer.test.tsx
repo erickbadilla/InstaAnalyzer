@@ -78,14 +78,18 @@ interface MockDmMessage {
   mediaTempPath: string | null;
   mediaTitle: string | null;
   mediaTargetUrl: string | null;
+  audioWaveform: number[] | null;
+  audioDurationMs: number | null;
 }
 
-/** The media fields of a text-only message (no xma preview). */
+/** The media fields of a text-only message (no xma preview, no voice audio). */
 const NO_MEDIA = {
   mediaType: null,
   mediaTempPath: null,
   mediaTitle: null,
   mediaTargetUrl: null,
+  audioWaveform: null,
+  audioDurationMs: null,
 } as const;
 
 /** The account's captured messages (the viewer's thread groups). */
@@ -495,6 +499,8 @@ test("viewer: a reel message's preview card links to the tap-through permalink",
       mediaTempPath: "/tmp/story-temp/run-1/m-301.jpg",
       mediaTitle: "Some Reel",
       mediaTargetUrl: "https://www.instagram.com/reel/Cxyz/",
+      audioWaveform: null,
+      audioDurationMs: null,
     },
     {
       id: "dm-text",
@@ -545,6 +551,8 @@ test("viewer: a preview card without a tap-through link is not clickable", async
       mediaTempPath: "/tmp/story-temp/run-1/m-401.jpg",
       mediaTitle: "A GIF",
       mediaTargetUrl: null,
+      audioWaveform: null,
+      audioDurationMs: null,
     },
   ];
 
@@ -611,6 +619,142 @@ test("viewer: emoji reactions render as aggregated chips", async () => {
   expect(heart!.querySelector(".dm-reaction-count")?.textContent).toBe("2");
   expect(thumb).toBeDefined();
   expect(thumb!.querySelector(".dm-reaction-count")).toBeNull();
+});
+
+test("viewer: a voice message renders the audio card (waveform bars, duration, play control)", async () => {
+  optInEnabled = true;
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  // One voice message (the audio_attachments shape: waveform + duration) and
+  // one text-only message (no card).
+  dmMessageItems = [
+    {
+      id: "dm-voice",
+      accountId: "acc-1",
+      threadId: "thread-1",
+      messageId: "m-601",
+      sender: "alice",
+      text: "",
+      timestampMs: 1733900000000,
+      capturedAt: NOW,
+      reactions: [],
+      mediaType: "audio",
+      mediaTempPath: "/tmp/story-temp/run-1/m-601.m4a",
+      mediaTitle: null,
+      mediaTargetUrl: null,
+      audioWaveform: [10, 40, 80, 40, 10],
+      audioDurationMs: 7400,
+    },
+    {
+      id: "dm-text",
+      accountId: "acc-1",
+      threadId: "thread-1",
+      messageId: "m-602",
+      sender: "bob",
+      text: "nice",
+      timestampMs: 1733903600000,
+      capturedAt: NOW,
+      reactions: [],
+      ...NO_MEDIA,
+    },
+  ];
+
+  renderWithClient(<DirectMessages />);
+  await screen.findByRole("tab", { name: /alice, bob/ });
+
+  // The play control (accessible name from the i18n catalog).
+  const play = screen.getByRole("button", { name: /play voice message/i });
+  expect(play).toBeTruthy();
+
+  // The waveform: one bar per captured amplitude (5 entries).
+  expect(document.querySelectorAll(".dm-audio-bar")).toHaveLength(5);
+
+  // The duration label: 7400 ms → 0:07 (mm:ss, rounded).
+  expect(document.querySelector(".dm-audio-duration")?.textContent).toBe("0:07");
+
+  // The hidden audio element plays the tokenized LOCAL file URL — the signed
+  // fbcdn URL never reaches the browser (the row carries a local path only).
+  const audio = document.querySelector(".dm-audio-element");
+  expect(audio).not.toBeNull();
+  expect(audio!.getAttribute("src")).toContain("/api/dm-messages/dm-voice/file");
+
+  // Exactly one audio card — the text-only message renders none.
+  expect(document.querySelectorAll(".dm-audio-card")).toHaveLength(1);
+});
+
+test("viewer: a voice message whose temp file is gone degrades to the placeholder", async () => {
+  optInEnabled = true;
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  // The session-only temp file was purged (restart) — the row and the text
+  // persist, the card degrades to the honest placeholder.
+  dmMessageItems = [
+    {
+      id: "dm-voice-gone",
+      accountId: "acc-1",
+      threadId: "thread-1",
+      messageId: "m-611",
+      sender: "alice",
+      text: "voice from yesterday",
+      timestampMs: 1733900000000,
+      capturedAt: NOW,
+      reactions: [],
+      mediaType: "audio",
+      mediaTempPath: null,
+      mediaTitle: null,
+      mediaTargetUrl: null,
+      audioWaveform: [10, 40, 80, 40, 10],
+      audioDurationMs: 7400,
+    },
+  ];
+
+  renderWithClient(<DirectMessages />);
+  await screen.findByRole("tab", { name: /alice/ });
+
+  // No audio card — the placeholder (the message text still renders).
+  expect(document.querySelectorAll(".dm-audio-card")).toHaveLength(0);
+  expect(screen.getByText(/preview unavailable/i)).toBeTruthy();
+  expect(screen.getByText("voice from yesterday")).toBeTruthy();
+});
+
+test("viewer: a voice message without waveform data renders the neutral placeholder (never fabricated)", async () => {
+  optInEnabled = true;
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  // The capture carried no usable waveform (malformed/absent) — the card still
+  // renders and plays, but the waveform area is a neutral placeholder line.
+  dmMessageItems = [
+    {
+      id: "dm-voice-nowave",
+      accountId: "acc-1",
+      threadId: "thread-1",
+      messageId: "m-621",
+      sender: "alice",
+      text: "",
+      timestampMs: 1733900000000,
+      capturedAt: NOW,
+      reactions: [],
+      mediaType: "audio",
+      mediaTempPath: "/tmp/story-temp/run-1/m-621.m4a",
+      mediaTitle: null,
+      mediaTargetUrl: null,
+      audioWaveform: null,
+      audioDurationMs: 7400,
+    },
+  ];
+
+  renderWithClient(<DirectMessages />);
+  await screen.findByRole("tab", { name: /alice/ });
+
+  // The card renders (it still plays) — zero bars, one flat placeholder line.
+  expect(document.querySelectorAll(".dm-audio-card")).toHaveLength(1);
+  expect(document.querySelectorAll(".dm-audio-bar")).toHaveLength(0);
+  expect(document.querySelector(".dm-audio-waveform-flat")).not.toBeNull();
+  // The duration still shows (the capture's metadata).
+  expect(document.querySelector(".dm-audio-duration")?.textContent).toBe("0:07");
 });
 
 test("viewer: the captured thread label uses the scanned metadata when known", async () => {

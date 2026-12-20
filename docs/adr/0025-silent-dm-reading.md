@@ -221,3 +221,24 @@ preview messages are the user's own previews empty. Only the inbox preview is fi
 capture still records ALL messages (the viewer shows the full conversation). Recorded as design D9
 (amended) in the change; the spec delta carries the "Read-only inbox discovery" requirement +
 scenario.
+
+## Addendum (2026-12-19 — voice message audio)
+
+A live shape diagnostic (2026-12-19, user's run) revealed a THIRD media shape: voice messages
+carry `content.audio_attachments` (an array) whose first item has `attachment_cdn_url` (the audio
+— a signed fbcdn URL), `waveform_data` (an array of amplitudes), and `playable_duration_ms`.
+Before this, voice messages were invisible (the capture only looked at `content.xma` and
+`content.animated_media`). The audio is downloaded SERVER-SIDE exactly like the `xma` thumbnail
+and the `animated_media` WebP — the signed URL never crosses the agent boundary / DB / logs / API,
+the row carries a local temp path only, and the media is session-only (purged at startup; a failed
+download is silent). The waveform amplitudes and the playable duration are message metadata (like
+reactions), so they ride the row (migration v11, `audio_waveform` JSON + `audio_duration_ms`);
+the capture validates them (an array of finite numbers capped at 256 entries; a finite duration
+≥ 0 — malformed/absent → null, never fabricated) and the repo re-validates on read. The viewer
+renders an Instagram-style audio card: play/pause + waveform bars (height = amplitude / max,
+progress fill, click-to-seek) + a duration label, backed by a hidden `<audio>` on the tokenized
+local file URL (the `/:id/file` endpoint is unchanged — the extension derivation learned the
+audio content-types); a neutral waveform placeholder when the capture carried no usable
+amplitudes (the card still plays; the duration falls back to the audio element's own metadata).
+Recorded in the change `add-dm-voice-audio` (design D1–D6); feasibility §5.9 and the agent
+file-header census carry the same.

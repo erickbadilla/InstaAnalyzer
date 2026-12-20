@@ -722,6 +722,18 @@ metadata, so they PERSIST with the row (migration v10, a JSON column — unlike 
 they are not sensitive like message text (D10) — a user id, the same kind the message sender already
 carries. The viewer aggregates them by emoji (a count when more than one person reacted with it).
 
+**Voice messages are a THIRD media shape — `audio_attachments`, NOT `xma`/`animated_media`** (shape
+diagnostic 2026-12-19, live run). A voice message carries `content.audio_attachments` (an array);
+its first item has `attachment_cdn_url` (the audio), `waveform_data` (an array of amplitudes), and
+`playable_duration_ms`. The audio is a SIGNED fbcdn URL — downloaded SERVER-SIDE exactly like the
+`xma` thumbnail (never crosses the agent boundary / DB / logs / API; the row carries a local temp
+path only; session-only; a failed download is silent). The waveform amplitudes + playable duration
+are message metadata (like reactions), so they ride the row (migration v11); the capture validates
+them (an array of finite numbers capped at 256 entries; a finite duration ≥ 0 — malformed/absent →
+null, never fabricated). The viewer renders an Instagram-style audio card (play/pause + waveform
+bars + duration label) backed by the local temp file via the unchanged `/:id/file` endpoint; a
+neutral placeholder when the amplitudes are absent (the card still plays).
+
 ---
 
 ## 6. Platform automation restrictions (Q5)

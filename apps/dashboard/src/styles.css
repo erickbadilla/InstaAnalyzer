@@ -1191,3 +1191,91 @@ dialog:modal {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* The voice-message audio card (the THIRD media shape — `audio_attachments`):
+   an Instagram-style player — play/pause button, waveform bars (height =
+   captured amplitude / max) with a progress fill, and a duration label. The
+   hidden <audio> element plays the tokenized local file URL (the signed fbcdn
+   URL never reaches the browser). */
+.dm-audio-card {
+  margin-top: 6px;
+  max-width: 360px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+/* The audio element is driven by the card's controls — never the native UI. */
+.dm-audio-element {
+  display: none;
+}
+.dm-audio-play {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dm-audio-play:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.dm-audio-play:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* The waveform: bars laid out left-to-right; the invisible range input on top
+   carries click-to-seek + keyboard arrows (native control — no custom widget). */
+.dm-audio-waveform {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.dm-audio-bar {
+  flex: 1;
+  min-width: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+.dm-audio-bar-played {
+  background: var(--accent);
+}
+/* No usable waveform data — a neutral placeholder line (never fabricated
+   amplitudes; the card still plays). */
+.dm-audio-waveform-flat {
+  flex: 1;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-strong);
+}
+.dm-audio-seek {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.dm-audio-seek:disabled {
+  cursor: default;
+}
+.dm-audio-duration {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

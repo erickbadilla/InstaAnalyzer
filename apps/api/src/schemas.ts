@@ -631,13 +631,13 @@ export const dmMessageSchema = t.Object({
     }),
   ),
   /**
-   * The media kind when the message carried an `xma` preview ("image" — the
-   * downloaded thumbnail), else null. The viewer renders a thumbnail card when
-   * this is set.
+   * The media kind when the message carried media: "image" (an `xma` preview
+   * thumbnail or an `animated_media` WebP) or "audio" (a voice message), else
+   * null. The viewer renders a thumbnail card / audio card accordingly.
    */
   mediaType: t.Union([t.String(), t.Null()]),
   /**
-   * The LOCAL temp path of the downloaded thumbnail (session-only; purged at
+   * The LOCAL temp path of the downloaded media file (session-only; purged at
    * startup). Null when the message has no media or the download failed — the
    * viewer then shows a placeholder. The signed fbcdn URL never reaches this
    * field (secret scanner).
@@ -652,6 +652,19 @@ export const dmMessageSchema = t.Object({
    * null when the message has no preview or no safe link.
    */
   mediaTargetUrl: t.Union([t.String(), t.Null()]),
+  /**
+   * The voice message's waveform amplitudes (`waveform_data` — an array of
+   * finite numbers, capped at 256 entries). Null when the message is not audio
+   * or the data is malformed/absent (never fabricated). Message metadata (like
+   * reactions) — the viewer renders the waveform bars from it.
+   */
+  audioWaveform: t.Union([t.Array(t.Number()), t.Null()]),
+  /**
+   * The voice message's playable duration in milliseconds
+   * (`playable_duration_ms`). Null when the message is not audio or the value
+   * is malformed/absent (never fabricated). Message metadata (like reactions).
+   */
+  audioDurationMs: t.Union([t.Number(), t.Null()]),
 });
 export type DmMessageDto = Static<typeof dmMessageSchema>;
 

@@ -199,7 +199,13 @@ is proposed.
   server-side like the xma thumbnail (no tap-through). Emoji reactions ride the message node
   (`reactions[{reaction, sender_fbid, …}]`) — captured as `{emoji, senderFbid}` and rides the row
   (migration v10, a JSON column; message metadata); the viewer
-  aggregates them by emoji.
+  aggregates them by emoji. Voice messages are a THIRD shape —
+  `content.audio_attachments[0]` (`attachment_cdn_url` + `waveform_data` + `playable_duration_ms`);
+  the audio is downloaded server-side like the xma thumbnail (session-only), and the waveform
+  amplitudes + playable duration ride the row as message metadata (migration v11 — malformed/absent
+  → null, never fabricated); the viewer renders an Instagram-style waveform card (play/pause +
+  bars + duration label), with a neutral placeholder when the amplitudes are absent (the card
+  still plays).
 - **Browser tests are hermetic**: local `file://`/loopback fixtures, headless,
   self-skip without Chromium. Fixtures are *static* — page state re-initializes on
   every navigation, so assert on per-run results, never on environment state across

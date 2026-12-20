@@ -73,6 +73,20 @@ export interface DmMessage {
    * (never stored).
    */
   readonly mediaTargetUrl: string | null;
+  /**
+   * The voice message's waveform amplitudes (`waveform_data` — an array of
+   * finite numbers, capped at 256 entries). Null when the message is not audio
+   * or the data is malformed/absent (never fabricated). Message metadata (like
+   * reactions) — not sensitive text (D10). The viewer renders the waveform
+   * bars from it.
+   */
+  readonly audioWaveform: number[] | null;
+  /**
+   * The voice message's playable duration in milliseconds
+   * (`playable_duration_ms`). Null when the message is not audio or the value
+   * is malformed/absent (never fabricated). Message metadata (like reactions).
+   */
+  readonly audioDurationMs: number | null;
 }
 
 export interface CreateDmMessageInput {
@@ -87,14 +101,16 @@ export interface CreateDmMessageInput {
   readonly mediaTempPath?: string | null;
   readonly mediaTitle?: string | null;
   readonly mediaTargetUrl?: string | null;
+  readonly audioWaveform?: readonly number[] | null;
+  readonly audioDurationMs?: number | null;
 }
 
 /**
  * Builds a `DmMessage` from a captured message. The thread id and message id
  * are identity — never fabricated (an empty one throws). The text and sender
  * are stored EXACTLY as captured (never trimmed — trimming would alter the
- * message). Reactions default to an empty array; the media fields default to
- * null (a text-only message).
+ * message). Reactions default to an empty array; the media + audio fields
+ * default to null (a text-only message).
  */
 export function createDmMessage(
   id: string,
@@ -125,5 +141,13 @@ export function createDmMessage(
     mediaTempPath: input.mediaTempPath ?? null,
     mediaTitle: input.mediaTitle ?? null,
     mediaTargetUrl: input.mediaTargetUrl ?? null,
+    // A defensive copy — the entity owns its waveform (the input may be a
+    // readonly array shared with the captured message). Null stays null (a
+    // text-only message carries no waveform).
+    audioWaveform:
+      input.audioWaveform !== null && input.audioWaveform !== undefined
+        ? [...input.audioWaveform]
+        : null,
+    audioDurationMs: input.audioDurationMs ?? null,
   };
 }

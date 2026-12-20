@@ -424,6 +424,60 @@ describe("DmReadingUseCase — orchestration (spec dm-reading)", () => {
     expect(result.results[0]!.messages[0]!.reactions).toHaveLength(2);
   });
 
+  test("voice audio metadata crosses the agent boundary and persists with the row", async () => {
+    const { accounts, useCase, dmMessages, browser } = makeUseCase();
+    await useCase.setOptIn(true);
+    const account = await seedAccount(accounts);
+    browser.scriptFor("t1", {
+      opened: true,
+      blockApplied: true,
+      abortedCount: 0,
+      messages: [
+        {
+          threadId: "t1",
+          messageId: "m1",
+          sender: "alice",
+          text: "",
+          timestampMs: 1797620000000,
+          // The agent's voice-message shape: mediaType "audio" + the waveform
+          // + duration metadata (the signed URL never crosses — only the local
+          // temp path does).
+          mediaType: "audio",
+          mediaTempPath: "/tmp/igpm/story-temp/run-1/m1.m4a",
+          audioWaveform: [10, 40, 80, 40, 10],
+          audioDurationMs: 7400,
+        },
+        {
+          // No audio fields (the port makes them optional) → normalized to null.
+          threadId: "t1",
+          messageId: "m2",
+          sender: "me",
+          text: "plain text",
+          timestampMs: null,
+        },
+      ],
+    });
+
+    const result = await useCase.execute({
+      accountId: account.id,
+      threadIds: ["t1"],
+      consent: true,
+    });
+
+    const rows = await dmMessages.listByThread(account.id, "t1");
+    const m1 = rows.find((m) => m.messageId === "m1");
+    const m2 = rows.find((m) => m.messageId === "m2");
+    // The recorded row carries the waveform + duration + mediaType "audio".
+    expect(m1!.mediaType).toBe("audio");
+    expect(m1!.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+    expect(m1!.audioDurationMs).toBe(7400);
+    expect(m1!.mediaTempPath).toBe("/tmp/igpm/story-temp/run-1/m1.m4a");
+    // A text-only message normalizes the optional audio fields to null.
+    expect(m2!.audioWaveform).toBeNull();
+    expect(m2!.audioDurationMs).toBeNull();
+    expect(result.results[0]!.messages[0]!.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+  });
+
   test("the aggregate message is honest: blocked by the agent, NOT externally verified", async () => {
     const { accounts, useCase, browser } = makeUseCase();
     await useCase.setOptIn(true);

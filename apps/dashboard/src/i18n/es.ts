@@ -360,6 +360,9 @@ export const es: Record<MsgKey, string> = {
   "dm.mediaCard": "Medio",
   "dm.mediaUnavailable": "Vista previa no disponible — el medio se conserva solo durante esta sesión",
   "dm.reactionsLabel": "Reacciones",
+  "dm.audioPlay": "Reproducir mensaje de voz",
+  "dm.audioPause": "Pausar mensaje de voz",
+  "dm.audioMessage": "Mensaje de voz",
 
   // Historias activas (escaneo de la bandeja — spec `story-tray-scan`)
   "nav.activeStories": "Historias activas",

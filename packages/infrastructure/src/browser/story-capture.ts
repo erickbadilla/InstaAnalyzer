@@ -401,6 +401,15 @@ const CONTENT_TYPE_EXT: Record<string, string> = {
   "video/quicktime": "mov",
   "video/x-m4v": "m4v",
   "video/mpeg": "mpg",
+  // Voice-message audio (DM reading, ADR 0025) — the downloader keeps a
+  // playable extension for the audio it fetches server-side.
+  "audio/mp4": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/webm": "webm",
+  "audio/wav": "wav",
+  "audio/opus": "opus",
 };
 
 /**
@@ -411,7 +420,7 @@ const CONTENT_TYPE_EXT: Record<string, string> = {
  */
 export function extensionForContentType(
   contentType: string | null,
-  mediaType: "image" | "video",
+  mediaType: "image" | "video" | "audio",
 ): string {
   if (contentType) {
     const mime = contentType.split(";")[0]!.trim().toLowerCase();
@@ -421,7 +430,9 @@ export function extensionForContentType(
     const subtype = mime.split("/")[1];
     if (subtype && /^[a-z0-9]+$/i.test(subtype)) return subtype;
   }
-  return mediaType === "video" ? "mp4" : "jpg";
+  if (mediaType === "video") return "mp4";
+  if (mediaType === "audio") return "m4a";
+  return "jpg";
 }
 
 /** Sanitize a username (or any segment) into a safe single path segment. */

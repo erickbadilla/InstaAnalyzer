@@ -175,6 +175,16 @@ describe("extensionForContentType", () => {
     expect(extensionForContentType("video/webm", "video")).toBe("webm");
   });
 
+  test("maps the voice-audio MIME types (DM reading, ADR 0025)", () => {
+    expect(extensionForContentType("audio/mp4", "audio")).toBe("m4a");
+    expect(extensionForContentType("audio/mpeg", "audio")).toBe("mp3");
+    expect(extensionForContentType("audio/aac", "audio")).toBe("aac");
+    expect(extensionForContentType("audio/ogg", "audio")).toBe("ogg");
+    expect(extensionForContentType("audio/webm", "audio")).toBe("webm");
+    expect(extensionForContentType("audio/wav", "audio")).toBe("wav");
+    expect(extensionForContentType("audio/opus", "audio")).toBe("opus");
+  });
+
   test("never assumes jpeg — image/webp yields webp (ADR 0024 addendum)", () => {
     expect(extensionForContentType("image/webp", "image")).toBe("webp");
   });
@@ -190,6 +200,7 @@ describe("extensionForContentType", () => {
   test("falls back to a media-type default for absent/unknown content-types", () => {
     expect(extensionForContentType(null, "image")).toBe("jpg");
     expect(extensionForContentType(null, "video")).toBe("mp4");
+    expect(extensionForContentType(null, "audio")).toBe("m4a");
     expect(extensionForContentType("application/octet-stream", "image")).toBe("jpg");
   });
 

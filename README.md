@@ -43,7 +43,8 @@ never sees or touches them.
 - **Silent DM reading (experimental)** — opt-in, per-run-consented runs read selected Direct
   threads in your visible browser with the "Seen" receipt blocked by the agent, and the captured
   messages appear in a read-only viewer (no reply controls in v1). Reel/GIF/link messages render
-  as preview cards (thumbnail + title) — reel cards open the reel in a new tab. Captures are
+  as preview cards (thumbnail + title) — reel cards open the reel in a new tab; voice messages
+  render as playable waveform cards (play/pause + waveform + duration). Captures are
   session-only: the rows and the media are purged at startup, so a re-read never duplicates a
   previous session's messages. Inbox discovery is receipt-free — it
   never opens a thread. Message text is sensitive: it stays on this machine and is never logged.

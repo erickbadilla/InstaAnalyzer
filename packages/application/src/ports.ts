@@ -728,10 +728,11 @@ export interface DMMessage {
    */
   readonly reactions?: readonly DmReaction[];
   /**
-   * The media kind when the message carried an `xma` preview ("image" — the
-   * downloaded thumbnail), else null. The viewer renders a thumbnail card when
-   * this is set. Optional on the port (the agent always provides it; test
-   * fixtures may omit it) — the use case normalizes undefined to null.
+   * The media kind when the message carried media: "image" (an `xma` preview
+   * thumbnail or an `animated_media` WebP) or "audio" (a voice message), else
+   * null. The viewer renders a thumbnail card / audio card accordingly.
+   * Optional on the port (the agent always provides it; test fixtures may omit
+   * it) — the use case normalizes undefined to null.
    */
   readonly mediaType?: string | null;
   /**
@@ -750,6 +751,20 @@ export interface DMMessage {
    * the port (test fixtures may omit it) — the use case normalizes to null.
    */
   readonly mediaTargetUrl?: string | null;
+  /**
+   * The voice message's waveform amplitudes (`waveform_data` — an array of
+   * finite numbers, capped at 256 entries). Null when the message is not audio
+   * or the data is malformed/absent (never fabricated). Optional on the port
+   * (test fixtures may omit it) — the use case normalizes to null.
+   */
+  readonly audioWaveform?: readonly number[] | null;
+  /**
+   * The voice message's playable duration in milliseconds
+   * (`playable_duration_ms`). Null when the message is not audio or the value
+   * is malformed/absent (never fabricated). Optional on the port (test fixtures
+   * may omit it) — the use case normalizes to null.
+   */
+  readonly audioDurationMs?: number | null;
 }
 
 export interface DMInboxScanOptions {

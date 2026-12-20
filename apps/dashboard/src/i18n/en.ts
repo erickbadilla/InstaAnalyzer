@@ -359,6 +359,9 @@ export const en = {
   "dm.mediaCard": "Media",
   "dm.mediaUnavailable": "Preview unavailable — media is kept for this session only",
   "dm.reactionsLabel": "Reactions",
+  "dm.audioPlay": "Play voice message",
+  "dm.audioPause": "Pause voice message",
+  "dm.audioMessage": "Voice message",
 
   // Active stories (story-tray scan — spec `story-tray-scan`)
   "nav.activeStories": "Active stories",

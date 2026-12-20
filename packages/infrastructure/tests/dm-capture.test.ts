@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import {
   describeDMMessageShapes,
   describeDMNodeShape,
-  downloadDMPreviews,
+  downloadDMMedia,
   extractDMMessages,
   extractDMThreadContext,
   extractDMThreads,
@@ -120,8 +120,11 @@ describe("extractDMMessages", () => {
       timestampMs: 1797620000000,
       reactions: [],
       mediaUrl: null,
+      mediaKind: null,
       mediaTitle: null,
       mediaTargetUrl: null,
+      audioWaveform: null,
+      audioDurationMs: null,
     });
     expect(msgs[1]!.sender).toBe("me");
     expect(msgs[1]!.timestampMs).toBe(1797620001000);
@@ -308,6 +311,151 @@ describe("extractDMMessages", () => {
     });
     const msgs = extractDMMessages(messagesResponse([node]));
     expect(msgs[0]!.mediaUrl).toBeNull();
+  });
+
+  test("extracts the audio_attachments voice audio (the THIRD media shape)", () => {
+    // The live shape (2026-12-19 diagnostic): a voice message carries
+    // content.audio_attachments[0] with attachment_cdn_url (the audio — a
+    // signed fbcdn URL), waveform_data (amplitudes), and playable_duration_ms.
+    const node = msgNode({
+      content: {
+        audio_attachments: [
+          {
+            attachment_fbid: "att-1",
+            attachment_cdn_url: "https://scontent.cdn.example/voice.m4a?sig=abc",
+            waveform_data: [10, 40, 80, 40, 10],
+            playable_duration_ms: 7400,
+          },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([node]));
+    expect(msgs[0]!.mediaUrl).toBe("https://scontent.cdn.example/voice.m4a?sig=abc");
+    expect(msgs[0]!.mediaKind).toBe("audio");
+    expect(msgs[0]!.audioWaveform).toEqual([10, 40, 80, 40, 10]);
+    expect(msgs[0]!.audioDurationMs).toBe(7400);
+    expect(msgs[0]!.mediaTitle).toBeNull();
+    expect(msgs[0]!.mediaTargetUrl).toBeNull();
+  });
+
+  test("an audio_attachments item without a CDN URL yields no media (never fabricated)", () => {
+    const node = msgNode({
+      content: {
+        audio_attachments: [
+          { attachment_fbid: "att-1", waveform_data: [10, 20], playable_duration_ms: 1000 },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([node]));
+    expect(msgs[0]!.mediaUrl).toBeNull();
+    expect(msgs[0]!.mediaKind).toBeNull();
+    expect(msgs[0]!.audioWaveform).toBeNull();
+    expect(msgs[0]!.audioDurationMs).toBeNull();
+  });
+
+  test("a malformed waveform_data yields a null audioWaveform (never fabricated)", () => {
+    const notArray = msgNode({
+      id: "msg-a",
+      content: {
+        audio_attachments: [
+          { attachment_cdn_url: "https://scontent.cdn.example/a.m4a", waveform_data: "loud" },
+        ],
+      },
+    });
+    const withGarbage = msgNode({
+      id: "msg-b",
+      content: {
+        audio_attachments: [
+          {
+            attachment_cdn_url: "https://scontent.cdn.example/b.m4a",
+            waveform_data: [10, "loud", 30],
+          },
+        ],
+      },
+    });
+    const empty = msgNode({
+      id: "msg-c",
+      content: {
+        audio_attachments: [
+          { attachment_cdn_url: "https://scontent.cdn.example/c.m4a", waveform_data: [] },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([notArray, withGarbage, empty]));
+    // The audio still downloads (the URL is present) — only the waveform is null.
+    for (const m of msgs) {
+      expect(m.mediaKind).toBe("audio");
+      expect(m.audioWaveform).toBeNull();
+    }
+  });
+
+  test("the waveform is capped at 256 entries (defensive against shape drift)", () => {
+    const node = msgNode({
+      content: {
+        audio_attachments: [
+          {
+            attachment_cdn_url: "https://scontent.cdn.example/long.m4a",
+            waveform_data: Array.from({ length: 400 }, (_, i) => i % 100),
+          },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([node]));
+    expect(msgs[0]!.audioWaveform).toHaveLength(256);
+  });
+
+  test("a malformed playable_duration_ms yields a null audioDurationMs", () => {
+    const negative = msgNode({
+      id: "msg-a",
+      content: {
+        audio_attachments: [
+          { attachment_cdn_url: "https://scontent.cdn.example/a.m4a", playable_duration_ms: -5 },
+        ],
+      },
+    });
+    const garbage = msgNode({
+      id: "msg-b",
+      content: {
+        audio_attachments: [
+          { attachment_cdn_url: "https://scontent.cdn.example/b.m4a", playable_duration_ms: "soon" },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([negative, garbage]));
+    expect(msgs[0]!.audioDurationMs).toBeNull();
+    expect(msgs[1]!.audioDurationMs).toBeNull();
+  });
+
+  test("a numeric-string playable_duration_ms is accepted (shape drift)", () => {
+    const node = msgNode({
+      content: {
+        audio_attachments: [
+          {
+            attachment_cdn_url: "https://scontent.cdn.example/a.m4a",
+            playable_duration_ms: "7400",
+          },
+        ],
+      },
+    });
+    const msgs = extractDMMessages(messagesResponse([node]));
+    expect(msgs[0]!.audioDurationMs).toBe(7400);
+  });
+
+  test("xma + animated_media media carry mediaKind 'image'", () => {
+    const xma = msgNode({
+      id: "msg-a",
+      content: { xma: { preview_image: { url: "https://scontent.cdn.example/p.jpg" } } },
+    });
+    const animated = msgNode({
+      id: "msg-b",
+      content: { animated_media: [{ attachment_webp_url: "https://scontent.cdn.example/g.webp" }] },
+    });
+    const msgs = extractDMMessages(messagesResponse([xma, animated]));
+    expect(msgs[0]!.mediaKind).toBe("image");
+    expect(msgs[1]!.mediaKind).toBe("image");
+    // No audio metadata on image media.
+    expect(msgs[0]!.audioWaveform).toBeNull();
+    expect(msgs[0]!.audioDurationMs).toBeNull();
   });
 
   test("extracts the emoji reactions (reaction + sender_fbid)", () => {
@@ -684,12 +832,12 @@ describe("describeDMNodeShape / describeDMMessageShapes", () => {
   });
 });
 
-describe("downloadDMPreviews (local server)", () => {
-  // The downloader fetches the signed xma preview URL SERVER-SIDE (the URL
-  // never crosses the agent boundary). These tests run a LOCAL HTTP server
-  // (hermetic, spec §23) and confirm the thumbnail lands in the temp folder
-  // with the expected name — and that failures are SILENT (no temp path, no
-  // throw, no URL leak).
+describe("downloadDMMedia (local server)", () => {
+  // The downloader fetches the signed media URL SERVER-SIDE (the URL never
+  // crosses the agent boundary). These tests run a LOCAL HTTP server
+  // (hermetic, spec §23) and confirm the file lands in the temp folder with
+  // the expected name — and that failures are SILENT (no temp path, no throw,
+  // no URL leak).
   let server: Server;
   let baseUrl: string;
   let tempRoot: string;
@@ -718,6 +866,10 @@ describe("downloadDMPreviews (local server)", () => {
       body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]),
       contentType: "image/jpeg",
     });
+    served.set("/voice.m4a", {
+      body: new Uint8Array([0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70]),
+      contentType: "audio/mp4",
+    });
     served.set("/boom", { body: new Uint8Array(), contentType: "image/jpeg", status: 500 });
   });
 
@@ -734,14 +886,17 @@ describe("downloadDMPreviews (local server)", () => {
     timestampMs: null,
     reactions: [],
     mediaUrl: null,
+    mediaKind: null,
     mediaTitle: null,
     mediaTargetUrl: null,
+    audioWaveform: null,
+    audioDurationMs: null,
     ...over,
   });
 
   test("downloads each preview and maps messageId → temp path", async () => {
     const dir = join(tempRoot, "run-a");
-    const result = await downloadDMPreviews(
+    const result = await downloadDMMedia(
       [
         captured({ messageId: "m1", mediaUrl: `${baseUrl}/preview.jpg`, mediaTitle: "A" }),
         captured({ messageId: "m2", mediaUrl: null }), // text-only: nothing to download
@@ -757,12 +912,43 @@ describe("downloadDMPreviews (local server)", () => {
     expect(Array.from(bytes)).toEqual([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
   });
 
+  test("downloads voice audio with an audio content-type (.m4a extension)", async () => {
+    // The voice message's kind ("audio") picks the extension fallback; the
+    // served audio/mp4 content-type maps to .m4a (playable).
+    const dir = join(tempRoot, "run-audio");
+    const result = await downloadDMMedia(
+      [
+        captured({
+          messageId: "m1",
+          mediaUrl: `${baseUrl}/voice.m4a`,
+          mediaKind: "audio",
+          audioWaveform: [10, 40, 80],
+          audioDurationMs: 7400,
+        }),
+      ],
+      dir,
+    );
+    expect(result.size).toBe(1);
+    const path = result.get("m1");
+    expect(path).toBe(join(dir, "m1.m4a"));
+    expect(existsSync(path!)).toBe(true);
+  });
+
+  test("a failed audio download stays silent (no temp path, no throw)", async () => {
+    const dir = join(tempRoot, "run-audio-fail");
+    const result = await downloadDMMedia(
+      [captured({ messageId: "m1", mediaUrl: `${baseUrl}/missing.m4a`, mediaKind: "audio" })],
+      dir,
+    );
+    expect(result.size).toBe(0);
+  });
+
   test("a failed download is silent (no temp path, no throw)", async () => {
     const dir = join(tempRoot, "run-b");
     // A 404 (missing) and a 500 (boom) both yield no temp path — the run
     // still delivers the rest; the reason is never surfaced (it could carry
     // the signed URL).
-    const result = await downloadDMPreviews(
+    const result = await downloadDMMedia(
       [
         captured({ messageId: "m1", mediaUrl: `${baseUrl}/missing.jpg` }),
         captured({ messageId: "m2", mediaUrl: `${baseUrl}/boom` }),
@@ -774,7 +960,7 @@ describe("downloadDMPreviews (local server)", () => {
 
   test("a text-only thread creates no temp folder", async () => {
     const dir = join(tempRoot, "never-created");
-    const result = await downloadDMPreviews([captured({ mediaUrl: null })], dir);
+    const result = await downloadDMMedia([captured({ mediaUrl: null })], dir);
     expect(result.size).toBe(0);
     // The folder is only mkdir'd when a message actually carries a preview.
     expect(existsSync(dir)).toBe(false);
@@ -782,7 +968,7 @@ describe("downloadDMPreviews (local server)", () => {
 
   test("an oversized download is rejected (maxBytes)", async () => {
     const dir = join(tempRoot, "run-c");
-    const result = await downloadDMPreviews(
+    const result = await downloadDMMedia(
       [captured({ messageId: "m1", mediaUrl: `${baseUrl}/preview.jpg` })],
       dir,
       { maxBytes: 3 }, // the served body is 7 bytes — over the limit
