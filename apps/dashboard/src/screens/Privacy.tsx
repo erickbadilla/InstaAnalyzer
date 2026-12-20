@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, call } from "../lib/api";
+import { ApiError, api, call, withSessionToken } from "../lib/api";
 import {
   useCreatePrivacyList,
   useDeletePrivacyList,
@@ -628,7 +628,7 @@ function ListDetailModal({
                           title={t("rel.openOnInstagram")}
                         >
                           <Avatar
-                            src={display.profilePicUrl}
+                            src={withSessionToken(display.profilePicUrl)}
                             fallback={initials(display.displayName ?? display.username)}
                           />
                         </a>

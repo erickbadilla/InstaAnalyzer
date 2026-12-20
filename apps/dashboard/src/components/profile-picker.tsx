@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { ApiError } from "../lib/api";
+import { ApiError, withSessionToken } from "../lib/api";
 import { useRelationshipView, useSelectViewSelection } from "../lib/queries";
 import { useT } from "../lib/use-t";
 import { instagramProfileUrl, usernameInitials } from "../lib/format";
@@ -205,7 +205,7 @@ export function ProfilePicker({
                   onChange={() => onToggle(row.profileId, !checked)}
                   aria-label={row.username}
                 />
-                <Avatar src={row.profilePicUrl} fallback={usernameInitials(row.username)} />
+                <Avatar src={withSessionToken(row.profilePicUrl)} fallback={usernameInitials(row.username)} />
                 <a
                   className="row-name small"
                   href={instagramProfileUrl(row.username)}

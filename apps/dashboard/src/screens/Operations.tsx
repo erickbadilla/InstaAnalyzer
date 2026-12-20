@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { OperationItemDto } from "@instaanalyzer/api";
 
-import { ApiError } from "../lib/api";
+import { ApiError, withSessionToken } from "../lib/api";
 import {
   useCancelOperation,
   useCancelOperationRun,
@@ -599,13 +599,13 @@ function OperationDetail({ id }: { id: string }) {
                           title={t("rel.openOnInstagram")}
                         >
                           <Avatar
-                            src={null}
+                            src={withSessionToken(item.profilePicUrl)}
                             fallback={initials(item.displayName ?? `@${item.username}`)}
                           />
                         </a>
                       ) : (
                         <Avatar
-                          src={null}
+                          src={withSessionToken(item.profilePicUrl)}
                           fallback={initials(item.displayName ?? `@${item.username ?? "?"}`)}
                         />
                       )}

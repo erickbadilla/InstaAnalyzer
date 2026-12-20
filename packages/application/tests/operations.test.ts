@@ -703,6 +703,10 @@ describe("CancelOperationUseCase", () => {
 describe("GetOperationUseCase / ListOperationsUseCase", () => {
   test("get enriches items with profile data", async () => {
     const ctx = opsContext();
+    // Give carol a profile picture so the enrichment's profilePicUrl is observable.
+    await ctx.profiles.upsertMany([
+      { ...profile("un:carol", "carol"), profilePicUrl: "/api/avatars/carol.webp" },
+    ]);
     const prepare = new PrepareOperationUseCase(
       ctx.accounts,
       ctx.snapshots,
@@ -719,6 +723,7 @@ describe("GetOperationUseCase / ListOperationsUseCase", () => {
     });
     const result = await get.execute(op.id, "acc1");
     expect(result.items[0]!.username).toBe("carol");
+    expect(result.items[0]!.profilePicUrl).toBe("/api/avatars/carol.webp");
   });
 
   test("list filters by status", async () => {

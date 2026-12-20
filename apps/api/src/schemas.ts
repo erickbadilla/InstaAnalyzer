@@ -158,6 +158,7 @@ export const operationItemSchema = t.Object({
   profileId: t.String(),
   username: t.Union([t.String(), t.Null()]),
   displayName: t.Union([t.String(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
   status: t.UnionEnum([
     "pending",
     "running",

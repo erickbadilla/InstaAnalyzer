@@ -578,7 +578,13 @@ export class GetOperationUseCase {
     pageSize: number;
     completed: number;
     unsupported: number;
-    items: Array<OperationItem & { username: string | null; displayName: string | null }>;
+    items: Array<
+      OperationItem & {
+        username: string | null;
+        displayName: string | null;
+        profilePicUrl: string | null;
+      }
+    >;
   }> {
     const operation = await this.operations.getById(operationId);
     if (!operation) throw ApplicationError.operationNotFound(operationId);
@@ -612,6 +618,7 @@ export class GetOperationUseCase {
           ...item,
           username: profile?.username ?? null,
           displayName: profile?.displayName ?? null,
+          profilePicUrl: profile?.profilePicUrl ?? null,
         };
       }),
     };
