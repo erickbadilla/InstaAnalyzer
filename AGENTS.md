@@ -31,11 +31,12 @@ change type to its home document; invoke it after any non-trivial change. Local 
 
 ```bash
 cd /Users/exampleuser/Documents/Programming/InstaAnalyzer
-bun install && bun run typecheck && bun run lint && bun test && bun run build
+bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build
 ```
 
-~2.5 min; `bun test` is real headless Chromium against local fixtures (self-skips when
-Chromium is absent).
+~4 min; `bun test` is real headless Chromium against local fixtures (self-skips when
+Chromium is absent). `--parallel` runs the test files across workers — the browser-fixture
+files are the bulk of the suite; drop the flag for a serial run.
 
 ## Build & releases (executables — ADR 0019/0020)
 
@@ -46,10 +47,15 @@ Chromium is absent).
   on first use (keyed on a SHA-256 stamp). Bytecode mode (`--bytecode`; `--no-bytecode`
   builds the source-embedding variant — the Windows-startup-failure isolation fallback,
   ADR 0019 amendment 2026-12-06). No Bun install needed at runtime.
-- CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs on install → typecheck →
-  lint → **secret & PII scan** (`scripts/check-no-secrets.mjs`) → unit tests (backend +
-  frontend) → dashboard build. Branch protection on `main` should require the **Unit tests
-  (backend + frontend)** check. The same scan runs locally as a **pre-commit hook**
+- CI (`.github/workflows/ci.yml`) gates pushes to `main` and PRs with **parallel jobs**:
+  **Checks** (install → typecheck → lint → **secret & PII scan**
+  (`scripts/check-no-secrets.mjs`) → dashboard build) and **unit tests** split by side —
+  backend (`apps/api`, `apps/cli`, `packages/*`, `scripts`) and frontend (`apps/dashboard`)
+  — each sharded with Bun's native `--shard=i/N` across parallel runners. An aggregate
+  **Unit tests (backend + frontend)** job (`needs` all shards) keeps the branch-protection
+  check name stable; require that check **and** Checks on `main`. Browser-fixture tests
+  self-skip on the runners (no Playwright Chromium in the image), so the test steps are
+  fast — the sharding is headroom for growth. The same scan runs locally as a **pre-commit hook**
   (`scripts/install-hooks.mjs`, wired through `postinstall` — `bun install` installs it):
   it refuses commits carrying credentials, signed Instagram CDN URLs, embedded base64
   images, or any image file (security review §13). On macOS the same hook also builds +

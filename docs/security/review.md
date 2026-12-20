@@ -558,7 +558,7 @@ The Phase 10 supervised execution has automated coverage:
 - `packages/infrastructure/tests/supervised-management.test.ts` — capability descriptors and the
   outcome mapping (verified success / already_done / challenge → awaiting_user / no session → failed
   without polling)
-- `packages/infrastructure/tests/browser-session.test.ts` — real-Chromium action runs against
+- `packages/infrastructure/tests/browser-actions.test.ts` — real-Chromium action runs against
   hermetic local fixtures: read-back verification, unverified → failed, 404 → failed, challenge →
   restricted stop, login → not_logged_in, lazy-scroll search, cancel, window-closed → error,
   500-item cap; whole-list inclusion reconciliation: complement targets, re-anchoring after the
@@ -568,10 +568,11 @@ The Phase 10 supervised execution has automated coverage:
   the global exact-match search for un-rendered targets (a silent no-match and a misread box are
   never clicked), bound-stop → resumable idempotent pass, the 5,000 whitelist cap refused at
   start, challenge / login / cancel stops, honest never-appeared and never-stuck failures, and
-  the removal accounting in the final message; and collect runs: own-profile navigation,
-  header-count read, count-click opening the list modal, lazy-scroll extraction, self-row
-  exclusion, header totals in the result, not-logged-in and challenge stops (self-skips when
-  Chromium is absent)
+  the removal accounting in the final message
+- `packages/infrastructure/tests/browser-collection.test.ts` — collect runs: own-profile
+  navigation, header-count read, count-click opening the list modal, lazy-scroll extraction,
+  self-row exclusion, header totals in the result, not-logged-in and challenge stops (the
+  browser-fixture suite self-skips when Chromium is absent)
 - `apps/api/tests/app.test.ts` — the execute routes end to end (200/409/404/501, error-state relay,
   capability reporting in all three modes, supervised inclusion descriptors, and a supervised
   inclusion run settled from read-backs), plus the supervised Close Friends descriptors, the

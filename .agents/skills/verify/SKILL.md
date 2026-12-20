@@ -9,7 +9,7 @@ description: Run the right checks for the changes made in this session. Use befo
 
 | What changed | Targeted run |
 | --- | --- |
-| `packages/infrastructure/src/browser/playwright-agent.mjs` (plain `.mjs` — NOT covered by `tsc`) | `node --check packages/infrastructure/src/browser/playwright-agent.mjs` then `bun test packages/infrastructure/tests/browser-session.test.ts` (~120 s: real headless Chromium vs fixtures; self-skips without Chromium) |
+| `packages/infrastructure/src/browser/playwright-agent.mjs` (plain `.mjs` — NOT covered by `tsc`) | `node --check packages/infrastructure/src/browser/playwright-agent.mjs` then the browser-fixture suite — `bun test packages/infrastructure/tests/browser-session.test.ts packages/infrastructure/tests/browser-collection.test.ts packages/infrastructure/tests/browser-actions.test.ts` (~230 s: real headless Chromium vs fixtures; self-skips without Chromium) |
 | Anything in `packages/infrastructure/src/` (broker, session, database, auth, import parser) | `bun run typecheck` + the matching `bun test packages/infrastructure/tests/<file>.test.ts` |
 | `packages/domain/` or `packages/application/` | `bun run typecheck` + `bun test packages/<pkg>/tests/<file>.test.ts` |
 | `packages/shared/` | `bun run typecheck` + `bun test packages/shared/tests/` |
@@ -25,7 +25,7 @@ edit. The full gate is the *final* word, not an after-every-edit ritual.
 
 ```bash
 cd /Users/exampleuser/Documents/Programming/InstaAnalyzer
-bun install && bun run typecheck && bun run lint && bun test && bun run build
+bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build
 ```
 
 Discipline (each rule was learned from a real failure):
@@ -36,7 +36,7 @@ Discipline (each rule was learned from a real failure):
 - **Run it in the background with a log** (`> /tmp/igpm-gate.log 2>&1`); a
   background gate that "completes" in seconds is a **fast-fail** — read the
   tail of the log, never trust the exit code alone.
-- Normal duration is ~2.5 min. Judge on: **0 fail** and a successful build.
+- Normal duration is ~4 min. Judge on: **0 fail** and a successful build.
   The pass count drifts as tests are added — compare against the session's
   baseline, not a memorized number.
 - If the user-facing behavior changed, run `doc-sync` in the same session

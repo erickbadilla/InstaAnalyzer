@@ -7,7 +7,7 @@ rest is a manual review of all dashboard source files against the local guides.
 
 This file is the tracking backlog: work the items **in layer order**, tick the
 checkboxes in the same session as the fix, and run the gate
-(`bun install && bun run typecheck && bun run lint && bun test && bun run build`)
+(`bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build`)
 after each layer. When a layer changes behavior, invoke the `doc-sync` skill.
 
 Status: **All layers done** (items (a)–(j), 2026-12-05, gate green after each

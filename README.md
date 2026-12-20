@@ -200,18 +200,20 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test               # full suite (807 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (857 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
-The full gate: `bun install && bun run typecheck && bun run lint && bun test && bun run build`.
+The full gate: `bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build`.
 
 ### CI & releases
 
-- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every PR:
-  install → typecheck → lint → secret & PII scan → unit tests (backend + frontend) → dashboard
-  build, plus native Windows and Linux executable smoke tests. Enable branch protection on `main`
-  requiring the **Unit tests (backend + frontend)** check to gate merges.
+- **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every PR
+  as **parallel jobs**: a **Checks** job (install → typecheck → lint → secret & PII scan → dashboard
+  build) and **unit tests** split by side — backend and frontend — each sharded with Bun's native
+  `--shard=i/N` across parallel runners, plus native Windows and Linux executable smoke tests. An
+  aggregate **Unit tests (backend + frontend)** job keeps the check name stable; enable branch
+  protection on `main` requiring that check **and** Checks to gate merges.
 - **Releases** ([.github/workflows/release.yml](.github/workflows/release.yml)) publish single-file
   executables to the repo on `v*` tag push (`git tag v0.1.0 && git push origin v0.1.0`) — see
   [Production build](#production-build) for the artifact layout.

@@ -6,9 +6,20 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The unit-test suite runs as parallel jobs split by side: backend
+# (apps/api, apps/cli, packages/*, scripts) and frontend (apps/dashboard).
+# Each side is sharded with Bun's native `--shard=i/N` so the shards run on
+# separate runners. The aggregate `unit-tests` job keeps the branch-protection
+# check name ("Unit tests (backend + frontend)") stable regardless of the
+# shard count — require that check (and `checks`) on `main`.
+#
+# Note: browser-fixture tests self-skip on the runners (no Playwright Chromium
+# in the image), so the test steps are fast; the sharding is headroom for when
+# the suite grows or browser tests are enabled in CI.
+
 jobs:
-  unit-tests:
-    name: Unit tests (backend + frontend)
+  checks:
+    name: Checks (typecheck, lint, secrets, build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -34,12 +45,65 @@ jobs:
         # `bun scripts/install-hooks.mjs`, wired through postinstall).
         run: bun scripts/check-no-secrets.mjs
 
-      - name: Unit tests (backend + frontend)
-        # Browser-driven tests self-skip when Chromium is absent (local fixtures).
-        run: bun test
-
       - name: Build dashboard
         run: bun run build
+
+  unit-tests-frontend:
+    name: Unit tests (frontend ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Unit tests (frontend shard ${{ matrix.shard }})
+        # The dashboard suite is small (~3 s total); the shards are headroom
+        # for growth, not a current bottleneck.
+        run: bun test apps/dashboard --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  unit-tests-backend:
+    name: Unit tests (backend ${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Unit tests (backend shard ${{ matrix.shard }})
+        # Browser-driven tests self-skip when Chromium is absent (local fixtures).
+        run: bun test apps/api apps/cli packages scripts --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # Aggregate gate — the check name branch protection requires. It passes only
+  # when every backend shard and the frontend job passed.
+  unit-tests:
+    name: Unit tests (backend + frontend)
+    needs: [unit-tests-backend, unit-tests-frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All unit test shards passed
+        run: echo "All backend and frontend unit test shards passed"
 
   # Native Windows validation of the shipped executable configuration.
   #

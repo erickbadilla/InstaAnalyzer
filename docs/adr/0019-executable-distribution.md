@@ -33,9 +33,11 @@ executables for Windows, macOS (arm64 + x64) and Linux, published to repo releas
   executable embedding solves it. No external Node.js or Bun is required for browser sessions;
   the compiled executable runs the extracted agent's `node_modules/playwright/cli.js` itself.
 - **Source distribution remains the development path** (`bun install && bun start`), fully supported.
-- **CI** — `.github/workflows/ci.yml` gates PRs on install → typecheck → lint → unit tests
-  (backend + frontend) → dashboard build. The unit-test job is the required check for merges
-  (branch protection, repo setting — not encoded in the repo).
+- **CI** — `.github/workflows/ci.yml` gates PRs with **parallel jobs**: **Checks** (install →
+  typecheck → lint → secret & PII scan → dashboard build) and unit tests split by side
+  (backend / frontend), each sharded with Bun's native `--shard=i/N`. The aggregate **Unit tests
+  (backend + frontend)** job is the required check for merges (branch protection, repo setting —
+  not encoded in the repo).
 
 ## Alternatives considered
 

@@ -57,7 +57,7 @@ SHALL exist to shrink production defaults in tests.
 ### Requirement: The gate
 
 The verification gate SHALL be `bun install && bun run typecheck && bun run lint && bun test
-&& bun run build` (~2.5 min), run from the repo root after any code change. Markdown-only
+--parallel && bun run build` (~4 min), run from the repo root after any code change. Markdown-only
 changes skip the gate.
 
 #### Scenario: Full gate
