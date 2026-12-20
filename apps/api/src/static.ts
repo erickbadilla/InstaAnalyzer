@@ -2,11 +2,14 @@
 // has no `Bun.path` equivalent, and the Bun-native-first policy lists the
 // fs/http/crypto/child_process/sqlite modules, not `path`.
 //
-// Two lexicons: embedded virtual paths (`/$bunfs/...`, Bun's internal
-// scheme — uniform on every platform) are POSIX-shaped and must keep POSIX
-// semantics, because the win32 helpers rewrite them to `\$bunfs\...`, a
-// real-filesystem path `Bun.file` cannot read. Real directories use the
-// platform's own semantics.
+// Two lexicons: embedded virtual paths (Bun's internal scheme — `/$bunfs/...`
+// on POSIX, `B:/~BUN/...` on Windows) are POSIX-shaped and must keep POSIX
+// semantics, because the win32 helpers rewrite them to `\$bunfs\...` /
+// `B:\~BUN\...`, a real-filesystem path `Bun.file` cannot read. Real
+// directories use the platform's own semantics. A virtual base is absolute but
+// carries no leading "/", so it is *normalized*, never *resolved* — `resolve`
+// would prepend the cwd and mangle it into a real path (the Windows compiled-
+// binary dashboard 404).
 import { posix, win32 } from "node:path";
 
 import { isEmbeddedVirtualPath, sessionCookie } from "@instaanalyzer/infrastructure";
@@ -33,13 +36,34 @@ function lexiconFor(base: string): typeof posix {
 }
 
 /**
+ * The normalized static base. A virtual base (Bun's embedded scheme) is
+ * absolute but carries no leading "/", so `resolve` would prepend the cwd and
+ * mangle it into a real path `Bun.file` cannot read — `normalize` preserves
+ * it. Real directories are absolute and keep `resolve` (platform semantics).
+ */
+function staticRoot(lexical: typeof posix, base: string): string {
+  return isEmbeddedVirtualPath(base) ? lexical.normalize(base) : lexical.resolve(base);
+}
+
+/** Drop trailing separators so a base request (`/`) resolves to the base itself. */
+function trimTrailingSep(path: string, sep: string, minLength: number): string {
+  let end = path.length;
+  while (end > minLength && path[end - 1] === sep) end -= 1;
+  return path.slice(0, end);
+}
+
+/**
  * Resolve a request pathname against the static base, rejecting traversal.
  * Returns null when the target escapes the base. Exported for unit tests.
  */
 export function resolveStaticTarget(base: string, pathname: string): string | null {
   const lexical = lexiconFor(base);
-  const root = lexical.resolve(base);
-  const target = lexical.resolve(root, "." + pathname);
+  const root = staticRoot(lexical, base);
+  // Virtual bases: join + normalize (no cwd prepend), then trim the trailing
+  // separator a bare `/` would leave. Real bases: the platform's resolve.
+  const target = isEmbeddedVirtualPath(base)
+    ? trimTrailingSep(lexical.normalize(lexical.join(root, pathname)), lexical.sep, root.length)
+    : lexical.resolve(root, "." + pathname);
   if (target !== root && !target.startsWith(root + lexical.sep)) return null;
   return target;
 }
@@ -78,7 +102,7 @@ export async function serveStatic(deps: AppDependencies, request: Request): Prom
   }
 
   const lexical = lexiconFor(deps.staticDir);
-  const root = lexical.resolve(deps.staticDir);
+  const root = staticRoot(lexical, deps.staticDir);
   const target = resolveStaticTarget(deps.staticDir, pathname);
   if (target === null) {
     return errorBody(403, "FORBIDDEN", "Path not accessible");

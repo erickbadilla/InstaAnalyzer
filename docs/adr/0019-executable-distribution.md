@@ -207,3 +207,17 @@ with `IGPM_STARTUP_TRACE=1` — a serve failure is now localisable from the CI l
 `startCommand` emits per-stage trace lines (data-dir → database → session-cleanup → browser →
 static-dir *with the resolved value* → server-listen), extending the 2026-12-06 amendment's
 trace; the resolved static-dir value is the key diagnostic for the embedded-asset path.
+
+**Second defect (found via those diagnostics) — `serveStatic` resolved the virtual base with the
+cwd prepended.** The first re-run still 404'd, but the trace now showed `static-dir
+resolved=B:/~BUN/root/dist` — the virtual-root fix was working. The remaining bug was in
+`apps/api/src/static.ts`: it normalised the base with `posix.resolve(base)`. `resolve` treats a
+path as absolute **only when it starts with `/`**; the POSIX virtual root `/$bunfs/root/dist`
+does, so it was returned untouched (macOS fine), but the Windows virtual root `B:/~BUN/root/dist`
+starts with `B` — posix saw a *relative* path and prepended `process.cwd()`, producing
+`<cwd>/B:/~BUN/root/dist/index.html`. That no longer carries the `B:/~BUN/` prefix, so Bun's
+standalone-path check rejected it, `Bun.file` fell through to the real filesystem, and `/` 404'd.
+**Fix:** a virtual base is *normalized*, never *resolved* — `staticRoot()` uses `lexical.normalize`
+for virtual bases (preserves the path, no cwd) and `lexical.resolve` for real directories;
+`resolveStaticTarget` joins + normalizes the virtual target and trims the trailing separator a
+bare `/` would leave, keeping the traversal guard. Real-directory behaviour is unchanged.

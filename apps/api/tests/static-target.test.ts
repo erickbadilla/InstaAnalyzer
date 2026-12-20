@@ -8,13 +8,16 @@ import { resolveStaticTarget } from "../src/static";
 /**
  * Coverage for the static target resolution (serveStatic's traversal guard).
  *
- * The embedded virtual root (`/$bunfs/...`) is POSIX-shaped on every platform,
- * so it must be joined with POSIX semantics even on Windows — node:path's win32
- * helpers rewrite it to `\$bunfs\...`, a real-filesystem path Bun.file cannot
- * read (the Windows compiled-binary dashboard 404). These tests pin that down:
- * virtual bases stay POSIX-shaped everywhere, real directories keep the
- * platform's own semantics (the native branch is genuinely win32 on Windows
- * runners), and traversal above the base is rejected in both cases.
+ * The embedded virtual root is POSIX-shaped on every platform (`/$bunfs/...` on
+ * POSIX, `B:/~BUN/...` on Windows), so it must be joined with POSIX semantics
+ * even on Windows — node:path's win32 helpers rewrite it to `\$bunfs\...` /
+ * `B:\~BUN\...`, a real-filesystem path Bun.file cannot read. A virtual base is
+ * absolute but has no leading "/", so it is normalized, never resolved —
+ * `resolve` would prepend the cwd and mangle it (the Windows compiled-binary
+ * dashboard 404). These tests pin that down for both virtual forms: virtual
+ * bases stay POSIX-shaped everywhere, real directories keep the platform's own
+ * semantics (the native branch is genuinely win32 on Windows runners), and
+ * traversal above the base is rejected in both cases.
  */
 describe("resolveStaticTarget", () => {
   describe("embedded virtual base", () => {
@@ -31,6 +34,30 @@ describe("resolveStaticTarget", () => {
     });
 
     test("the base itself resolves to the base", () => {
+      expect(resolveStaticTarget(base, "/")).toBe(base);
+    });
+
+    test("rejects traversal above the base", () => {
+      expect(resolveStaticTarget(base, "/../secret.txt")).toBeNull();
+      expect(resolveStaticTarget(base, "/assets/../../secret.txt")).toBeNull();
+      expect(resolveStaticTarget(base, "/..")).toBeNull();
+    });
+  });
+
+  describe("Windows embedded virtual base (B:/~BUN)", () => {
+    const base = "B:/~BUN/root/dist";
+
+    test("joins a plain pathname under the base", () => {
+      expect(resolveStaticTarget(base, "/index.html")).toBe("B:/~BUN/root/dist/index.html");
+    });
+
+    test("keeps nested asset paths virtual and POSIX-shaped", () => {
+      expect(resolveStaticTarget(base, "/assets/index-abc123.js")).toBe(
+        "B:/~BUN/root/dist/assets/index-abc123.js",
+      );
+    });
+
+    test("the base itself resolves to the base (no cwd prepend)", () => {
       expect(resolveStaticTarget(base, "/")).toBe(base);
     });
 

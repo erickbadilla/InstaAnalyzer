@@ -81,7 +81,11 @@ Chromium is absent).
   from its Blob and extracts them to a cache directory; `resolveStaticDir()` returns the
   embedded dashboard's virtual directory derived from the entry names. Never pass a virtual
   path through `node:path`'s win32 helpers — they rewrite `/$bunfs/...` to `\$bunfs\...`,
-  which `Bun.file` cannot read (serveStatic joins virtual bases with POSIX semantics).
+  which `Bun.file` cannot read (serveStatic joins virtual bases with POSIX semantics). And
+  **normalise, never resolve, a virtual base**: `path.resolve` treats a path as absolute only
+  when it starts with `/`, so the Windows root `B:/~BUN/...` (no leading `/`) is seen as
+  *relative* and the cwd is prepended — mangling it into a real path that 404s (the second half
+  of the Windows dashboard fix; `staticRoot()` in `apps/api/src/static.ts`).
 - **Browser install** — `browser install` (both modes; compiled binary re-invokes itself with
   `BUN_BE_BUN=1`) downloads the pinned Playwright Chromium. It resolves the agent runtime
   parent-side (extracting the embedded payload first), then runs `node_modules/playwright/cli.js`
