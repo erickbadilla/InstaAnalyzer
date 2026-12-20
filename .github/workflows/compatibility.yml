@@ -30,16 +30,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # macOS is deliberately absent: macOS runners bill at 10× the Linux rate,
+      # and macOS executables are smoke-tested locally on every macOS commit via
+      # the pre-commit hook (scripts/smoke-mac.mjs — ADR 0019 amendment
+      # 2026-12-20). Cross-compilation of the darwin targets is still verified.
       matrix:
         include:
-          - name: macOS ARM64
-            runner: macos-14
-            target: bun-darwin-arm64
-            platform: macos-arm64
-          - name: macOS x64
-            runner: macos-13
-            target: bun-darwin-x64
-            platform: macos-x64
           - name: Linux x64
             runner: ubuntu-latest
             target: bun-linux-x64

@@ -55,20 +55,22 @@ Chromium is absent).
   images, or any image file (security review §13). On macOS the same hook also builds +
   smokes the native executable (`scripts/smoke-mac.mjs` — version/help/doctor/serve; ~16s,
   `git commit --no-verify` skips it; see ADR 0019). Native **executable smoke
-  test** jobs (Windows, Linux runners — macOS stays build-verified via cross-compilation +
-  the tag-time compatibility matrix; macOS runners bill at 10× the Linux rate) build the
+  test** jobs (Windows, Linux runners — macOS is deliberately absent from CI: runners bill
+  at 10× the Linux rate and the pre-commit hook above smoke-tests macOS executables locally;
+  ADR 0019 amendment 2026-12-20) build the
   shipped bytecode config on real runners and assert non-empty output + exit codes for
   `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP
   serving (`scripts/smoke-exe.mjs`).
 - Releases (`.github/workflows/release.yml`) publish the zips to repo releases on `v*` tag
   push (version stamped from the tag).
-- Compatibility (`.github/workflows/compatibility.yml`) — builds each platform's target on its
-  own runner and smoke-tests the binary via `scripts/smoke-exe.mjs` (asserted output + exit
+- Compatibility (`.github/workflows/compatibility.yml`) — builds the Linux and Windows targets
+  on their own runners (macOS deliberately absent — validated locally via the pre-commit hook)
+  and smoke-tests the binary via `scripts/smoke-exe.mjs` (asserted output + exit
   codes, no Bun/Node.js setup in the test step) on `v*` tag pushes and manual dispatch, plus a
   **bytecode isolation** job (dispatch or `v*` tags — no event guard): builds Windows with
   and without `--bytecode` and records which variant smokes clean. Cross-compilation of all four targets is verified;
-  runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are unverified
-  until a full run passes there.
+  runtime validation is macOS ARM64 only (manual; see ADR 0019) — the other platforms are
+  smoke-tested in CI but unverified against live browser sessions.
 - Gotcha: in a `--bytecode`-compiled binary `import.meta.url`/`import.meta.dir` point at the
   build machine's source path (a non-bytecode compiled executable virtualizes them to the
   embedded root) — never resolve assets from either. The embedded root is **platform-specific**:

@@ -168,8 +168,9 @@ executable has been exercised end-to-end on **macOS ARM64 only** (doctor, `versi
 `browser install`, empty-cache extraction, cache reuse, 100-cycle and 1,000-cycle launch/close
 runs, crash recovery, shutdown). The other three platforms are built and smoke-tested in CI —
 `.github/workflows/ci.yml` runs **native Windows and Linux runner** gates on every push and PR,
-and [.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) runs each
-platform (including macOS) on its own runner at tag time — asserting non-empty output and exit codes for
+and [.github/workflows/compatibility.yml](.github/workflows/compatibility.yml) runs the
+Linux and Windows targets on their own runners at tag time (macOS is deliberately absent —
+its executables are smoke-tested locally by the pre-commit hook) — asserting non-empty output and exit codes for
 `version`/`help`/`doctor`, the compiled co-process chain, and embedded-dashboard HTTP serving
 (`scripts/smoke-exe.mjs`, no Bun/Node.js setup in the test step). They have not been validated against live browser sessions;
 treat them as unverified until a full run passes there. **Known issue:** the Windows x64
@@ -215,8 +216,9 @@ The full gate: `bun install && bun run typecheck && bun run lint && bun test && 
   executables to the repo on `v*` tag push (`git tag v0.1.0 && git push origin v0.1.0`) — see
   [Production build](#production-build) for the artifact layout.
 - **Compatibility** ([.github/workflows/compatibility.yml](.github/workflows/compatibility.yml))
-  runs on `v*` tag pushes and manual dispatch: builds each platform's target on its own runner
-  (macOS ARM64, macOS x64, Linux x64, Windows x64) and smoke-tests the binary — `version` +
+  runs on `v*` tag pushes and manual dispatch: builds the Linux and Windows targets on their
+  own runners (macOS is deliberately absent — smoke-tested locally by the pre-commit hook)
+  and smoke-tests the binary — `version` +
   `doctor` — with no Bun or Node.js installation step in the test phase. It is a smoke test, not
   full runtime validation; see [Production build](#production-build) for what is and is not
   verified per platform.

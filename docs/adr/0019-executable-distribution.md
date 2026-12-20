@@ -221,3 +221,18 @@ standalone-path check rejected it, `Bun.file` fell through to the real filesyste
 for virtual bases (preserves the path, no cwd) and `lexical.resolve` for real directories;
 `resolveStaticTarget` joins + normalizes the virtual target and trims the trailing separator a
 bare `/` would leave, keeping the traversal guard. Real-directory behaviour is unchanged.
+
+## Amendment (2026-12-20): macOS smoke testing removed from CI
+
+**Decision.** The macOS cells (macOS ARM64 on `macos-14`, macOS x64 on `macos-13`) are removed
+from the `compatibility.yml` smoke matrix — macOS executables are no longer smoke-tested in
+GitHub CI. macOS runners bill at 10× the Linux rate, and the 2026-12-18 pre-commit gate already
+builds + smokes the host's native macOS executable on every macOS commit (~16s), so the tag-time
+CI cells were redundant coverage at the highest runner rate.
+
+**Consequence.** The CI smoke contract is now Windows/Linux only: the gating native smoke jobs
+in `ci.yml` (every push/PR) and the `compatibility.yml` tag-time matrix (Linux x64, Windows x64).
+macOS validation is local: the pre-commit executable smoke gate (every macOS commit) plus the
+manual macOS-ARM64 runtime validation (the fully runtime-validated platform). The 2026-12-18
+amendment's "all four platforms at tag time" framing is superseded. Cross-compilation of all
+four targets is unchanged — releases still ship macOS arm64 + x64 binaries.
