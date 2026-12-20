@@ -140,34 +140,81 @@ console.log(`==> Smoke test: ${binPath}`);
 
 // ---- 4. embedded dashboard over HTTP -----------------------------------------
 if (!skipServe) {
+  // The startup trace lands on stderr — enable it so a failure can be
+  // localised from the captured process output alone (CI log, no re-run).
   const proc = Bun.spawn([binPath, "start", "--no-browser", "--port", String(port)], {
     stdout: "pipe",
     stderr: "pipe",
+    env: { ...process.env, IGPM_STARTUP_TRACE: "1" },
   });
+
+  // Capture the process output incrementally (the streams close when the
+  // process exits or is killed).
+  const output = [];
+  const decoder = new TextDecoder();
+  const drain = async (stream) => {
+    if (stream === null) return;
+    const reader = stream.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value !== undefined) output.push(decoder.decode(value, { stream: true }));
+      }
+    } catch {
+      // Stream closed / process killed — the chunks captured so far are what we have.
+    }
+  };
+  const drained = Promise.all([drain(proc.stdout), drain(proc.stderr)]);
+
   try {
     const baseUrl = `http://127.0.0.1:${port}`;
     let document = null;
     let token = null;
+    // The last HTTP answer on `/` — distinguishes "the server bound but
+    // answered an error" (e.g. 404 DASHBOARD_UNAVAILABLE) from "nothing is
+    // listening" (connection refused), which the old check conflated.
+    let lastStatus = null;
+    let lastBody = "";
     const deadline = Date.now() + 60_000;
-    while (Date.now() < deadline) {
+    // Stop polling as soon as the process exits on its own — a crash before
+    // listening would otherwise look identical to "never answered" for 60s.
+    while (Date.now() < deadline && proc.exitCode === null) {
       try {
         const response = await fetch(`${baseUrl}/`, { signal: AbortSignal.timeout(2000) });
+        lastStatus = response.status;
         const body = await response.text();
+        lastBody = body.slice(0, 300);
         if (response.ok && body.trim() !== "") {
           document = body;
-          token = (response.headers.get("set-cookie") ?? "").match(/igpm_session=([0-9a-f]{64})/)?.[1];
+          token = (response.headers.get("set-cookie") ?? "").match(/igpm_session=([0-9a-f]{64})/)?.[1] ?? null;
           break;
         }
       } catch {
-        // Not listening yet — keep polling.
+        // Not listening yet — keep polling (the loop also ends on process exit).
       }
       await Bun.sleep(500);
+    }
+
+    // Once the process has exited, its streams are done — collect everything.
+    if (proc.exitCode !== null) await drained;
+    const capturedOutput = output.join("");
+
+    let failureDetail = "";
+    if (document === null) {
+      if (proc.exitCode !== null) {
+        failureDetail = `the start process exited with code ${String(proc.exitCode)} before serving ${baseUrl}\n--- process output ---\n${capturedOutput}`;
+      } else if (lastStatus !== null) {
+        failureDetail = `the server answered HTTP ${String(lastStatus)} on / (expected 200) within 60s\nbody: ${lastBody}\n--- process output ---\n${capturedOutput}`;
+      } else {
+        failureDetail = `server never answered on ${baseUrl} within 60s (connection refused — nothing listening)\n--- process output ---\n${capturedOutput}`;
+      }
     }
 
     report(
       "start — embedded dashboard served on /",
       document !== null,
-      document === null ? `server never answered on ${baseUrl} within 60s` : undefined,
+      document === null ? failureDetail : undefined,
     );
 
     if (document !== null && token !== undefined && token !== null) {
@@ -191,6 +238,7 @@ if (!skipServe) {
       Bun.sleep(5000).then(() => "timeout"),
     ]);
     if (exited === "timeout") proc.kill("SIGKILL");
+    await drained;
   }
 }
 

@@ -170,3 +170,40 @@ at tag time. `git commit --no-verify` is the escape hatch.
 **Relationship to the CI contract.** A *local, pre-commit* complement to the CI smoke jobs — it
 does not replace them. The CI contract (Windows/Linux gating; all four at tag time) is
 unchanged; browser-session validation remains macOS-ARM64-manual per the amendment above.
+
+## Amendment (2026-12-19): the Windows embedded root is `B:\~BUN\root`, not `/$bunfs/root`
+
+**Trigger.** The `v0.9.0` compatibility run: the Windows **no-bytecode** smoke failed the
+embedded-dashboard serve check ("server never answered on 127.0.0.1 within 60s") while the
+bytecode build passed the same check. The bytecode pass was a **false positive**: on the build
+machine `import.meta.dir` points at the source tree (present on the runner), so
+`resolveStaticDir()`'s source-relative candidate existed and the dashboard was served from the
+**real filesystem** — the embedded path was never exercised. Only the no-bytecode build
+(virtualized `import.meta.dir`) fell through to the embedded `/$bunfs/root/...` path, and that
+path is **not recognised on Windows**: Bun's standalone module graph matches only the
+`B:\~BUN\` / `B:/~BUN/` prefixes there (`src/options_types/lib.rs`), so
+`Bun.file("/$bunfs/root/dist/index.html")` was treated as a real path and `/` 404'd.
+
+**Decision — the embedded virtual root is platform-specific.** The 2026-12-06 amendment's
+assumption that Bun's internal scheme (`/$bunfs/...`) "is the same on every platform" is
+**wrong on Windows**. `filesystem/embedded-assets.ts` now derives the root per platform:
+`/$bunfs/root` on POSIX, `B:/~BUN/root` on Windows (the public forward-slash form — the module
+key is posix-style on Windows by design, so it joins cleanly and `Bun.file` looks it up
+directly). A virtualized `import.meta.dir` is used directly (backslashes normalised to forward
+on Windows); the `--bytecode` / non-compiled fallback is the platform root.
+`isEmbeddedVirtualPath` recognises both Windows forms, so `serveStatic` keeps POSIX join
+semantics for the virtual base.
+
+**Consequence — the shipped bytecode build was affected too.** On a user's Windows machine
+(no source tree) the bytecode build's `resolveStaticDir()` also fell through to the embedded
+path and 404'd; the CI smoke passed only because the runner had the source tree on disk. The
+fix repairs **both** build modes on Windows. (The agent payload is unaffected — it is read
+straight from the `Bun.embeddedFiles` Blob, no virtual path involved.)
+
+**Smoke-test failure diagnostics.** `scripts/smoke-exe.mjs` now captures the `start` process's
+stdout/stderr, stops polling as soon as the process exits on its own, distinguishes "connection
+refused — nothing listening" from "the server answered HTTP `<status>`", and runs the binary
+with `IGPM_STARTUP_TRACE=1` — a serve failure is now localisable from the CI log alone.
+`startCommand` emits per-stage trace lines (data-dir → database → session-cleanup → browser →
+static-dir *with the resolved value* → server-listen), extending the 2026-12-06 amendment's
+trace; the resolved static-dir value is the key diagnostic for the embedded-asset path.

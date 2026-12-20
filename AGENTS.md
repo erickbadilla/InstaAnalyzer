@@ -70,13 +70,17 @@ Chromium is absent).
   runtime validation is macOS ARM64 only (see ADR 0019) — the other platforms are unverified
   until a full run passes there.
 - Gotcha: in a `--bytecode`-compiled binary `import.meta.url`/`import.meta.dir` point at the
-  build machine's source path (a non-bytecode compiled executable virtualizes them to
-  `/$bunfs/root`) — never resolve assets from either. Embedded assets are located through
+  build machine's source path (a non-bytecode compiled executable virtualizes them to the
+  embedded root) — never resolve assets from either. The embedded root is **platform-specific**:
+  `/$bunfs/root` on POSIX, **`B:\~BUN\root` on Windows** — Bun only recognises the `B:\~BUN\` /
+  `B:/~BUN/` prefixes as embedded paths there, so a `/$bunfs/...` path is treated as a real
+  filesystem path and `Bun.file` fails (this broke the Windows dashboard serve until
+  `embedded-assets.ts` derived the root per platform). Embedded assets are located through
   `Bun.embeddedFiles` + `Bun.isStandaloneExecutable` (`packages/infrastructure/src/filesystem/
   embedded-assets.ts`): `resolveAgentRuntime()` reads the embedded tarball's bytes straight
   from its Blob and extracts them to a cache directory; `resolveStaticDir()` returns the
-  embedded dashboard's virtual directory derived from the entry names. Never pass a
-  `/$bunfs/...` path through `node:path`'s win32 helpers — they rewrite it to `\$bunfs\...`,
+  embedded dashboard's virtual directory derived from the entry names. Never pass a virtual
+  path through `node:path`'s win32 helpers — they rewrite `/$bunfs/...` to `\$bunfs\...`,
   which `Bun.file` cannot read (serveStatic joins virtual bases with POSIX semantics).
 - **Browser install** — `browser install` (both modes; compiled binary re-invokes itself with
   `BUN_BE_BUN=1`) downloads the pinned Playwright Chromium. It resolves the agent runtime

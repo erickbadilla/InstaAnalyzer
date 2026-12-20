@@ -32,14 +32,23 @@ describe("embedded assets (source checkout / test runtime)", () => {
     expect(embeddedAssetDir("dist/index.html")).toBeUndefined();
   });
 
-  test("isEmbeddedVirtualPath recognises Bun's virtual scheme only", () => {
+  test("isEmbeddedVirtualPath recognises Bun's virtual scheme on every platform", () => {
+    // POSIX.
     expect(isEmbeddedVirtualPath("/$bunfs/root")).toBe(true);
     expect(isEmbeddedVirtualPath("/$bunfs/root/dist")).toBe(true);
+    // Windows — the virtual root is `B:\~BUN\root` (canonical backslash) /
+    // `B:/~BUN/root` (public forward slash); `/$bunfs/...` is NOT an embedded
+    // path there, so both Windows forms must be recognised.
+    expect(isEmbeddedVirtualPath("B:/~BUN/root")).toBe(true);
+    expect(isEmbeddedVirtualPath("B:/~BUN/root/dist")).toBe(true);
+    expect(isEmbeddedVirtualPath("B:\\~BUN\\root")).toBe(true);
+    expect(isEmbeddedVirtualPath("B:\\~BUN\\root\\dist")).toBe(true);
+    // Real filesystem paths are not virtual.
     expect(isEmbeddedVirtualPath("/Users/someone/project")).toBe(false);
     expect(isEmbeddedVirtualPath("C:\\project\\dist")).toBe(false);
-    // A win32-mangled variant is NOT a readable virtual path — Bun.file would
-    // treat it as a real filesystem path and fail; serveStatic must never
-    // produce one (it joins virtual bases with POSIX semantics).
+    // A win32-mangled POSIX virtual path is NOT a readable virtual path —
+    // Bun.file would treat it as a real filesystem path and fail; serveStatic
+    // must never produce one (it joins virtual bases with POSIX semantics).
     expect(isEmbeddedVirtualPath("\\$bunfs\\root\\dist")).toBe(false);
   });
 });

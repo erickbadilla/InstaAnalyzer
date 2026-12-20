@@ -10,6 +10,7 @@ import { createDatabaseContext } from "../compose";
 import { cliName } from "../cli-name";
 import { createServerApp } from "../server-factory";
 import { resolveStaticDir } from "../static-dir";
+import { startupTrace } from "../startup-trace";
 import { dim, info, ok, section, warn } from "../ui";
 
 export interface StartOptions {
@@ -39,11 +40,13 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   ok("Runtime", `Bun ${Bun.version} on ${process.platform}/${process.arch}`);
 
   // 1. Data directory (0700, platform-conventional location).
+  startupTrace("start: data-dir");
   const root = resolveAppDataDir();
   const layout = await ensureAppDataLayout(root);
   ok("Data directory", root);
 
   // 2. Database + migrations.
+  startupTrace("start: database");
   const db = createDatabaseContext(layout.databasePath);
   const { applied } = db.migrate();
   ok(
@@ -61,6 +64,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // never touched. Rows are deleted BEFORE the folders, so a crash mid-cleanup
   // can only orphan files (cleaned at the next startup), never leave phantom
   // rows behind.
+  startupTrace("start: session-cleanup");
   await db.storyMedia.deleteAll();
   await db.dmMessages.deleteAll();
   await new FilesystemStoryTempStore(layout.storyTempDir).clearAllRuns();
@@ -69,6 +73,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // through a local Bun agent. The probe decides between the real adapter
   // and an unavailable stub with an actionable message. The avatar cache root
   // (design D3) is threaded so the collect run downloads profile pictures.
+  startupTrace("start: browser");
   const browser = await createBrowserSession(layout.browserProfilesDir, {
     avatarsDir: layout.avatarsDir,
   });
@@ -79,7 +84,13 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   }
 
   // 4. Composition + server.
+  startupTrace("start: static-dir");
   const staticDir = await resolveStaticDir();
+  // The resolved value is the key diagnostic for the embedded-asset path
+  // (a compiled binary on a machine without the source tree must land on the
+  // virtual `/$bunfs/...` directory — `undefined` here means the dashboard
+  // will 404 and the server, though bound, never serves `/`).
+  startupTrace(`start: static-dir resolved=${staticDir ?? "undefined"}`);
   if (!staticDir) {
     const name = cliName();
     warn(
@@ -89,6 +100,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
         : "the embedded dashboard could not be found — reinstall the app",
     );
   }
+  startupTrace(`start: server-listen port=${String(port)}`);
   const { handle } = await createServerApp(db, {
     port,
     staticDir,
@@ -96,6 +108,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
     storyTempDir: layout.storyTempDir,
     avatarsDir: layout.avatarsDir,
   });
+  startupTrace("start: server-listening");
 
   ok("Server", `http://127.0.0.1:${handle.port} ${dim("(loopback only — never on your network)")}`);
   ok("Open", handle.openUrl);
