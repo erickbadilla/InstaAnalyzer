@@ -65,8 +65,9 @@ Close Friends management (spec §13.5) is:
    (new operation type `APPLY_CLOSE_FRIENDS_SELECTION`, ADR 0013's supervised model): every
    rendered row's target is a pure function of membership — *in the list → keep; not in the
    list → remove* — and every member absent from the rendered list is added through the page's
-   add flow. One trusted action per change, read back after every change, 1–3 s randomized pace,
-   bounded at 500 changes / 5,000 members per run, hard-stop on challenge, stoppable, resumable
+   add flow. One trusted action per change, read back after every change, 150–500 ms randomized
+   pace (the 2026-12-19 amendment, below; 1–3 s before it), bounded at 500 changes / 5,000 members
+   per run, hard-stop on challenge, stoppable, resumable
    with the **complete** membership (a slice would re-remove a member — ADR 0014's correctness
    rule). An **empty list may be applied** (= remove everyone): the run reconciles against the
    complete (empty) membership and the consent states the consequence (no one is a Close
@@ -211,3 +212,17 @@ select-all, whose over-cap merge is refused with both numbers). The 5,000 cap is
 independently of the application. The security review's Close Friends pass
 (`docs/security/review.md` §11) landed in the same session. The census-gate
 fallback of point 5 was never needed.
+
+## Amendment (2026-12-19): aggressive reconciliation pace (150–500 ms)
+
+The user directed the whole-list reconciliation passes to run faster: the closeFriends pass (and
+the includeStory pass — ADR 0014's amendment) now pace their row changes at **150–500 ms
+randomized** (was 1–3 s). The post-flip read-back poll also drops 400 ms → 150 ms (the 8 s
+deadline is unchanged).
+
+What does NOT change: the randomization (the safety property — spec §16.3; only the width of the
+range changed), the per-flip read-back (no batching — the user declined it), the loop structure,
+the stop rules (a challenge hard-stops, no auto-retry), and the per-run bounds (500 changes /
+5,000 members). The per-item profile actions keep the 1–3 s pace (ADR 0013). The aggressive pace
+raises rate-limit / detection risk; the user accepted this tradeoff (the randomization keeps it
+from being a fixed script cadence, and a challenge still hard-stops the run).

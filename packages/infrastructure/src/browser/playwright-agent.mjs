@@ -2761,9 +2761,10 @@ const ACTIONS = {
   maxItemsPerRun: 500,
   /**
    * Human pacing between per-item actions, randomized within this range.
-   * 2026-11-21 (user-directed): 1–3 s, the same range as the include pass
-   * below — the randomization is the safety property (spec §16.3), not the
-   * width of the range (was 3–8 s).
+   * 2026-11-21 (user-directed): 1–3 s — the randomization is the safety
+   * property (spec §16.3), not the width of the range (was 3–8 s). The
+   * whole-list reconciliation passes (includeStory/closeFriends) run faster
+   * (150–500 ms, 2026-12-19); the per-item pace is unchanged.
    */
   delayMinMs: 1_000,
   delayMaxMs: 3_000,
@@ -2814,7 +2815,10 @@ const ACTIONS = {
   hideStoryTimeoutMs: 15_000,
   hideStoryFilterPollMs: 500,
   hideStoryFilterTimeoutMs: 8_000,
-  hideStoryStatePollMs: 400,
+  /** Post-flip read-back poll (2026-12-19: 400 → 150 — detects the flip
+   * sooner; the 8 s deadline is unchanged). Shared with the includeStory
+   * pass and the per-item hideStory read-back. */
+  hideStoryStatePollMs: 150,
   hideStoryStateTimeoutMs: 8_000,
   scrollDelayMinMs: 900,
   scrollDelayMaxMs: 2_400,
@@ -2839,14 +2843,15 @@ const ACTIONS = {
   includeStoryMaxIterations: 5_000,
   /**
    * Pacing between the pass's row changes, randomized within this range.
-   * The "Hide story from" page is a checkbox list that commits on row click;
-   * the user directed the checks may run faster, and on 2026-11-21 directed
-   * the per-item profile actions to this same 1–3 s range. It stays
-   * VARIABLE, never a fixed cadence — a constant interval is what a script
-   * looks like (spec §16.3).
+   * The "Hide story from" page is a checkbox list that commits on row click.
+   * 2026-12-19 (user-directed): 150–500 ms — an aggressive pace for the
+   * whole-list reconciliation (a ~500-follower inclusion run was ~25–35 min
+   * at 1–3 s). It stays VARIABLE, never a fixed cadence — a constant interval
+   * is what a script looks like (spec §16.3); only the width changed. The
+   * per-item profile actions keep the 1–3 s pace (ACTIONS.delayMinMs/MaxMs).
    */
-  includeStoryDelayMinMs: 1_000,
-  includeStoryDelayMaxMs: 3_000,
+  includeStoryDelayMinMs: 150,
+  includeStoryDelayMaxMs: 500,
   /**
    * Close Friends pass bounds (the closeFriends action, ADR 0015 — the
    * includeStory pass is the template; the census 2026-11-22 records the
@@ -2866,9 +2871,10 @@ const ACTIONS = {
   closeFriendsMaxPassMs: 6 * 3_600_000,
   /** Scan/search-loop bound; generous — the toggle/time bounds are the real limits. */
   closeFriendsMaxIterations: 5_000,
-  /** Pacing between changes, randomized (the include pace: 1–3 s, never fixed). */
-  closeFriendsDelayMinMs: 1_000,
-  closeFriendsDelayMaxMs: 3_000,
+  /** Pacing between changes, randomized (the include pace: 150–500 ms since
+   * 2026-12-19, never fixed). */
+  closeFriendsDelayMinMs: 150,
+  closeFriendsDelayMaxMs: 500,
   /**
    * Bounded wait for the panel's global search to settle (census: debounce
    * ~0.5 s + spinner ~1–3.5 s + row render). After the deadline the query is
@@ -2881,8 +2887,10 @@ const ACTIONS = {
   /** Bounded waits for the page to hydrate (census: rows ~2 s after domcontentloaded). */
   closeFriendsPollMs: 300,
   closeFriendsTimeoutMs: 15_000,
-  /** Bounded post-click state-flip wait (the read-back; same shape as the story pass). */
-  closeFriendsStatePollMs: 400,
+  /** Bounded post-click state-flip wait (the read-back; same shape as the
+   * story pass). 2026-12-19: 400 → 150 — detects the flip sooner; the 8 s
+   * deadline below is unchanged. */
+  closeFriendsStatePollMs: 150,
   closeFriendsStateTimeoutMs: 8_000,
   /**
    * Blocked-accounts page bounds (the block/unblock actions and the collect
@@ -4661,9 +4669,9 @@ async function runIncludeStoryPass(session, job, args) {
   const maxIterations = args.includeStoryMaxIterations ?? ACTIONS.includeStoryMaxIterations;
 
   // The include pass uses its OWN pace (the checkbox list commits on row
-  // click — the user directed these checks at 1–3 s), separate from the
-  // per-item actions'. Since 2026-11-21 both ranges are 1–3 s, but the split
-  // stays: deliberately NOT args.delayMinMs/delayMaxMs — those are the
+  // click), separate from the per-item actions'. 2026-12-19 (user-directed):
+  // 150–500 ms — an aggressive pace for the whole-list reconciliation. The
+  // split stays: deliberately NOT args.delayMinMs/delayMaxMs — those are the
   // per-item actions' override, and a generic override must not silently
   // slow (or re-tune) the include pass.
   const includePace = () =>
@@ -4696,6 +4704,13 @@ async function runIncludeStoryPass(session, job, args) {
 
   const locateRow = (username) => session.page.evaluate(HIDE_STORY_ROW, username).catch(() => null);
 
+  // Whether the in-list search filter is currently set (by this flip's
+  // locate-fallback or waitFlip's re-sort re-anchor). The filter is cleared
+  // only when one was set — an unconditional clear is wasted work at the
+  // aggressive pace (a click + Ctrl+A + Delete + a possible re-render). The
+  // leftover-filter safety net is kept: a scan must never see a stale filter.
+  let filterActive = false;
+
   // After the click, poll until the row's state reaches `target` (bounded).
   // A row the list re-sorted out of the rendered window is pinned back with
   // the search filter, exactly as hideStory's read-back does.
@@ -4714,6 +4729,7 @@ async function runIncludeStoryPass(session, job, args) {
       } else if (!reanchored) {
         reanchored = true;
         await setFilter(username);
+        filterActive = true;
       }
       if (after.state === target) break;
       if (Date.now() >= deadline) break;
@@ -4725,9 +4741,11 @@ async function runIncludeStoryPass(session, job, args) {
   // the state back (with the Done/Save fallback if it never flips). Returns
   // the before/after states and whether a click was actually performed.
   const flip = async (username, target) => {
+    filterActive = false; // per-flip: the previous flip cleared the filter
     let fresh = await locateRow(username);
     if (!fresh || !fresh.found) {
       await setFilter(username);
+      filterActive = true;
       const filterPollMs = args.hideStoryFilterPollMs ?? ACTIONS.hideStoryFilterPollMs;
       const filterDeadline = Date.now() + (args.hideStoryFilterTimeoutMs ?? ACTIONS.hideStoryFilterTimeoutMs);
       for (;;) {
@@ -4738,13 +4756,13 @@ async function runIncludeStoryPass(session, job, args) {
       }
     }
     if (!fresh || !fresh.found || fresh.state === null) {
-      await setFilter("");
+      if (filterActive) await setFilter("");
       return { before: fresh?.state ?? null, after: fresh?.state ?? null, clicked: false };
     }
     if (fresh.state === target) {
       // Settled since the scan (a re-sort, or the user's own click): no
       // change performed.
-      await setFilter("");
+      if (filterActive) await setFilter("");
       return { before: target, after: target, clicked: false };
     }
     let clicked = false;
@@ -4769,9 +4787,9 @@ async function runIncludeStoryPass(session, job, args) {
         after = await waitFlip(username, target);
       }
     }
-    // Always return to the unfiltered view before the caller re-scans: a
-    // scan must see the whole list, never a leftover filter.
-    await setFilter("");
+    // Return to the unfiltered view before the caller re-scans IF a filter
+    // was set: a scan must see the whole list, never a leftover filter.
+    if (filterActive) await setFilter("");
     return { before: fresh.state, after: after.state ?? null, clicked };
   };
 
@@ -5021,10 +5039,10 @@ async function runIncludeStoryPass(session, job, args) {
  *    list, never through the search box (that box REPLACES the list, unlike
  *    the story page's filter — the story pass's filter re-anchoring does not
  *    transfer);
- *  - one trusted click per change, paced 1–3 s randomized, with the state
- *    read back after every flip (a click never assumes success, spec
- *    §12.5); a change that does not stick is reported failed with a "verify
- *    in the open window" message.
+ *  - one trusted click per change, paced 150–500 ms randomized (2026-12-19),
+ *    with the state read back after every flip (a click never assumes
+ *    success, spec §12.5); a change that does not stick is reported failed
+ *    with a "verify in the open window" message.
  *
  * Results are emitted for the list MEMBERS only (the run's items), as in
  * includeStory. The people who are removed are not items: their flips are

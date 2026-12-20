@@ -230,10 +230,12 @@ additions:
   (`already_done` / `succeeded` / `failed` / `not_found`) — a member the page never shows resolves
   `not_found` ("verify manually"), never a silent success.
 - **The pace is fast, and still variable.** Per the user's direction, the checkbox page is
-  checked at 1–3 s randomized per change; since 2026-11-21 the per-item profile actions run at
-  the same range, so the pass simply never shares a fixed cadence with anything. The
-  randomization is the pacing's safety property — a constant interval is what a script looks
-  like (spec §16.3) — so the range stays, never a fixed tick.
+  checked at 150–500 ms randomized per change (2026-12-19; 1–3 s before then). The per-item
+  profile actions keep 1–3 s, so the pass now runs faster than them — but it never shares a
+  fixed cadence with anything: the randomization is the pacing's safety property, a constant
+  interval is what a script looks like (spec §16.3), so the range stays variable, never a fixed
+  tick. The aggressive width raises rate-limit risk; a challenge still hard-stops the run (no
+  auto-retry) and the user accepted the tradeoff (2026-12-19).
 
 The one correctness hazard of the complement shape — resuming with a _slice_ of the whitelist would
 silently re-hide the omitted members — is closed in the application layer: a resumed run always
@@ -264,8 +266,9 @@ properties, with these specifics:
   replace-members, and prepare — and re-checked in the agent's own start guard, so no caller can
   bypass it), 5,000 removals, a 6-hour pass clock, and a 5,000-iteration scan guard; a
   bound-stopped pass reports `done` with a resume hint and the unresolved counts — never a false
-  "completed". The 1–3 s randomized pace is the pass's own (the same deliberate split as the
-  inclusion pass), so it never shares a fixed cadence with the per-item actions.
+  "completed". The 150–500 ms randomized pace (2026-12-19; 1–3 s before then) is the pass's own
+  (the same deliberate split as the inclusion pass), so it never shares a fixed cadence with the
+  per-item actions.
 - **No click is ever blind, and the global search is identity-verified.** A row whose state cannot
   be read is never clicked, and a row without a readable username is never a flip target. The
   panel's search box is a *global* people search (it replaces the list with matches, unlike the

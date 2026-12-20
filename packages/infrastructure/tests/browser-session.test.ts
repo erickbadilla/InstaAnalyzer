@@ -2346,11 +2346,12 @@ if (chromiumInstalled) {
           statePoll: 100,
         },
         // Include-pass pace shrunk for the suite: production paces the
-        // checkbox page at 1–3 s per change (the agent's includeStoryDelay*).
+        // checkbox page at 150–500 ms per change (the agent's
+        // includeStoryDelay*, 2026-12-19).
         actionIncludeStory: { delayMinMs: 50, delayMaxMs: 100 },
         // The closeFriends pass waits shrunk for the suite: production uses
         // the agent's human defaults (15s ready gate, 15s search budget,
-        // 8s state poll, 1–3 s pace). The fixture's search settles in
+        // 8s state poll, 150–500 ms pace). The fixture's search settles in
         // ~400ms, so a 2s budget resolves matches quickly and bounds a
         // no-match at 2s instead of 15.
         actionCloseFriends: {

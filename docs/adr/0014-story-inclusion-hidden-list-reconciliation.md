@@ -53,11 +53,12 @@ the same "Hide story from" page, as a **whole-list reconciliation pass**:
   window is pinned back with the in-list search filter (a read gesture — the same re-anchoring the
   exclusion path uses). A row whose state cannot be read is never clicked: a blind toggle is a
   guess.
-- **A fast pace, still variable.** The pass paces its row changes at 1–3 s randomized: the page
-  is a checkbox list that commits on row click, and the user directed the checks may run faster.
-  On 2026-11-21 the user directed the per-item profile actions to the same 1–3 s range (ADR 0013
-  amendment), so the pass now shares their pace; what it never shares is a fixed cadence — the
-  randomization is the safety property (spec §16.3) — and every other stop rule is unchanged.
+- **A fast pace, still variable.** The pass paces its row changes at 150–500 ms randomized (the
+  2026-12-19 amendment, below; 1–3 s before it): the page is a checkbox list that commits on row
+  click, and the user directed the reconciliation may run faster. What it never shares is a fixed
+  cadence — the randomization is the safety property (spec §16.3) — and every other stop rule is
+  unchanged. The pass shared the per-item actions' 1–3 s pace from 2026-11-21 (ADR 0013) until
+  this amendment diverged it; the per-item actions keep 1–3 s.
 - **Honest member results.** Only the whitelist members — the run's items — receive results:
   `already_done` (read back at its target), `succeeded` (a flip confirmed by read-back),
   `failed` (an attempt was made but the state never settled, or the row renders but its state can
@@ -115,3 +116,24 @@ the same "Hide story from" page, as a **whole-list reconciliation pass**:
 - A resumed inclusion run re-reconciles the whole list up to the change bound; the bound keeps
   each pass finite, and the resume hint plus per-member results keep the user's mental model
   honest about what is and is not yet confirmed.
+
+## Amendment (2026-12-19): aggressive reconciliation pace (150–500 ms)
+
+The user directed the whole-list reconciliation passes to run faster: the includeStory pass (and
+the closeFriends pass — ADR 0015's amendment) now pace their row changes at **150–500 ms
+randomized** (was 1–3 s). A ~500-follower inclusion run of a single whitelist member (~499 flips)
+drops from ~25–35 min to ~6–7 min (~4–5× faster). The post-flip read-back poll also drops 400 ms
+→ 150 ms (the 8 s deadline is unchanged), and the include pass clears the in-list search filter
+only when one was set (the wasted per-flip clear is gone).
+
+What does NOT change: the randomization (the safety property — spec §16.3; only the width of the
+range changed, as the 2026-11-21 amendments did), the per-flip read-back (no batching — the user
+declined it), the loop structure (one flip per scan), the stop rules (a challenge hard-stops, no
+auto-retry), and the per-run bounds (500 toggles / 5,000 members). The per-item profile actions
+(hideStory/unfollow/removeFollower/block/unblock) keep the 1–3 s pace (ADR 0013) — only the
+whole-list reconciliation passes run at the aggressive pace.
+
+The aggressive pace raises rate-limit / detection risk; the user accepted this tradeoff (the
+randomization keeps it from being a fixed script cadence, and a challenge still hard-stops the
+run). The shared `hideStoryStatePollMs` change also speeds the per-item hideStory read-back
+detection (a pure win — its pace is unchanged).

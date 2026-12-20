@@ -166,9 +166,9 @@ export interface PlaywrightBrowserSessionOptions {
    * default 500 — a run stopped at the cap is resumable), `maxPassMs` the
    * pass wall clock, `maxWhitelist` the per-run member count, and
    * `delayMinMs`/`delayMaxMs` the inter-change pace (production default
-   * 1–3 s randomized — the same range as the per-item actions' pace since
-   * 2026-11-21; see the agent's `includeStoryDelay*`). Production omits this;
-   * the agent's defaults apply.
+   * 150–500 ms randomized since 2026-12-19 — an aggressive pace for the
+   * whole-list reconciliation; see the agent's `includeStoryDelay*`).
+   * Production omits this; the agent's defaults apply.
    */
   actionIncludeStory?: {
     maxToggles?: number;
