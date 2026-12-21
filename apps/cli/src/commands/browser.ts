@@ -16,8 +16,11 @@ import { fail, ok, section, warn } from "../ui";
  * is executed by the same runtime — the compiled executable re-invoked with
  * BUN_BE_BUN=1 in production, the ordinary Bun runtime in a source checkout —
  * so no external Node.js or Bun installation is required.
+ *
+ * Exported so `start` can reuse the exact same flow when it offers the
+ * inline install (change `chromium-install-prompt`, design D2).
  */
-async function installChromium(): Promise<number> {
+export async function installChromium(): Promise<number> {
   section("Browser install");
   let runtime;
   try {

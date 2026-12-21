@@ -78,8 +78,11 @@ the only place Bun is required.
 | **Bun** ≥ 1.4.5 | only for running from a source checkout — the compiled binary needs neither Bun nor Node.js | `bun --version` (source); not applicable to the binary |
 
 The app runs with Bun alone, but without Chromium it has no data path: the Browser screen
-reports an actionable install message instead of a session (ADR 0017). The compiled binary
-(release zip) needs only Chromium — no Bun, no Node.js.
+reports an actionable install message instead of a session (ADR 0017). On an interactive
+terminal, `start` notices the missing Chromium and offers to install it inline (Enter = yes)
+before the server comes up — declining, a failed install, or non-interactive stdin keeps the
+warn-and-continue behavior. The compiled binary (release zip) needs only Chromium — no Bun,
+no Node.js.
 
 ## Install, build, run
 

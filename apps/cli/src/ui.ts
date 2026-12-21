@@ -3,6 +3,8 @@
  * when stdout is a TTY and NO_COLOR is unset.
  */
 
+import { createInterface } from "node:readline";
+
 const useColor = process.stdout.isTTY === true && process.env.NO_COLOR === undefined;
 
 function paint(code: number) {
@@ -42,4 +44,45 @@ export function kv(pairs: Array<[string, string]>): void {
   for (const [key, value] of pairs) {
     console.log(`  ${key.padEnd(width)}  ${value}`);
   }
+}
+
+export interface ConfirmStreams {
+  /** Stream to read the answer from. Default: `process.stdin`. */
+  input?: NodeJS.ReadableStream;
+  /** Stream to write the question to. Default: `process.stdout`. */
+  output?: NodeJS.WritableStream;
+}
+
+/**
+ * One-shot yes/no prompt (readline, no dependencies): empty input takes
+ * `defaultValue`; `y`/`yes` (any case) is true; anything else is false.
+ * The caller gates on `process.stdin.isTTY` — non-interactive stdin (tests,
+ * CI, pipes) never reaches the prompt, so nothing can hang.
+ */
+export function confirm(
+  question: string,
+  defaultValue = true,
+  streams: ConfirmStreams = {},
+): Promise<boolean> {
+  const rl = createInterface({
+    input: streams.input ?? process.stdin,
+    output: streams.output ?? process.stdout,
+  });
+  const hint = defaultValue ? "Y/n" : "y/N";
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      rl.close();
+      resolve(value);
+    };
+    rl.question(`${question} (${hint}) `, (answer) => {
+      const trimmed = answer.trim().toLowerCase();
+      if (trimmed === "") finish(defaultValue);
+      else finish(trimmed === "y" || trimmed === "yes");
+    });
+    // Input ended before an answer (EOF): treat it like empty input.
+    rl.on("close", () => finish(defaultValue));
+  });
 }

@@ -727,6 +727,7 @@ export async function createBrowserSession(
       "Browser automation is unavailable — the browser agent could not start. " +
         "Restart the app; if this persists, check that the browser runtime is installed." +
         (probeError ? ` Last attempt: ${probeError}` : ""),
+      "agent-unavailable",
     );
   }
   if (!probe.chromium.installed) {
@@ -734,6 +735,7 @@ export async function createBrowserSession(
     return new UnavailableBrowserSession(
       "Chromium is not installed for this Playwright version. Run `browser install` " +
         "(or `bun browser install` in a source checkout) and restart.",
+      "chromium-missing",
     );
   }
   await session.dispose(); // Do not idle the agent; it re-spawns on first session start.

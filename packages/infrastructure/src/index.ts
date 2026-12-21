@@ -21,7 +21,10 @@ export type { DatabaseContext } from "./database";
 export { LocalSessionGuard, sessionCookie } from "./security/local-auth";
 export type { LocalAuthConfig } from "./security/local-auth";
 
-export { UnavailableBrowserSession } from "./browser/unavailable-session";
+export {
+  UnavailableBrowserSession,
+  type UnavailableBrowserSessionKind,
+} from "./browser/unavailable-session";
 export { SupervisedBrowserManagement } from "./browser/supervised-management";
 export {
   PlaywrightBrowserSession,

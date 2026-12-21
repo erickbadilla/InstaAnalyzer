@@ -4,6 +4,7 @@ import {
   FilesystemStoryTempStore,
   PlaywrightBrowserSession,
   resolveAppDataDir,
+  UnavailableBrowserSession,
 } from "@instaanalyzer/infrastructure";
 
 import { createDatabaseContext } from "../compose";
@@ -11,7 +12,8 @@ import { cliName } from "../cli-name";
 import { createServerApp } from "../server-factory";
 import { resolveStaticDir } from "../static-dir";
 import { startupTrace } from "../startup-trace";
-import { dim, info, ok, section, warn } from "../ui";
+import { confirm, dim, info, ok, section, warn } from "../ui";
+import { installChromium } from "./browser";
 
 export interface StartOptions {
   /** Port to bind (127.0.0.1 only, always). Default: 4321 or IGPM_PORT. */
@@ -73,10 +75,33 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
   // through a local Bun agent. The probe decides between the real adapter
   // and an unavailable stub with an actionable message. The avatar cache root
   // (design D3) is threaded so the collect run downloads profile pictures.
+  // When the stub says Chromium is simply missing and stdin is interactive,
+  // offer the install inline (change `chromium-install-prompt`, design D4):
+  // accept → install + fresh probe; decline, install failure, or non-TTY
+  // stdin → the warn-and-continue path below, unchanged. `--no-browser` does
+  // not suppress the prompt — it only skips opening the dashboard URL.
   startupTrace("start: browser");
-  const browser = await createBrowserSession(layout.browserProfilesDir, {
+  let browser = await createBrowserSession(layout.browserProfilesDir, {
     avatarsDir: layout.avatarsDir,
   });
+  if (
+    browser instanceof UnavailableBrowserSession &&
+    browser.kind === "chromium-missing" &&
+    process.stdin.isTTY === true
+  ) {
+    startupTrace("start: chromium-install-prompt");
+    const accepted = await confirm("  Chromium is not installed — install it now?", true);
+    if (accepted) {
+      startupTrace("start: chromium-install");
+      const code = await installChromium();
+      if (code === 0) {
+        // Fresh probe — never assume the install fixed it (no assumed success).
+        browser = await createBrowserSession(layout.browserProfilesDir, {
+          avatarsDir: layout.avatarsDir,
+        });
+      }
+    }
+  }
   if (browser instanceof PlaywrightBrowserSession) {
     ok("Browser automation", "ready — start sessions from the dashboard (visible Chromium)");
   } else {

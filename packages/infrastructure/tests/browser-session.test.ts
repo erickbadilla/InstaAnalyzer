@@ -139,11 +139,43 @@ describe("createBrowserSession", () => {
       const result = await createBrowserSession(root, { executable: "/definitely/not/node" });
       expect(result).toBeInstanceOf(UnavailableBrowserSession);
       if (result instanceof UnavailableBrowserSession) {
+        // The probe never ran — installing Chromium would not help.
+        expect(result.kind).toBe("agent-unavailable");
         expect(result.message).toContain("browser agent could not start");
       }
       await result.dispose();
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reports chromium-missing when the probe finds no Chromium", async () => {
+    // The broker passes process.env to the agent, and the agent's probe uses
+    // Playwright's chromium.executablePath() — pointing PLAYWRIGHT_BROWSERS_PATH
+    // at an empty dir makes the probe report Chromium absent (hermetic: no
+    // download, no network).
+    const root = await mkdtemp(join(tmpdir(), "igpm-browser-factory-"));
+    const emptyBrowsers = await mkdtemp(join(tmpdir(), "igpm-browser-empty-"));
+    const previousBrowsersPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+    process.env.PLAYWRIGHT_BROWSERS_PATH = emptyBrowsers;
+    try {
+      const result = await createBrowserSession(root);
+      expect(result).toBeInstanceOf(UnavailableBrowserSession);
+      if (result instanceof UnavailableBrowserSession) {
+        // The agent runs fine — only the browser is missing, so the CLI can
+        // offer the install.
+        expect(result.kind).toBe("chromium-missing");
+        expect(result.message).toContain("browser install");
+      }
+      await result.dispose();
+    } finally {
+      if (previousBrowsersPath === undefined) {
+        delete process.env.PLAYWRIGHT_BROWSERS_PATH;
+      } else {
+        process.env.PLAYWRIGHT_BROWSERS_PATH = previousBrowsersPath;
+      }
+      await rm(root, { recursive: true, force: true });
+      await rm(emptyBrowsers, { recursive: true, force: true });
     }
   });
 

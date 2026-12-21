@@ -22,32 +22,38 @@ const DEFAULT_MESSAGE =
   "Browser sessions are not enabled in this build yet; import-based workflows work without one";
 
 /**
+ * Why the real adapter could not be created — structured so the CLI can
+ * distinguish "offer the Chromium install" (`chromium-missing`) from
+ * "installing won't help" (`agent-unavailable`) without parsing messages.
+ */
+export type UnavailableBrowserSessionKind = "chromium-missing" | "agent-unavailable";
+
+/**
  * Fallback adapter used when the Playwright runtime (Bun + Chromium) is
  * not available on this machine. The API contract stays stable: every
  * method reports a clear, non-sensitive state, and the UI offers the
  * import-based workflow instead of pretending a session exists.
  */
 export class UnavailableBrowserSession implements BrowserSessionPort, BrowserProfileStore {
-  constructor(private readonly reason: string = DEFAULT_MESSAGE) {}
-
-  /** Why the real adapter could not be created (surfaced by `start`/`doctor`). */
-  get message(): string {
-    return this.reason;
-  }
+  constructor(
+    /** Why the real adapter could not be created (surfaced by `start`/`doctor`). */
+    readonly message: string = DEFAULT_MESSAGE,
+    readonly kind: UnavailableBrowserSessionKind = "agent-unavailable",
+  ) {}
 
   async launch(accountId: string): Promise<BrowserSessionState> {
     void accountId; // Accepted for interface conformance; the stub holds no session.
-    return { phase: "error", message: this.reason, loggedIn: null };
+    return { phase: "error", message: this.message, loggedIn: null };
   }
 
   async close(accountId: string): Promise<BrowserSessionState> {
     void accountId;
-    return { phase: "closed", message: this.reason, loggedIn: null };
+    return { phase: "closed", message: this.message, loggedIn: null };
   }
 
   async inspect(accountId: string): Promise<BrowserSessionState> {
     void accountId;
-    return { phase: "closed", message: this.reason, loggedIn: null };
+    return { phase: "closed", message: this.message, loggedIn: null };
   }
 
   async collectRelationships(
@@ -58,7 +64,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
     void _options;
     return {
       state: "error",
-      message: this.reason,
+      message: this.message,
       fresh: false,
       startedAt: null,
       jobId: null,
@@ -74,7 +80,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
     void accountId;
     return {
       state: "error",
-      message: this.reason,
+      message: this.message,
       fresh: false,
       startedAt: null,
       jobId: null,
@@ -101,7 +107,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
     void options;
     return {
       state: "error",
-      message: this.reason,
+      message: this.message,
       startedAt: null,
       runId: null,
       total: null,
@@ -114,7 +120,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
     void accountId;
     return {
       state: "error",
-      message: this.reason,
+      message: this.message,
       startedAt: null,
       runId: null,
       total: null,
@@ -127,7 +133,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
     void accountId;
     return {
       state: "error",
-      message: this.reason,
+      message: this.message,
       startedAt: null,
       runId: null,
       total: null,
@@ -145,7 +151,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       abortedCount: 0,
       restricted: false,
       items: [],
-      message: this.reason,
+      message: this.message,
     };
   }
 
@@ -159,7 +165,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       hits: [],
       source: "none",
       restricted: false,
-      message: this.reason,
+      message: this.message,
     };
   }
 
@@ -173,7 +179,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       threads: [],
       source: "none",
       restricted: false,
-      message: this.reason,
+      message: this.message,
     };
   }
 
@@ -186,7 +192,7 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
       abortedCount: 0,
       restricted: false,
       messages: [],
-      message: this.reason,
+      message: this.message,
     };
   }
 
