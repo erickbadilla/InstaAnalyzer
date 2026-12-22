@@ -5,8 +5,10 @@ import type {
   DmMessageRepository,
   ImportRecordRepository,
   OperationRepository,
+  PairedDeviceRepository,
   PrivacyListRepository,
   ProfileRepository,
+  PushSubscriptionRepository,
   SettingsRepository,
   SnapshotRepository,
   StoryMediaRepository,
@@ -19,8 +21,10 @@ import { SqliteAccountRepository } from "./account-repo";
 import { SqliteDmMessageRepository } from "./dm-message-repo";
 import { SqliteImportRecordRepository } from "./import-record-repo";
 import { SqliteOperationRepository } from "./operation-repo";
+import { SqlitePairedDeviceRepository } from "./paired-device-repo";
 import { SqlitePrivacyListRepository } from "./privacy-list-repo";
 import { SqliteProfileRepository } from "./profile-repo";
+import { SqlitePushSubscriptionRepository } from "./push-subscription-repo";
 import { SqliteSettingsRepository } from "./settings-repo";
 import { SqliteSnapshotRepository } from "./snapshot-repo";
 import { SqliteStoryMediaRepository } from "./story-media-repo";
@@ -38,6 +42,10 @@ export interface DatabaseContext {
   readonly settings: SettingsRepository;
   readonly storyMedia: StoryMediaRepository;
   readonly dmMessages: DmMessageRepository;
+  /** Paired device credentials for remote access (design D3). */
+  readonly pairedDevices: PairedDeviceRepository;
+  /** Web Push subscriptions for paired devices (design D6). */
+  readonly pushSubscriptions: PushSubscriptionRepository;
   /** Applies all pending migrations; idempotent. */
   migrate(): { applied: number };
   schemaVersion(): number;
@@ -64,6 +72,8 @@ export function createDatabaseContext(path: string): DatabaseContext {
     settings: new SqliteSettingsRepository(db),
     storyMedia: new SqliteStoryMediaRepository(db),
     dmMessages: new SqliteDmMessageRepository(db),
+    pairedDevices: new SqlitePairedDeviceRepository(db),
+    pushSubscriptions: new SqlitePushSubscriptionRepository(db),
     migrate: () => migrate(db),
     schemaVersion: () => currentSchemaVersion(db),
     close: () => closeDatabase(db),
@@ -75,8 +85,10 @@ export { SqliteAccountRepository } from "./account-repo";
 export { SqliteDmMessageRepository } from "./dm-message-repo";
 export { SqliteImportRecordRepository } from "./import-record-repo";
 export { SqliteOperationRepository } from "./operation-repo";
+export { SqlitePairedDeviceRepository } from "./paired-device-repo";
 export { SqlitePrivacyListRepository } from "./privacy-list-repo";
 export { SqliteProfileRepository } from "./profile-repo";
+export { SqlitePushSubscriptionRepository } from "./push-subscription-repo";
 export { SqliteSettingsRepository } from "./settings-repo";
 export { SqliteSnapshotRepository } from "./snapshot-repo";
 export { SqliteStoryMediaRepository } from "./story-media-repo";

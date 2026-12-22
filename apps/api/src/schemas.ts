@@ -717,6 +717,89 @@ export const dmReadingResultSchema = t.Object({
 });
 export type DmReadingResultDto = Static<typeof dmReadingResultSchema>;
 
+// ---------------------------------------------------------------------------
+// Remote access (spec `remote-access`)
+// ---------------------------------------------------------------------------
+
+/** A paired device (design D3). The credential hash never leaves the repo. */
+export const pairedDeviceSchema = t.Object({
+  id: t.String(),
+  label: t.String(),
+  createdAt: t.String(),
+  lastSeenAt: t.Union([t.String(), t.Null()]),
+  revokedAt: t.Union([t.String(), t.Null()]),
+});
+export type PairedDeviceDto = Static<typeof pairedDeviceSchema>;
+
+/** A one-time pairing session: the short token + its expiry (design D4). */
+export const pairingSessionSchema = t.Object({
+  token: t.String(),
+  expiresAt: t.String(),
+});
+export type PairingSessionDto = Static<typeof pairingSessionSchema>;
+
+/** The claim result: the paired device + the plaintext credential, shown once. */
+export const pairingClaimResultSchema = t.Object({
+  device: pairedDeviceSchema,
+  credential: t.String(),
+});
+export type PairingClaimResultDto = Static<typeof pairingClaimResultSchema>;
+
+/** The paired-device list (spec: list with last-seen time). */
+export const pairedDeviceListSchema = t.Object({
+  devices: t.Array(pairedDeviceSchema),
+});
+export type PairedDeviceListDto = Static<typeof pairedDeviceListSchema>;
+
+/** The revoke result: whether a credential was actually invalidated. */
+export const revokeResultSchema = t.Object({
+  revoked: t.Boolean(),
+});
+export type RevokeResultDto = Static<typeof revokeResultSchema>;
+
+/** Live Tailscale detection (design D2): the state the wizard renders. */
+export const tailscaleStatusSchema = t.Object({
+  state: t.UnionEnum(["not_installed", "not_running", "needs_login", "connected"]),
+  hostname: t.Union([t.String(), t.Null()]),
+  addresses: t.Array(t.String()),
+  message: t.Union([t.String(), t.Null()]),
+});
+export type TailscaleStatusDto = Static<typeof tailscaleStatusSchema>;
+
+/**
+ * The remote-access status (design D1/D2): the persisted enabled state +
+ * live Tailscale detection + whether `tailscale serve` is actually proxying.
+ */
+export const remoteAccessStatusSchema = t.Object({
+  enabled: t.Boolean(),
+  tailscale: tailscaleStatusSchema,
+  hostname: t.Union([t.String(), t.Null()]),
+  serving: t.Boolean(),
+});
+export type RemoteAccessStatusDto = Static<typeof remoteAccessStatusSchema>;
+
+/**
+ * The VAPID public key (design D6): the PWA embeds it to subscribe (the
+ * browser's PushManager needs it). The PUBLIC key is the only key material
+ * that leaves the host — the private key signs push requests server-side only.
+ */
+export const vapidPublicKeySchema = t.Object({
+  publicKey: t.String(),
+});
+export type VapidPublicKeyDto = Static<typeof vapidPublicKeySchema>;
+
+/** The subscribe result: the stored subscription's id (keys are never echoed). */
+export const pushSubscribeResultSchema = t.Object({
+  id: t.String(),
+});
+export type PushSubscribeResultDto = Static<typeof pushSubscribeResultSchema>;
+
+/** The unsubscribe result: whether a subscription was actually removed. */
+export const pushUnsubscribeResultSchema = t.Object({
+  removed: t.Boolean(),
+});
+export type PushUnsubscribeResultDto = Static<typeof pushUnsubscribeResultSchema>;
+
 /** Generic error envelope for every non-2xx response. */
 export const errorSchema = t.Object({
   error: t.Object({

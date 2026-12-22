@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 
-import { ApiError, getSessionToken } from "../lib/api";
+import { ApiError, apiAuthParam } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import {
   useAccounts,
@@ -52,13 +52,14 @@ import {
 
 /**
  * The temp-media file URL for one message's `xma` preview thumbnail. The
- * `<img>` source cannot set headers, so the session token rides the query
- * string (the security plugin accepts it there for GET requests). Mirrors the
+ * `<img>` source cannot set headers, so the device's auth credential rides the
+ * query string (the security plugin accepts the session token there for GET
+ * requests, and a paired device credential for reads — design D7). Mirrors the
  * story-viewer's file URL.
  */
 function fileUrl(id: string): string {
-  const token = getSessionToken();
-  const query = token !== null ? `?token=${encodeURIComponent(token)}` : "";
+  const param = apiAuthParam();
+  const query = param !== null ? `?${param}` : "";
   return `/api/dm-messages/${id}/file${query}`;
 }
 

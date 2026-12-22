@@ -18,6 +18,9 @@ export const es: Record<MsgKey, string> = {
   "nav.accounts": "Cuentas",
   "nav.browser": "Navegador",
   "nav.settings": "Ajustes",
+  "nav.primary": "Navegación principal",
+  "nav.more": "Más",
+  "nav.moreMenu": "Más secciones",
 
   // Session gate
   "gate.title": "Sesión requerida",
@@ -26,6 +29,11 @@ export const es: Record<MsgKey, string> = {
   "gate.hint":
     "Tu navegador abrirá el panel con el token. Las credenciales de Instagram nunca entran en esta herramienta.",
   "gate.tryAgain": "Lo abrí — recargar",
+  "gate.revokedTitle": "Acceso revocado",
+  "gate.revokedBody":
+    "El host revocó el acceso de este dispositivo. Escanea un nuevo código de emparejamiento para reconectarte.",
+  "gate.revokedHint":
+    "El host puede volver a emparejar este dispositivo desde la pantalla de Acceso remoto.",
 
   // Common
   "common.loading": "Cargando…",
@@ -520,6 +528,80 @@ export const es: Record<MsgKey, string> = {
   "movement.emptyLost.follower": "Sin seguidores perdidos desde la última revisión",
   "movement.emptyLost.following": "Sin seguidos perdidos desde la última revisión",
   "movement.empty": "Sin movimiento desde la última revisión",
+
+  // Remote access (spec `remote-access`)
+  "nav.remoteAccess": "Acceso remoto",
+  "remote.title": "Acceso remoto",
+  "remote.intro":
+    "Alcanza este panel desde tus propios dispositivos a través de una tailnet privada de Tailscale. La app sigue vinculada a 127.0.0.1 — Tailscale proxyea el endpoint HTTPS de la tailnet hacia ella.",
+  "remote.status.on": "El acceso remoto está activo",
+  "remote.status.off": "El acceso remoto está desactivado",
+  "remote.tailnetUrl": "URL de la tailnet",
+  "remote.serving": "Sirviendo",
+  "remote.notServing": "No sirviendo",
+  "remote.enable": "Activar acceso remoto",
+  "remote.disable": "Desactivar acceso remoto",
+  "remote.exposureNote":
+    "Cualquier dispositivo de tu tailnet puede alcanzar esta URL. Las credenciales de dispositivos emparejados siguen protegiendo la API; las ACL de la tailnet son tu responsabilidad.",
+  "remote.checkAgain": "Volver a comprobar",
+  "remote.tailscale.not_installed": "No instalado",
+  "remote.tailscale.not_running": "No en ejecución",
+  "remote.tailscale.needs_login": "Requiere inicio de sesión",
+  "remote.tailscale.connected": "Conectado",
+  "remote.wizard.notInstalled.title": "Tailscale no encontrado",
+  "remote.wizard.notInstalled.body":
+    "El acceso remoto necesita Tailscale. Instálalo desde el sitio oficial y vuelve aquí.",
+  "remote.wizard.notInstalled.action": "Descargar Tailscale",
+  "remote.wizard.notRunning.title": "Tailscale no está en ejecución",
+  "remote.wizard.notRunning.body": "Inicia Tailscale en esta máquina y vuelve aquí.",
+  "remote.wizard.needsLogin.title": "Inicia sesión en Tailscale",
+  "remote.wizard.needsLogin.body":
+    "Inicia sesión a través del flujo oficial de Tailscale. Esta app nunca te pide tus credenciales de Tailscale.",
+  "remote.wizard.needsLogin.action": "Abrir Tailscale",
+  "remote.wizard.connected.title": "Tailscale está conectado",
+  "remote.wizard.connected.body":
+    "Activa el acceso remoto para exponer el panel a tu tailnet mediante HTTPS.",
+  "remote.wizard.magicdns":
+    "MagicDNS está desactivado, así que no hay nombre de host de tailnet. Actívalo en la consola de administración de Tailscale para obtener un nombre de host con certificado de confianza.",
+  "remote.pair.title": "Emparejar un dispositivo",
+  "remote.pair.intro":
+    "Escanea este código QR con tu teléfono para emparejarlo. El código es de un solo uso y caduca pronto.",
+  "remote.pair.label": "Nombre del dispositivo",
+  "remote.pair.labelPlaceholder": "p. ej. iPhone",
+  "remote.pair.generate": "Generar código de emparejamiento",
+  "remote.pair.scanHint": "Escanea con la cámara de tu teléfono",
+  "remote.pair.typedCode": "O escribe este código en tu teléfono",
+  "remote.pair.expiresIn": "Caduca en {time}",
+  "remote.pair.expired": "Este código ha caducado. Genera uno nuevo.",
+  "remote.pair.noHostname":
+    "Se necesita un nombre de host de tailnet para construir el enlace de emparejamiento. Activa MagicDNS primero.",
+  // Phone-side pairing claim (design D5): the device that scanned the QR.
+  "pair.title": "Emparejando este dispositivo…",
+  "pair.failedTitle": "Emparejamiento fallido",
+  "pair.failedHint":
+    "Pide al host que genere un nuevo código de emparejamiento y escanéalo de nuevo.",
+  "pair.failedGeneric":
+    "No se pudo contactar al host. Revisa tu conexión e inténtalo de nuevo.",
+  "remote.devices.title": "Dispositivos emparejados",
+  "remote.devices.empty": "Aún no hay dispositivos emparejados.",
+  "remote.devices.lastSeen": "Visto por última vez {when}",
+  "remote.devices.neverSeen": "Nunca usado",
+  "remote.devices.revoked": "Revocado",
+  "remote.devices.revoke": "Revocar",
+  "remote.devices.revokeConfirm":
+    "¿Revocar la credencial de este dispositivo? Ya no podrá alcanzar el panel.",
+
+  // Notificaciones (Web Push del dispositivo emparejado; diseño D6)
+  "remote.notifications.title": "Notificaciones en este dispositivo",
+  "remote.notifications.intro":
+    "Recibe una notificación cuando una operación termine, o cuando Instagram pause una ejecución y necesites reanudarla. Las notificaciones llevan solo conteos — nunca nombres de usuario ni texto de mensajes.",
+  "remote.notifications.enable": "Activar notificaciones",
+  "remote.notifications.disable": "Desactivar notificaciones",
+  "remote.notifications.on": "Las notificaciones están activas en este dispositivo",
+  "remote.notifications.off": "Las notificaciones están desactivadas",
+  "remote.notifications.denied":
+    "Las notificaciones están bloqueadas en los ajustes del sitio de este navegador. Permite las notificaciones para este sitio e inténtalo de nuevo.",
+  "remote.notifications.unsupported": "Este navegador no admite notificaciones push.",
 
   // Settings
   "set.title": "Ajustes",

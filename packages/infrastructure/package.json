@@ -14,9 +14,11 @@
     "@instaanalyzer/application": "0.9.0",
     "@instaanalyzer/domain": "0.9.0",
     "@instaanalyzer/shared": "0.9.0",
-    "playwright": "1.65.0"
+    "playwright": "1.65.0",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5"
+    "@types/bun": "1.4.5",
+    "@types/web-push": "^3.6.4"
   }
 }

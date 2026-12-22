@@ -31,7 +31,10 @@ import {
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  PairingUseCase,
   PrepareOperationUseCase,
+  PushSubscriptionUseCase,
+  RemoteAccessUseCase,
   ReplacePrivacyListMembersUseCase,
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
@@ -47,6 +50,10 @@ import {
   type StoryViewItemResult,
   type StoryViewOptions,
   type StoryViewRunResult,
+  type TailscaleClient,
+  type TailscaleServeResult,
+  type TailscaleState,
+  type TailscaleStatus,
 } from "@instaanalyzer/application";
 import { createDmMessage, createStoryMedia } from "@instaanalyzer/domain";
 import { generateId } from "@instaanalyzer/shared";
@@ -54,6 +61,7 @@ import { generateId } from "@instaanalyzer/shared";
 import { createApp, type App, type AppDependencies } from "@instaanalyzer/api";
 import {
   createDatabaseContext,
+  DEVICE_CREDENTIAL_HEADER,
   FilesystemStoryTempStore,
   LocalSessionGuard,
   SupervisedBrowserManagement,
@@ -67,6 +75,43 @@ import {
 
 const TOKEN = "test-token-123";
 const BASE = "http://127.0.0.1:4321";
+/** A tailnet hostname for the remote-access security tests (design D7). */
+const TAILNET_HOST = "my-host.tailnet-name.ts.net";
+
+/**
+ * A configurable fake Tailscale client for the remote-access lifecycle tests
+ * (design D2). Simulates the CLI without a real Tailscale: the detected state
+ * and the serve results are injectable, so tests drive the enable/disable
+ * branches hermetically.
+ */
+class FakeTailscale implements TailscaleClient {
+  state: TailscaleState = "not_installed";
+  hostname: string | null = null;
+  /** Whether the serve actions succeed (default: yes). */
+  serveOk = true;
+  /** The ports `enableServe` was called with, in order. */
+  readonly enabledPorts: number[] = [];
+
+  async detect(): Promise<TailscaleStatus> {
+    const connected = this.state === "connected";
+    return {
+      state: this.state,
+      hostname: connected ? this.hostname : null,
+      addresses: connected ? ["100.64.0.1"] : [],
+      message: connected ? null : `Tailscale is ${this.state}.`,
+    };
+  }
+  async enableServe(port: number): Promise<TailscaleServeResult> {
+    this.enabledPorts.push(port);
+    return this.serveOk ? { ok: true, message: null } : { ok: false, message: "serve failed" };
+  }
+  async verifyServe(): Promise<TailscaleServeResult> {
+    return this.serveOk ? { ok: true, message: null } : { ok: false, message: "not serving" };
+  }
+  async resetServe(): Promise<TailscaleServeResult> {
+    return { ok: true, message: null };
+  }
+}
 
 /** Standard people; profile ids are `ig:<pk>` (the pk-stable identity). */
 const PEOPLE = {
@@ -105,6 +150,9 @@ const testDeps = new WeakMap<App, AppDependencies>();
 
 async function makeApp(overrides: Partial<AppDependencies> = {}) {
   const db = createDatabaseContext(":memory:");
+  // A fake Tailscale client for the remote-access lifecycle (design D2):
+  // hermetic — tests configure its state to drive enable/disable branches.
+  const tailscale = new FakeTailscale();
   // Resolve the browser first so `collectFromBrowser` sees the same adapter
   // a test injects via `overrides.browser`.
   const browser = overrides.browser ?? new UnavailableBrowserSession();
@@ -228,11 +276,23 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     dmReading,
     dmMessages: db.dmMessages,
     folderPicker: new FakeFolderPicker({ path: "/picked/folder" }),
+    // Remote access (spec `remote-access`): device pairing.
+    pairing: new PairingUseCase(db.pairedDevices),
+    // Remote-access lifecycle (design D1/D2): a fake Tailscale client so the
+    // enable/disable branches are hermetic (no real Tailscale in tests).
+    remoteAccess: new RemoteAccessUseCase(tailscale, db.settings, 4321),
+    // Web Push (design D6): a deterministic fake key generator (hermetic —
+    // no real VAPID key generation in tests).
+    push: new PushSubscriptionUseCase(
+      db.settings,
+      db.pushSubscriptions,
+      () => ({ publicKey: "test-vapid-public-key", privateKey: "test-vapid-private-key" }),
+    ),
     ...overrides,
   };
   const app = createApp(deps);
   testDeps.set(app, deps);
-  return { app, deps };
+  return { app, deps, tailscale };
 }
 
 interface RequestOpts {
@@ -494,11 +554,12 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 11 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 13 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link (ADR 0025),
-    // DM emoji reactions (ADR 0025), DM voice audio (ADR 0025).
-    expect(body.schemaVersion).toBe(11);
+    // DM emoji reactions (ADR 0025), DM voice audio (ADR 0025), paired devices +
+    // push subscriptions (remote access, spec `remote-access`).
+    expect(body.schemaVersion).toBe(13);
     expect(typeof body.time).toBe("string");
   });
 
@@ -511,6 +572,141 @@ describe("API security", () => {
     expect(typeof errorOf(body).message).toBe("string");
     expect("stack" in body).toBe(false);
     expect("cause" in body.error).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// API security: remote access (spec `remote-access`; design D7). The app's
+// listener stays 127.0.0.1; the tailnet hostname is allowlisted and a paired
+// device credential is an additional authorization. Loopback behavior is
+// unchanged when remote access is off.
+// ---------------------------------------------------------------------------
+
+describe("API security: remote access", () => {
+  /** Enables remote access on the guard and wires the device verifier. */
+  async function enableRemoteAccess(app: App, deps: AppDependencies) {
+    deps.guard.setRemoteHostnames([TAILNET_HOST]);
+    deps.guard.setDeviceVerifier((cred) => deps.pairing.verifyDevice(cred));
+  }
+
+  /** Pairs a device through the app and returns its credential. */
+  async function pairDevice(app: App): Promise<{ deviceId: string; credential: string }> {
+    const session = await request(app, "POST", "/api/pairing/session", {
+      json: { label: "Phone" },
+    });
+    const { token } = await readJson(session);
+    // Claim is exempt from the token gate (the phone has no session token).
+    const claim = await request(app, "POST", "/api/pairing/claim", {
+      token: "no",
+      json: { token },
+    });
+    expect(claim.status).toBe(200);
+    const { device, credential } = await readJson(claim);
+    return { deviceId: device.id, credential };
+  }
+
+  test("a tailnet Host + https origin is accepted when remote access is on", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(app, deps);
+    const response = await request(app, "POST", "/api/accounts", {
+      host: TAILNET_HOST,
+      origin: `https://${TAILNET_HOST}`,
+      json: { displayName: "Remote" },
+    });
+    // Not 403: the tailnet host/origin passed validation; the token authorizes.
+    expect(response.status).toBe(201);
+  });
+
+  test("a tailnet Host is rejected when remote access is off", async () => {
+    const { app } = await makeApp();
+    // No setRemoteHostnames → remote access off → the tailnet host is not
+    // allowlisted (DNS-rebinding defense intact).
+    const response = await request(app, "POST", "/api/accounts", {
+      host: TAILNET_HOST,
+      origin: `https://${TAILNET_HOST}`,
+      json: { displayName: "Remote" },
+    });
+    expect(response.status).toBe(403);
+    expect(errorOf(await readJson(response)).code).toBe("FORBIDDEN_HOST");
+  });
+
+  test("a device credential authorizes a mutation without the session token", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(app, deps);
+    const { credential } = await pairDevice(app);
+
+    const response = await request(app, "POST", "/api/accounts", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: { displayName: "Remote" },
+    });
+    expect(response.status).toBe(201);
+    // The session cookie is NEVER leaked to a device-authorized request — the
+    // device must not receive the host's startup token.
+    expect(response.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("a revoked device credential is refused", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(app, deps);
+    const { deviceId, credential } = await pairDevice(app);
+
+    // Revoke the device (with a session token).
+    const revoke = await request(app, "DELETE", `/api/paired-devices/${deviceId}`);
+    expect(revoke.status).toBe(200);
+
+    // The revoked credential is now refused (the verifier returns null).
+    const response = await request(app, "POST", "/api/accounts", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: { displayName: "Remote" },
+    });
+    expect(response.status).toBe(401);
+  });
+
+  test("a device credential is refused when remote access is off", async () => {
+    const { app, deps } = await makeApp();
+    // Wire the verifier, but do NOT enable remote access (no allowlisted host):
+    // defense in depth — a stale verifier can never authorize a device.
+    deps.guard.setDeviceVerifier((cred) => deps.pairing.verifyDevice(cred));
+
+    const response = await request(app, "POST", "/api/accounts", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: "any-credential" },
+      json: { displayName: "Remote" },
+    });
+    expect(response.status).toBe(401);
+  });
+
+  test("the pairing-claim route is exempt from the token gate", async () => {
+    const { app } = await makeApp();
+    const session = await request(app, "POST", "/api/pairing/session", {
+      json: { label: "Phone" },
+    });
+    const { token } = await readJson(session);
+
+    // Claim WITHOUT a session token (the phone has none) → the pairing token
+    // authorizes, not the session token. Not 401.
+    const claim = await request(app, "POST", "/api/pairing/claim", {
+      token: "no",
+      json: { token },
+    });
+    expect(claim.status).toBe(200);
+    // The session cookie is not leaked to the claim response either.
+    expect(claim.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("loopback behavior is unchanged when remote access is off", async () => {
+    const { app } = await makeApp();
+    // Loopback + token still works.
+    const ok = await request(app, "GET", "/api/health");
+    expect(ok.status).toBe(200);
+    // Loopback without a token is still refused.
+    const noToken = await request(app, "GET", "/api/health", { token: "no" });
+    expect(noToken.status).toBe(401);
+    // A non-loopback Host is still refused.
+    const badHost = await request(app, "GET", "/api/health", { host: "evil.com" });
+    expect(badHost.status).toBe(403);
   });
 });
 
@@ -2025,6 +2221,24 @@ describe("static dashboard serving", () => {
     }
   });
 
+  test("serves the PWA manifest with its media type (spec remote-access)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-dash-"));
+    try {
+      await Bun.write(
+        join(dir, "manifest.webmanifest"),
+        '{"name":"InstaAnalyzer","display":"standalone"}',
+      );
+      const { app } = await makeApp({ staticDir: dir });
+
+      const response = await request(app, "GET", "/manifest.webmanifest");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("application/manifest+json");
+      expect(await response.text()).toContain("InstaAnalyzer");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("rejects path traversal (encoded traversal segments)", async () => {
     const dir = await mkdtemp(join(tmpdir(), "igpm-dash-"));
     try {
@@ -3157,5 +3371,399 @@ describe("DM reading API", () => {
     expect(del.status).toBe(401);
     const file = await request(app, "GET", "/api/dm-messages/x/file", { token: "no" });
     expect(file.status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Remote access (spec `remote-access`; design D3/D4/D5)
+// ---------------------------------------------------------------------------
+
+describe("remote access pairing", () => {
+  test("session → claim → list → revoke happy path", async () => {
+    const { app } = await makeApp();
+
+    // The host dashboard generates a one-time pairing session.
+    const session = await request(app, "POST", "/api/pairing/session", {
+      json: { label: "iPhone" },
+    });
+    expect(session.status).toBe(200);
+    const sessionBody = await readJson(session);
+    // The token is the short human-typeable code (design D5): Crockford
+    // base32, no I/L/O/U.
+    expect(sessionBody.token).toMatch(/^[0-9A-HJKMNPQRSTVWXYZ]{10}$/);
+    expect(sessionBody.expiresAt).toBeTruthy();
+
+    // The device exchanges the token for a durable credential.
+    const claim = await request(app, "POST", "/api/pairing/claim", {
+      json: { token: sessionBody.token },
+    });
+    expect(claim.status).toBe(200);
+    const claimBody = await readJson(claim);
+    expect(claimBody.device.label).toBe("iPhone");
+    expect(claimBody.credential).toBeTruthy();
+    expect(claimBody.device.revokedAt).toBeNull();
+
+    // The device is listed; the credential never leaks through the list.
+    const list = await request(app, "GET", "/api/paired-devices");
+    expect(list.status).toBe(200);
+    const listBody = await readJson(list);
+    expect(listBody.devices).toHaveLength(1);
+    expect(listBody.devices[0].label).toBe("iPhone");
+    expect(listBody.devices[0]).not.toHaveProperty("credential");
+    expect(listBody.devices[0]).not.toHaveProperty("credentialHash");
+
+    // Revoke the device's credential.
+    const revoke = await request(app, "DELETE", `/api/paired-devices/${claimBody.device.id}`);
+    expect(revoke.status).toBe(200);
+    expect((await readJson(revoke)).revoked).toBe(true);
+
+    // A second revoke is a no-op (idempotent).
+    const revokeAgain = await request(app, "DELETE", `/api/paired-devices/${claimBody.device.id}`);
+    expect(revokeAgain.status).toBe(200);
+    expect((await readJson(revokeAgain)).revoked).toBe(false);
+
+    // The revoked device is still listed, with revokedAt set.
+    const listAfter = await request(app, "GET", "/api/paired-devices");
+    const after = await readJson(listAfter);
+    expect(after.devices[0].revokedAt).toBeTruthy();
+  });
+
+  test("claim rejects an unknown token (400)", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/pairing/claim", {
+      json: { token: "NOPE000000" },
+    });
+    expect(response.status).toBe(400);
+    expect(errorOf(await readJson(response)).code).toBe("PAIRING_TOKEN_INVALID");
+  });
+
+  test("a token is single-use: a second claim is rejected (400)", async () => {
+    const { app } = await makeApp();
+    const session = await request(app, "POST", "/api/pairing/session", {
+      json: { label: "iPhone" },
+    });
+    const { token } = await readJson(session);
+
+    const first = await request(app, "POST", "/api/pairing/claim", { json: { token } });
+    expect(first.status).toBe(200);
+
+    const second = await request(app, "POST", "/api/pairing/claim", { json: { token } });
+    expect(second.status).toBe(400);
+    expect(errorOf(await readJson(second)).code).toBe("PAIRING_TOKEN_INVALID");
+
+    // Only ONE device was minted from the one token.
+    const list = await request(app, "GET", "/api/paired-devices");
+    expect((await readJson(list)).devices).toHaveLength(1);
+  });
+
+  test("claim rejects an expired token (410)", async () => {
+    // A fake clock past the TTL; the claim fails before the repo is touched,
+    // so a throwaway in-memory repo is enough. The app's pairing dep is
+    // overridden so the session lives in the same use case the route uses.
+    const repo = createDatabaseContext(":memory:").pairedDevices;
+    let now = 1_000_000;
+    const pairing = new PairingUseCase(repo, { ttlMs: 1000, now: () => now });
+    const session = pairing.createSession("iPhone");
+    now += 2000; // advance past the TTL
+    const { app } = await makeApp({ pairing });
+
+    const response = await request(app, "POST", "/api/pairing/claim", {
+      json: { token: session.token },
+    });
+    expect(response.status).toBe(410);
+    expect(errorOf(await readJson(response)).code).toBe("PAIRING_TOKEN_EXPIRED");
+  });
+
+  test("claim is rate-limited per client (429 after the budget)", async () => {
+    const { app } = await makeApp();
+    // 10 attempts fit the window; even invalid tokens consume the budget.
+    for (let i = 0; i < 10; i++) {
+      const response = await request(app, "POST", "/api/pairing/claim", {
+        json: { token: "NOPE000000" },
+      });
+      expect(response.status).toBe(400);
+    }
+    const limited = await request(app, "POST", "/api/pairing/claim", {
+      json: { token: "NOPE000000" },
+    });
+    expect(limited.status).toBe(429);
+    expect(errorOf(await readJson(limited)).code).toBe("RATE_LIMITED");
+  });
+
+  test("session requires a non-empty label (422)", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/pairing/session", { json: { label: "" } });
+    expect(response.status).toBe(422);
+    expect(errorOf(await readJson(response)).code).toBe("VALIDATION_ERROR");
+  });
+
+  test("claim requires a token (422)", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/pairing/claim", { json: {} });
+    expect(response.status).toBe(422);
+    expect(errorOf(await readJson(response)).code).toBe("VALIDATION_ERROR");
+  });
+
+  test("token-gated: 401 without a session token (claim is exempt)", async () => {
+    const { app } = await makeApp();
+    const session = await request(app, "POST", "/api/pairing/session", {
+      token: "no",
+      json: { label: "iPhone" },
+    });
+    expect(session.status).toBe(401);
+    // The claim route is exempt from the token gate (design D4): it reaches
+    // the route and rejects the invalid token with 400, not 401.
+    const claim = await request(app, "POST", "/api/pairing/claim", {
+      token: "no",
+      json: { token: "NOPE000000" },
+    });
+    expect(claim.status).toBe(400);
+    expect(errorOf(await readJson(claim)).code).toBe("PAIRING_TOKEN_INVALID");
+    const list = await request(app, "GET", "/api/paired-devices", { token: "no" });
+    expect(list.status).toBe(401);
+    const revoke = await request(app, "DELETE", "/api/paired-devices/x", { token: "no" });
+    expect(revoke.status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Web Push (spec `remote-access` — mobile-pwa delta; design D6). The VAPID
+// public key is served to the PWA; subscriptions belong to paired devices (the
+// route resolves the device from the x-igpm-device credential). The outbound
+// sender is task 6.3 — these tests cover the subscription store + the key.
+// ---------------------------------------------------------------------------
+
+describe("web push subscriptions", () => {
+  /** Enables remote access on the guard and wires the device verifier. */
+  async function enableRemoteAccess(deps: AppDependencies) {
+    deps.guard.setRemoteHostnames([TAILNET_HOST]);
+    deps.guard.setDeviceVerifier((cred) => deps.pairing.verifyDevice(cred));
+  }
+
+  /** Pairs a device through the app and returns its credential. */
+  async function pairDevice(app: App): Promise<{ deviceId: string; credential: string }> {
+    const session = await request(app, "POST", "/api/pairing/session", {
+      json: { label: "Phone" },
+    });
+    const { token } = await readJson(session);
+    const claim = await request(app, "POST", "/api/pairing/claim", {
+      token: "no",
+      json: { token },
+    });
+    expect(claim.status).toBe(200);
+    const { device, credential } = await readJson(claim);
+    return { deviceId: device.id, credential };
+  }
+
+  const SUBSCRIPTION = {
+    endpoint: "https://push.example.com/abc",
+    keys: { p256dh: "p256dh-key", auth: "auth-key" },
+  };
+
+  test("GET /api/push/vapid-public-key serves the public key (token-gated)", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "GET", "/api/push/vapid-public-key");
+    expect(response.status).toBe(200);
+    // The fake key generator's public key (the private key never leaves).
+    expect((await readJson(response)).publicKey).toBe("test-vapid-public-key");
+
+    // Token-gated: no session token → 401.
+    const noToken = await request(app, "GET", "/api/push/vapid-public-key", { token: "no" });
+    expect(noToken.status).toBe(401);
+  });
+
+  test("a paired device subscribes (device credential, no session token)", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(deps);
+    const { credential } = await pairDevice(app);
+
+    const response = await request(app, "POST", "/api/push/subscribe", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: SUBSCRIPTION,
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.id).toBeTruthy();
+    // The encryption keys are never echoed back.
+    expect(body).not.toHaveProperty("keys");
+
+    // The subscription is stored for the device.
+    const subs = await deps.push.listActiveSubscriptions();
+    expect(subs).toHaveLength(1);
+    expect(subs[0]!.endpoint).toBe(SUBSCRIPTION.endpoint);
+    expect(subs[0]!.p256dh).toBe("p256dh-key");
+  });
+
+  test("subscribe without a device credential is refused (401)", async () => {
+    const { app } = await makeApp();
+    // A session-token-only request (the host dashboard) has no device to
+    // associate — the route refuses (the host is not a paired device).
+    const response = await request(app, "POST", "/api/push/subscribe", {
+      json: SUBSCRIPTION,
+    });
+    expect(response.status).toBe(401);
+    expect(errorOf(await readJson(response)).code).toBe("UNAUTHORIZED");
+  });
+
+  test("subscribe rejects a non-https endpoint (400)", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(deps);
+    const { credential } = await pairDevice(app);
+
+    const response = await request(app, "POST", "/api/push/subscribe", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: { ...SUBSCRIPTION, endpoint: "http://push.example.com/abc" },
+    });
+    expect(response.status).toBe(400);
+    expect(errorOf(await readJson(response)).code).toBe("PUSH_SUBSCRIPTION_INVALID");
+  });
+
+  test("a paired device unsubscribes (device credential)", async () => {
+    const { app, deps } = await makeApp();
+    await enableRemoteAccess(deps);
+    const { credential } = await pairDevice(app);
+
+    await request(app, "POST", "/api/push/subscribe", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: SUBSCRIPTION,
+    });
+
+    const response = await request(app, "DELETE", "/api/push/subscribe", {
+      token: "no",
+      headers: { [DEVICE_CREDENTIAL_HEADER]: credential },
+      json: { endpoint: SUBSCRIPTION.endpoint },
+    });
+    expect(response.status).toBe(200);
+    expect((await readJson(response)).removed).toBe(true);
+
+    // The subscription is gone.
+    const subs = await deps.push.listActiveSubscriptions();
+    expect(subs).toHaveLength(0);
+  });
+
+  test("subscribe requires a body (422)", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/push/subscribe", { json: {} });
+    expect(response.status).toBe(422);
+    expect(errorOf(await readJson(response)).code).toBe("VALIDATION_ERROR");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Remote access lifecycle (spec `remote-access`; design D1/D2/D7). The app's
+// listener stays 127.0.0.1 — `tailscale serve` does the exposure. Enabling
+// syncs the security guard (tailnet hostname + device verifier); disabling
+// clears it. Off by default.
+// ---------------------------------------------------------------------------
+
+describe("remote access lifecycle", () => {
+  test("status reports the default state: off, Tailscale not installed", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "GET", "/api/remote-access/status");
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.enabled).toBe(false);
+    expect(body.serving).toBe(false);
+    expect(body.tailscale.state).toBe("not_installed");
+    expect(body.hostname).toBeNull();
+  });
+
+  test("enable refuses when Tailscale is not connected (409, no serve attempted)", async () => {
+    const { app, tailscale } = await makeApp();
+    tailscale.state = "not_running";
+    const response = await request(app, "POST", "/api/remote-access/enable");
+    expect(response.status).toBe(409);
+    expect(errorOf(await readJson(response)).code).toBe("REMOTE_ACCESS_NOT_AVAILABLE");
+    // No serve was attempted, and the state stays off.
+    expect(tailscale.enabledPorts).toEqual([]);
+    const status = await request(app, "GET", "/api/remote-access/status");
+    expect((await readJson(status)).enabled).toBe(false);
+  });
+
+  test("enable serves the loopback port, verifies, and syncs the guard", async () => {
+    const { app, tailscale } = await makeApp();
+    tailscale.state = "connected";
+    tailscale.hostname = TAILNET_HOST;
+
+    const response = await request(app, "POST", "/api/remote-access/enable");
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.enabled).toBe(true);
+    expect(body.serving).toBe(true);
+    expect(body.hostname).toBe(TAILNET_HOST);
+    // The serve target is the app's loopback port (design D1).
+    expect(tailscale.enabledPorts).toEqual([4321]);
+
+    // The guard is synced (design D7): the tailnet host + https origin are
+    // now accepted (the app's listener is still 127.0.0.1).
+    const remote = await request(app, "POST", "/api/accounts", {
+      host: TAILNET_HOST,
+      origin: `https://${TAILNET_HOST}`,
+      json: { displayName: "Remote" },
+    });
+    expect(remote.status).toBe(201);
+  });
+
+  test("enable surfaces a serve failure honestly (502, no false success)", async () => {
+    const { app, tailscale } = await makeApp();
+    tailscale.state = "connected";
+    tailscale.hostname = TAILNET_HOST;
+    tailscale.serveOk = false;
+
+    const response = await request(app, "POST", "/api/remote-access/enable");
+    expect(response.status).toBe(502);
+    expect(errorOf(await readJson(response)).code).toBe("REMOTE_ACCESS_SERVE_FAILED");
+    // The state stays off (verify failed → no false success).
+    const status = await request(app, "GET", "/api/remote-access/status");
+    expect((await readJson(status)).enabled).toBe(false);
+  });
+
+  test("disable resets serve and clears the guard's remote branches", async () => {
+    const { app, tailscale } = await makeApp();
+    tailscale.state = "connected";
+    tailscale.hostname = TAILNET_HOST;
+    await request(app, "POST", "/api/remote-access/enable");
+
+    const response = await request(app, "POST", "/api/remote-access/disable");
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.enabled).toBe(false);
+    expect(body.serving).toBe(false);
+
+    // The guard is cleared: the tailnet host is rejected again (loopback-only).
+    const remote = await request(app, "POST", "/api/accounts", {
+      host: TAILNET_HOST,
+      origin: `https://${TAILNET_HOST}`,
+      json: { displayName: "Remote" },
+    });
+    expect(remote.status).toBe(403);
+  });
+
+  test("status detects serve drift (a manual reset shows as not serving)", async () => {
+    const { app, tailscale } = await makeApp();
+    tailscale.state = "connected";
+    tailscale.hostname = TAILNET_HOST;
+    await request(app, "POST", "/api/remote-access/enable");
+
+    // The user manually resets serve outside the app: verifyServe now fails,
+    // so the status is honest (enabled but not serving).
+    tailscale.serveOk = false;
+    const status = await request(app, "GET", "/api/remote-access/status");
+    const body = await readJson(status);
+    expect(body.enabled).toBe(true);
+    expect(body.serving).toBe(false);
+  });
+
+  test("lifecycle routes are token-gated", async () => {
+    const { app } = await makeApp();
+    const status = await request(app, "GET", "/api/remote-access/status", { token: "no" });
+    expect(status.status).toBe(401);
+    const enable = await request(app, "POST", "/api/remote-access/enable", { token: "no" });
+    expect(enable.status).toBe(401);
+    const disable = await request(app, "POST", "/api/remote-access/disable", { token: "no" });
+    expect(disable.status).toBe(401);
   });
 });

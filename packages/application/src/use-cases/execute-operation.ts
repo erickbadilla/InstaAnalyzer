@@ -13,6 +13,8 @@ import type {
   BrowserActionRunOptions,
   BrowserActionStatus,
   BrowserSessionPort,
+  LifecycleEventClass,
+  LifecycleNotifierPort,
   OperationRepository,
   ProfileRepository,
   UnitOfWork,
@@ -56,6 +58,21 @@ const EXECUTABLE_STATUSES: ReadonlySet<OperationStatus> = new Set([
 
 const TERMINAL_STATUSES: ReadonlySet<OperationStatus> = new Set([
   "completed",
+  "cancelled",
+  "unsupported",
+]);
+
+/**
+ * Statuses that settle an operation's run and warrant a completion push
+ * (design D6). `paused` is deliberately absent: a paused operation waits for
+ * an explicit resume (and a challenge hard-stop notifies separately as
+ * `challenge_detected`). `failed` is included — the user should know the run
+ * did not succeed even though one retry path exists.
+ */
+const SETTLED_FOR_PUSH: ReadonlySet<OperationStatus> = new Set([
+  "completed",
+  "partially_completed",
+  "failed",
   "cancelled",
   "unsupported",
 ]);
@@ -107,6 +124,12 @@ export class ExecuteOperationUseCase {
     private readonly browser: BrowserSessionPort,
     private readonly reportItemResults: ReportItemResultsUseCase,
     private readonly cancelOperation: CancelOperationUseCase,
+    /**
+     * Best-effort lifecycle notifier (design D6): operation terminal-state and
+     * challenge-detected events are pushed to subscribed devices. Optional —
+     * when absent (or when it fails), the operation flow is unaffected.
+     */
+    private readonly notifier?: LifecycleNotifierPort,
   ) {}
 
   /**
@@ -385,7 +408,48 @@ export class ExecuteOperationUseCase {
     }
     const final = { ...settled, payload: { ...settled.payload, browserRunId: null } };
     await this.uow.run(async () => this.operations.updateOperation(final));
+    // Best-effort lifecycle notification (design D6): fire-and-forget so the
+    // status poll is never delayed by the outbound push. Failures are
+    // swallowed inside `notifyLifecycle` — the operation flow never depends
+    // on the push service.
+    void this.notifyLifecycle(final, run, items);
     return final;
+  }
+
+  /**
+   * Emits the lifecycle notification for a settled run (design D6): a
+   * challenge hard-stop (`restricted` / `not_logged_in`) notifies
+   * `challenge_detected` (resume needed); any other settled status notifies
+   * `operation_completed`. The payload carries the event class and aggregate
+   * item counts ONLY — never usernames or DM text (spec `remote-access` —
+   * mobile-pwa delta: "Minimal notification payloads").
+   */
+  private async notifyLifecycle(
+    operation: Operation,
+    run: BrowserActionStatus | null,
+    items: readonly OperationItem[],
+  ): Promise<void> {
+    try {
+      if (this.notifier === undefined) return;
+      const challenged =
+        run !== null && (run.state === "restricted" || run.state === "not_logged_in");
+      const event: LifecycleEventClass | null = challenged
+        ? "challenge_detected"
+        : SETTLED_FOR_PUSH.has(operation.status)
+          ? "operation_completed"
+          : null;
+      if (event === null) return;
+      await this.notifier.notify({
+        event,
+        counts: {
+          completed: items.filter((i) => i.status === "completed").length,
+          failed: items.filter((i) => i.status === "failed").length,
+          pending: items.filter((i) => i.status === "pending").length,
+        },
+      });
+    } catch {
+      // Best-effort: a push failure never breaks the operation flow.
+    }
   }
 
   /**

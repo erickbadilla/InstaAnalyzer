@@ -48,6 +48,17 @@ export default tseslint.config(
     },
   },
   {
+    // The dashboard's service worker runs in a browser ServiceWorkerGlobalScope:
+    // declare the `self` global `no-undef` needs (the .js override above is
+    // Node-oriented and does not include it).
+    files: ["apps/dashboard/public/sw.js"],
+    languageOptions: {
+      globals: {
+        self: "readonly",
+      },
+    },
+  },
+  {
     // scripts/ tooling runs under Bun (`bun scripts/…`), unlike the agent .mjs
     // above: declare the Bun and web-standard globals no-undef needs.
     files: ["scripts/**/*.mjs"],

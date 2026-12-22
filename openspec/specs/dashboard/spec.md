@@ -37,7 +37,8 @@ proper state design, virtualized lists, query optimization, or correct async beh
 The dashboard SHALL provide screens for: Welcome/onboarding, Accounts, Dashboard, Followers,
 Following, Not Following Back, Fans, Mutual Followers, Unfollow Selection, Batch Unfollow
 Review, Remove Followers, Story Privacy, Privacy Groups, Close Friends Lists, Movement,
-Operation History, Browser Session, Settings, Security and Privacy, and Help/Troubleshooting.
+Operation History, Browser Session, Remote Access, Settings, Security and Privacy, and
+Help/Troubleshooting.
 
 #### Scenario: Navigation
 

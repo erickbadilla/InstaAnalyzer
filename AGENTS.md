@@ -128,6 +128,7 @@ files are the bulk of the suite; drop the flag for a serial run.
 | Story-tray scan (active-stories discovery) | implemented | `openspec/specs/story-tray-scan/` | — |
 | Story viewing (experimental, silent) | implemented | `openspec/specs/story-viewing/` | 0024 |
 | DM reading (experimental, silent) | implemented | `openspec/specs/dm-reading/` | 0025 |
+| Remote access (opt-in: `tailscale serve`, device pairing, PWA/Web Push) | implemented | `openspec/specs/remote-access/` · `openspec/specs/mobile-pwa/` | 0026 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |
 

@@ -38,11 +38,12 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 11 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 13 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link
-    // (ADR 0025), DM emoji reactions (ADR 0025), DM voice audio (ADR 0025).
-    expect(context.schemaVersion()).toBe(11);
+    // (ADR 0025), DM emoji reactions (ADR 0025), DM voice audio (ADR 0025),
+    // paired devices + push subscriptions (remote access, spec `remote-access`).
+    expect(context.schemaVersion()).toBe(13);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -63,6 +64,7 @@ describe("migrations", () => {
         "application_settings",
         "story_media",
         "dm_messages",
+        "paired_devices",
         "migrations",
       ]),
     );
@@ -114,9 +116,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v11 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v13 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(11);
+        expect(upgraded.schemaVersion()).toBe(13);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -242,9 +244,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4–v11 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v13 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(11);
+        expect(upgraded.schemaVersion()).toBe(13);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -352,9 +354,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5–v11 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v5–v13 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(11);
+        expect(upgraded.schemaVersion()).toBe(13);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);

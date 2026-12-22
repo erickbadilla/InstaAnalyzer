@@ -31,14 +31,23 @@ export type {
   CapabilityDescriptor,
   ExecutionMode,
   ImportRecordRepository,
+  LifecycleCounts,
+  LifecycleEventClass,
+  LifecycleNotification,
+  LifecycleNotifierPort,
   OperationExecutionResult,
   OperationListQuery,
   OperationRepository,
+  PairedDevice,
+  PairedDeviceRepository,
   ParsedExport,
   ParsedPersonRecord,
   PrivacyListRepository,
   ProfileRepository,
   ProfileSearchQuery,
+  PushSubscriptionInput,
+  PushSubscriptionRecord,
+  PushSubscriptionRepository,
   RelationshipManagementPort,
   SettingsRepository,
   SnapshotRepository,
@@ -49,7 +58,12 @@ export type {
   StoryTrayScanResult,
   StoryViewOptions,
   StoryViewRunResult,
+  TailscaleClient,
+  TailscaleServeResult,
+  TailscaleState,
+  TailscaleStatus,
   UnitOfWork,
+  VapidKeyPair,
 } from "./ports";
 export {
   CancelOperationUseCase,
@@ -150,6 +164,26 @@ export type {
 } from "./use-cases/story-viewing";
 export { StoryTrayScanUseCase } from "./use-cases/story-tray-scan";
 export type { StoryTrayScanOutcome, StoryTraySnapshot } from "./use-cases/story-tray-scan";
+export {
+  PAIRING_TOKEN_TTL_MS,
+  PairingUseCase,
+} from "./use-cases/pairing";
+export type {
+  PairingClaimResult,
+  PairingSession,
+  PairingUseCaseOptions,
+} from "./use-cases/pairing";
+export {
+  REMOTE_ACCESS_ENABLED_KEY,
+  REMOTE_ACCESS_HOSTNAME_KEY,
+  RemoteAccessUseCase,
+} from "./use-cases/remote-access";
+export type { RemoteAccessStatus } from "./use-cases/remote-access";
+export {
+  VAPID_PUBLIC_KEY,
+  VAPID_PRIVATE_KEY,
+  PushSubscriptionUseCase,
+} from "./use-cases/push";
 export {
   DM_READING_CONSENT_MESSAGE,
   DM_READING_OPT_IN_KEY,

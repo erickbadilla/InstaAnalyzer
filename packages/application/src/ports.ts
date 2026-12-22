@@ -931,6 +931,214 @@ export interface BrowserProfileStore {
 }
 
 // ---------------------------------------------------------------------------
+// Tailscale remote access (spec `remote-access`; design D1/D2)
+// ---------------------------------------------------------------------------
+
+/**
+ * The Tailscale detection states the setup wizard walks through (spec
+ * remote-access): not installed → installed-not-running → not-logged-in →
+ * connected. The app detects Tailscale; it never bundles, installs, or
+ * auto-updates it, and never handles Tailscale account credentials (the user
+ * logs in through the official flow).
+ */
+export type TailscaleState = "not_installed" | "not_running" | "needs_login" | "connected";
+
+/** The result of probing the local Tailscale install (`status --json`). */
+export interface TailscaleStatus {
+  readonly state: TailscaleState;
+  /**
+   * The tailnet hostname (`Self.DNSName`, trailing dot stripped) when
+   * connected; `null` otherwise. This is the hostname the security guard
+   * allowlists when remote access is enabled (design D7).
+   */
+  readonly hostname: string | null;
+  /** The tailnet addresses (`Self.TailscaleIPs`) when connected; empty otherwise. */
+  readonly addresses: string[];
+  /** Non-sensitive, user-actionable message for non-connected states. */
+  readonly message: string | null;
+}
+
+/** The outcome of a `tailscale serve` enable/verify/reset action. */
+export interface TailscaleServeResult {
+  readonly ok: boolean;
+  /** Non-sensitive message (e.g. a port-443 conflict explanation); null on success. */
+  readonly message: string | null;
+}
+
+/**
+ * The Tailscale integration boundary (design D2): the app shells out to the
+ * `tailscale` CLI (there is no official TS SDK for `tsnet`). The infrastructure
+ * adapter is injectable so tests run without a real Tailscale.
+ *
+ * Enabling remote access configures `tailscaled` to proxy the tailnet HTTPS
+ * endpoint to the app's existing loopback port — the app's own listener stays
+ * on `127.0.0.1` (design D1; the loopback binding contract survives).
+ */
+export interface TailscaleClient {
+  /** Detect whether Tailscale is installed, running, and logged in. */
+  detect(): Promise<TailscaleStatus>;
+  /**
+   * Configure `tailscaled` to proxy the tailnet HTTPS endpoint (443) to the
+   * app's loopback `port`. The app's listener is unchanged.
+   */
+  enableServe(port: number): Promise<TailscaleServeResult>;
+  /** Verify that serve is active and proxying (after an enable). */
+  verifyServe(): Promise<TailscaleServeResult>;
+  /** Reset the serve configuration (disable remote exposure). */
+  resetServe(): Promise<TailscaleServeResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Device pairing (spec `remote-access`; design D3/D4)
+// ---------------------------------------------------------------------------
+
+/**
+ * A paired device (design D3). The plaintext credential is shown to the device
+ * ONCE at claim time and never persisted — only its SHA-256 hash is stored, so
+ * a database leak does not expose usable credentials.
+ */
+export interface PairedDevice {
+  readonly id: string;
+  /** A user-chosen label for the device (e.g. "iPhone"). */
+  readonly label: string;
+  readonly createdAt: string;
+  /** The last time this device's credential was presented; null if never. */
+  readonly lastSeenAt: string | null;
+  /** Set when the credential was revoked; a revoked device is refused. */
+  readonly revokedAt: string | null;
+}
+
+/**
+ * Persistence for paired device credentials (design D3). Credentials are
+ * durable across restarts, so they live in SQLite (the repo's source of truth
+ * for durable state, already 0600).
+ */
+export interface PairedDeviceRepository {
+  /**
+   * Issues a new device credential: generates a high-entropy plaintext
+   * credential, stores only its SHA-256 hash, and returns BOTH the device row
+   * and the plaintext credential (shown to the device once, never persisted).
+   */
+  issue(label: string): Promise<{ device: PairedDevice; credential: string }>;
+  /**
+   * Verifies a plaintext credential against the stored hashes (timing-safe).
+   * On success, updates the device's `last_seen_at` and returns the device;
+   * returns `null` for an unknown, malformed, or revoked credential.
+   */
+  verify(credential: string): Promise<PairedDevice | null>;
+  /** All paired devices (including revoked), newest first. */
+  list(): Promise<PairedDevice[]>;
+  /** Revokes a device's credential; returns true if a device was revoked. */
+  revoke(id: string): Promise<boolean>;
+}
+
+// ---------------------------------------------------------------------------
+// Web Push (spec `remote-access` — mobile-pwa delta; design D6)
+// ---------------------------------------------------------------------------
+
+/**
+ * A stored Web Push subscription (design D6). `endpoint` is the push-service
+ * URL the OS delivers to; `p256dh` / `auth` are the per-subscription
+ * encryption keys the browser's PushManager generated (encryption material for
+ * the push service — not app secrets). The subscription belongs to a paired
+ * device; a revoked device's subscriptions are never delivered (the sender
+ * filters on `paired_devices.revoked_at`).
+ */
+export interface PushSubscriptionRecord {
+  readonly id: string;
+  readonly deviceId: string;
+  readonly endpoint: string;
+  readonly p256dh: string;
+  readonly auth: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Input for storing a subscription (the browser PushSubscription shape). */
+export interface PushSubscriptionInput {
+  readonly endpoint: string;
+  readonly p256dh: string;
+  readonly auth: string;
+}
+
+/**
+ * A VAPID key pair (design D6): base64url-encoded raw ECDSA P-256 keys. The
+ * PUBLIC key is embedded in the PWA config (the browser's PushManager needs it
+ * to subscribe); the PRIVATE key signs the push requests the host sends. The
+ * pair is generated once (load-or-generate) and persisted — the private key
+ * lives in SQLite (already 0600), never in a log or an API response.
+ */
+export interface VapidKeyPair {
+  readonly publicKey: string;
+  readonly privateKey: string;
+}
+
+/**
+ * Persistence for Web Push subscriptions (design D6). The endpoint is the
+ * identity: re-subscribing the same endpoint updates the row (a browser may
+ * rotate its encryption keys) rather than inserting a duplicate.
+ */
+export interface PushSubscriptionRepository {
+  /**
+   * Stores a device's subscription, upserting by endpoint. Returns the stored
+   * record (the existing row's id when it updated).
+   */
+  upsert(deviceId: string, subscription: PushSubscriptionInput): Promise<PushSubscriptionRecord>;
+  /** Removes the subscription with the given endpoint; true if one was removed. */
+  deleteByEndpoint(endpoint: string): Promise<boolean>;
+  /**
+   * Subscriptions eligible for delivery: every subscription whose device is
+   * NOT revoked (the sender's target list). Newest first.
+   */
+  listActive(): Promise<PushSubscriptionRecord[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle push notifications (design D6; spec `remote-access` — mobile-pwa delta)
+// ---------------------------------------------------------------------------
+
+/**
+ * The event classes that trigger a lifecycle push notification (design D6).
+ * Push is a NOTIFICATION channel, not a progress channel: only these two
+ * lifecycle events are sent — progress stays on the WebSocket/SSE channel.
+ */
+export type LifecycleEventClass = "operation_completed" | "challenge_detected";
+
+/**
+ * Aggregate counts carried by a lifecycle notification. COUNTS ONLY — no
+ * usernames, no DM text, no other sensitive content (spec `remote-access` —
+ * mobile-pwa delta: "Minimal notification payloads"). These are tallies of the
+ * operation's items, never identities.
+ */
+export interface LifecycleCounts {
+  /** Items that completed successfully. */
+  readonly completed: number;
+  /** Items that failed. */
+  readonly failed: number;
+  /** Items still pending (awaiting a resume after a challenge, or not started). */
+  readonly pending: number;
+}
+
+/**
+ * A lifecycle event to deliver to subscribed devices. The payload carries the
+ * event class and aggregate counts ONLY.
+ */
+export interface LifecycleNotification {
+  readonly event: LifecycleEventClass;
+  readonly counts: LifecycleCounts;
+}
+
+/**
+ * Best-effort outbound lifecycle notifier (design D6). The implementation
+ * sends to each subscribed device via the OS push service (FCM/Mozilla),
+ * outbound-only. Failures NEVER propagate — a push failure must not break the
+ * operation flow (the notification is a convenience, not a guarantee).
+ */
+export interface LifecycleNotifierPort {
+  notify(notification: LifecycleNotification): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
 // Capability-based external execution (spec §15.3)
 // ---------------------------------------------------------------------------
 

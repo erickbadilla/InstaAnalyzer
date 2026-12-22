@@ -12,6 +12,13 @@
          the pinned override below is mapped back to the CSS `color-scheme`
          property in styles.css. Base stays "light dark" — never hardcode. -->
     <meta name="color-scheme" content="light dark" />
+    <!-- PWA (spec `remote-access` — mobile-pwa delta): the manifest makes the
+         dashboard installable over the tailnet HTTPS endpoint; the theme-color
+         metas follow the system scheme (the app's own theme override is
+         applied pre-paint below). -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f7fa" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1116" />
     <script>
       // Apply the saved (or system) theme before first paint to avoid a flash.
       (function () {

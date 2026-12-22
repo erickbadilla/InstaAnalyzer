@@ -111,9 +111,9 @@ function OperationsList() {
 
   return (
     <div className="stack">
-      <div className="row spread">
+      <div className="row spread wrap ops-header">
         <h1>{t("ops.title")}</h1>
-        <div className="row">
+        <div className="row wrap ops-filters">
           <Field label={t("ops.column.type")}>
             <Select
               value={type ?? ""}
@@ -575,7 +575,7 @@ function OperationDetail({ id }: { id: string }) {
         </Card>
       ) : (
         <div className="table-wrap">
-          <table className="grid-table">
+          <table className="grid-table ops-items">
             <thead>
               <tr>
                 <th>{t("rel.column.profile")}</th>
@@ -611,7 +611,7 @@ function OperationDetail({ id }: { id: string }) {
                       )}
                       {item.username !== null ? (
                         <a
-                          className="ig-link"
+                          className="ig-link ops-item-name"
                           href={instagramProfileUrl(item.username)}
                           target="_blank"
                           rel="noreferrer"
@@ -625,7 +625,7 @@ function OperationDetail({ id }: { id: string }) {
                           </span>
                         </a>
                       ) : (
-                        <span>
+                        <span className="ops-item-name">
                           <strong>
                             {item.displayName ?? `@${item.username ?? item.profileId.slice(0, 8)}`}
                           </strong>

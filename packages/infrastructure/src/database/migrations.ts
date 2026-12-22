@@ -653,6 +653,57 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE dm_messages ADD COLUMN audio_duration_ms INTEGER;
     `,
   },
+  {
+    // Paired devices for remote access (spec `remote-access`; design D3).
+    // A device credential is durable across restarts, so it lives in SQLite
+    // (the repo's source of truth for durable state, already 0600). Only the
+    // SHA-256 HASH of the issued credential is stored — the plaintext is shown
+    // to the device once at claim time and never persisted, so a database leak
+    // does not expose usable credentials. `revoked_at` set = the credential is
+    // invalidated (subsequent requests from that device are refused).
+    // Additive only — a new table, no existing table changes.
+    version: 12,
+    name: "paired_devices",
+    up: `
+      CREATE TABLE paired_devices (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        credential_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_seen_at TEXT,
+        revoked_at TEXT
+      );
+      CREATE UNIQUE INDEX idx_paired_devices_credential ON paired_devices (credential_hash);
+      CREATE INDEX idx_paired_devices_created ON paired_devices (created_at DESC);
+    `,
+  },
+  {
+    // Web Push subscriptions for paired devices (spec `remote-access` —
+    // mobile-pwa delta; design D6). A subscription is the push-service
+    // endpoint + the encryption keys the browser's PushManager generated
+    // (`p256dh` / `auth` — NOT secrets of the app; they are per-subscription
+    // encryption material the push service needs to deliver to that device).
+    // Subscriptions belong to a paired device (`device_id` FK — a revoked
+    // device's subscriptions stop being delivered; the sender filters on
+    // `paired_devices.revoked_at`). The endpoint is the identity: re-subscribing
+    // the same endpoint UPDATES the row (a browser may rotate its keys).
+    // Additive only — a new table, no existing table changes.
+    version: 13,
+    name: "push_subscriptions",
+    up: `
+      CREATE TABLE push_subscriptions (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES paired_devices (id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX idx_push_subscriptions_endpoint ON push_subscriptions (endpoint);
+      CREATE INDEX idx_push_subscriptions_device ON push_subscriptions (device_id);
+    `,
+  },
 ];
 
 /**

@@ -557,7 +557,7 @@ function RowContent({
           title={`@${row.username}`}
         />
       </a>
-      <span className="small" style={{ minWidth: 0 }}>
+      <span className="small vlist-name">
         <a
           className="ig-link"
           href={instagramProfileUrl(row.username)}
@@ -578,7 +578,12 @@ function RowContent({
       <div className="grow" />
       <Badge tone={REL_TONE[row.relationship]}>{t(REL_KEY[row.relationship])}</Badge>
       {prepare !== null ? (
-        <Button small variant="ghost" onClick={() => onPrepare(prepare.type, [row.profileId])}>
+        <Button
+          small
+          variant="ghost"
+          className="vlist-prepare"
+          onClick={() => onPrepare(prepare.type, [row.profileId])}
+        >
           {t(prepare.label)}
         </Button>
       ) : null}

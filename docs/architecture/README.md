@@ -171,6 +171,7 @@ erDiagram
   accounts ||--o{ import_history : has
   accounts ||--o{ story_media : has
   accounts ||--o{ dm_messages : has
+  paired_devices ||--o{ push_subscriptions : has
   instagram_profiles ||--o{ relationship_entries : "referenced by"
   relationship_snapshots ||--o{ relationship_entries : contains
   instagram_profiles ||--o{ privacy_list_members : "member of"
@@ -255,6 +256,23 @@ erDiagram
     text media_title "xma card title or null"
     text media_target_url "public instagram.com permalink or null (host-guarded)"
   }
+  paired_devices {
+    text id PK
+    text label
+    text credential_hash "SHA-256 of the device credential — plaintext never persisted"
+    text created_at
+    text last_seen_at
+    text revoked_at "set = credential invalidated"
+  }
+  push_subscriptions {
+    text id PK
+    text device_id FK
+    text endpoint UK "push-service endpoint — the subscription identity"
+    text p256dh "per-subscription encryption material (not an app secret)"
+    text auth
+    text created_at
+    text updated_at
+  }
 ```
 
 Notes:
@@ -285,6 +303,17 @@ Notes:
   sender_fbid, …}]`) — captured as `{emoji, senderFbid}` and stored with the row
   (`reactions`, a JSON column; message metadata); the viewer aggregates them
   by emoji.
+- `paired_devices` (remote access, ADR 0026) is the **device registry** for opt-in remote access —
+  not tied to any account. Only the **SHA-256 hash** of a device's credential is stored; the
+  plaintext is shown to the device once at claim time and never persisted, so a database leak does
+  not expose usable credentials. `revoked_at` set = the credential is invalidated (subsequent
+  requests from that device are refused).
+- `push_subscriptions` (spec `remote-access` — mobile-pwa delta) holds Web Push subscriptions for
+  **paired devices** (`device_id` FK, `ON DELETE CASCADE`): a revoked device's subscriptions stop
+  being delivered (the sender filters on `paired_devices.revoked_at`). The push-service `endpoint`
+  is the subscription identity — re-subscribing the same endpoint UPDATES the row (a browser may
+  rotate its keys). `p256dh`/`auth` are per-subscription encryption material the push service needs
+  to deliver to that device, not app secrets.
 - `instagram_profiles.profile_pic_url` holds a **local serve reference** for browser-collected
   profiles (`/api/avatars/<username>.webp`): the collect run downloads each picture server-side at
   capture time (before the signed fbcdn URL expires) into the avatar cache (`<dataDir>/avatars/`,

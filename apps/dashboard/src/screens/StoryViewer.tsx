@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, call, getSessionToken } from "../lib/api";
+import { ApiError, api, apiAuthParam, call } from "../lib/api";
 import {
   useDeleteStoryMedia,
   useExecuteStoryViewing,
@@ -84,12 +84,13 @@ function writeSaveFolder(folder: string): void {
 
 /**
  * The temp-media file URL for one item. The `<img>` / `<video>` source cannot
- * set headers, so the session token rides the query string (the security
- * plugin accepts it there for GET requests).
+ * set headers, so the device's auth credential rides the query string (the
+ * security plugin accepts the session token there for GET requests, and a
+ * paired device credential for reads — design D7).
  */
 function fileUrl(id: string): string {
-  const token = getSessionToken();
-  const query = token !== null ? `?token=${encodeURIComponent(token)}` : "";
+  const param = apiAuthParam();
+  const query = param !== null ? `?${param}` : "";
   return `/api/story-media/${id}/file${query}`;
 }
 

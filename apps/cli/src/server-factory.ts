@@ -28,6 +28,7 @@ export async function createServerApp(
   const deps = composeAppDeps(db, {
     guard,
     version: APP_VERSION,
+    port: options.port,
     staticDir: options.staticDir,
     browser: options.browser,
     storyTempDir: options.storyTempDir,

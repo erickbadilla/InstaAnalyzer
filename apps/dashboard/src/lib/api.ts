@@ -6,14 +6,19 @@ import type { App } from "@instaanalyzer/api";
  * API, so the Eden server URL is "" — endpoint paths in `api` are the full
  * paths (e.g. `"/api/accounts/:id"`).
  *
- * The only non-trivial piece here is the session token: the CLI hands it to
- * the browser once (URL query param), we keep it in localStorage, and attach
- * it as the `x-igpm-session` header on every request. A 401 means the token
- * is stale (server restarted) — we clear it and let the session gate take
- * over.
+ * The non-trivial piece here is authorization. A **host** browser gets the
+ * per-startup session token from the CLI (URL query param → localStorage →
+ * the `x-igpm-session` header on every request); a **paired phone** gets a
+ * durable device credential instead (design D3/D7 — `POST /api/pairing/claim`
+ * exchanges the one-time QR token for it, stored in localStorage and sent as
+ * the `x-igpm-device` header). A 401 means the credential is no longer valid
+ * (stale host token, or revoked device credential) — we clear it and let the
+ * session gate take over.
  */
 
 const TOKEN_KEY = "igpm.session-token";
+/** The paired-device credential (design D3) — a phone's durable auth. */
+const DEVICE_TOKEN_KEY = "igpm.device-credential";
 export const SESSION_EXPIRED_EVENT = "igpm:session-expired";
 
 export interface ApiErrorBody {
@@ -55,18 +60,66 @@ export function setSessionToken(token: string | null): void {
 }
 
 /**
- * Appends the session token to a LOCAL API URL for contexts that cannot send
- * headers (`<img src>`, `<video src>` — the security plugin also accepts the
- * token as a query param). Only `/api/`-prefixed URLs get the token: an
- * external URL (e.g. an export-imported profile picture URL) must never
- * receive it. `null` passes through (the caller's fallback handles it).
+ * The paired-device credential (design D3), or null. A phone that claimed a
+ * pairing token stores the credential it received; it is this device's durable
+ * authorization in place of the host's per-startup session token.
+ */
+export function getDeviceCredential(): string | null {
+  try {
+    return localStorage.getItem(DEVICE_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setDeviceCredential(credential: string | null): void {
+  try {
+    if (credential === null) localStorage.removeItem(DEVICE_TOKEN_KEY);
+    else localStorage.setItem(DEVICE_TOKEN_KEY, credential);
+  } catch {
+    // Best effort, as above.
+  }
+}
+
+/**
+ * True when this device can authenticate to the API: it holds either the host's
+ * per-startup session token or a paired-device credential (design D7). The
+ * session gate keys off this — a paired phone has no session token but is
+ * fully authorized by its device credential.
+ */
+export function hasSession(): boolean {
+  return getSessionToken() !== null || getDeviceCredential() !== null;
+}
+
+/**
+ * The auth query param for contexts that cannot send headers (`<img src>`,
+ * `<video src>`): the session token when present, else the paired-device
+ * credential (design D7 — the security plugin accepts both, the device
+ * credential for reads only). Returns the bare `key=value` pair (no leading
+ * `?`), or null when neither credential exists.
+ */
+export function apiAuthParam(): string | null {
+  const token = getSessionToken();
+  if (token !== null) return `token=${encodeURIComponent(token)}`;
+  const device = getDeviceCredential();
+  if (device !== null) return `device=${encodeURIComponent(device)}`;
+  return null;
+}
+
+/**
+ * Appends the device's auth credential to a LOCAL API URL for contexts that
+ * cannot send headers (`<img src>`, `<video src>` — the security plugin also
+ * accepts the token as a query param, and a paired device credential for
+ * reads). Only `/api/`-prefixed URLs get the credential: an external URL (e.g.
+ * an export-imported profile picture URL) must never receive it. `null` passes
+ * through (the caller's fallback handles it).
  */
 export function withSessionToken(url: string | null): string | null {
   if (url === null || !url.startsWith("/api/")) return url;
-  const token = getSessionToken();
-  if (token === null) return url;
+  const param = apiAuthParam();
+  if (param === null) return url;
   const joiner = url.includes("?") ? "&" : "?";
-  return `${url}${joiner}token=${encodeURIComponent(token)}`;
+  return `${url}${joiner}${param}`;
 }
 
 /**
@@ -81,22 +134,34 @@ export function captureTokenFromUrl(): void {
 }
 
 /**
- * fetch wrapper: attaches the session token and turns 401s into a cleared
- * token + `igpm:session-expired` event (the session gate listens for it).
+ * fetch wrapper: attaches the session token AND the paired-device credential
+ * (whichever this device holds), and turns 401s into cleared credentials + an
+ * `igpm:session-expired` event (the session gate listens for it). The event
+ * detail records whether a device credential was present — a 401 on a
+ * device-only client means its credential was revoked (design D7), which the
+ * gate words differently than a stale host token.
  *
  * Cast (not annotation) because `typeof fetch` in the Bun types includes
  * `preconnect`, which our wrapper deliberately does not implement.
  */
 const tokenFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const token = getSessionToken();
+  const device = getDeviceCredential();
   const headers = new Headers(init?.headers);
   if (token !== null && !headers.has("x-igpm-session")) {
     headers.set("x-igpm-session", token);
   }
+  if (device !== null && !headers.has("x-igpm-device")) {
+    headers.set("x-igpm-device", device);
+  }
   const response = await fetch(input, { ...init, headers });
   if (response.status === 401) {
+    const deviceRevoked = device !== null;
     setSessionToken(null);
-    window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+    setDeviceCredential(null);
+    window.dispatchEvent(
+      new CustomEvent(SESSION_EXPIRED_EVENT, { detail: { deviceRevoked } }),
+    );
   }
   return response;
 }) as typeof fetch;
@@ -104,6 +169,29 @@ const tokenFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 // `main.tsx` imports this module for the side effect: capture the token the
 // CLI put in the URL before anything else reads it.
 captureTokenFromUrl();
+
+/**
+ * Extracts the one-time pairing token from the URL fragment (`#pair=<token>`,
+ * design D5). The fragment is never sent to the server, so the token does not
+ * appear in access logs; the claim carries it in the POST body. Returns null
+ * when there is no pairing fragment.
+ */
+export function extractPairToken(): string | null {
+  const prefix = "#pair=";
+  const hash = window.location.hash;
+  if (!hash.startsWith(prefix)) return null;
+  const token = hash.slice(prefix.length).trim();
+  return token.length > 0 ? token : null;
+}
+
+/**
+ * Removes the pairing fragment from the URL after a claim settles, without
+ * adding a history entry. The hash router then sees an empty fragment (the
+ * default route) instead of `pair=<token>`.
+ */
+export function clearPairFragment(): void {
+  window.history.replaceState({}, "", window.location.pathname + window.location.search);
+}
 
 /** The Eden client. All routes are typed from the API's Elysia app type. */
 export const api = edenFetch<App>("", { fetcher: tokenFetch });

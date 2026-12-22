@@ -42,6 +42,7 @@ healthy to re-confirm each is the registry's `latest` dist-tag.
 | `zustand`                     | **5.1.0**                                           | [LOCAL] `apps/dashboard`                            |
 | `@tanstack/react-query`       | **5.107.1**                                         | [LOCAL] `apps/dashboard`                            |
 | `@tanstack/react-virtual`     | **3.14.26**                                         | [LOCAL] `apps/dashboard`                            |
+| `qrcode.react`                | **4.2.0**                                           | [LOCAL] `apps/dashboard`                            |
 | `typescript`                  | **5.9.3**                                           | [LOCAL] root, `apps/dashboard`                      |
 | `eslint`                      | **10.14.0**                                         | [LOCAL] root                                        |
 | `@eslint/js`                  | **10.0.1**                                          | [LOCAL] root                                        |
@@ -52,6 +53,8 @@ healthy to re-confirm each is the registry's `latest` dist-tag.
 | `playwright`                  | **1.65.0**                                          | [LOCAL] `packages/infrastructure`                   |
 | `@playwright/test`            | _(not installed; tracks `playwright`, i.e. 1.65.x)_ | [KNOWLEDGE]                                         |
 | `fflate`                      | **0.8.2**                                           | [LOCAL] `packages/infrastructure`, `apps/api` (dev) |
+| `web-push`                    | **^4.0.0**                                          | [LOCAL] `packages/infrastructure`                   |
+| `@types/web-push`             | **^3.6.4**                                          | [LOCAL] `packages/infrastructure` (dev)             |
 | `happy-dom`                   | **21.0.4**                                          | [LOCAL] `apps/dashboard`                            |
 | `@testing-library/react`      | **16.3.3**                                          | [LOCAL] `apps/dashboard`                            |
 | `@testing-library/dom`        | **^10.4.1**                                         | [LOCAL] `apps/dashboard`                            |
@@ -65,6 +68,9 @@ Notes:
   `packages/infrastructure`. For E2E you would add `@playwright/test` (same 1.65.x line) — see §5.
 - 2026-11-24: added the `fflate` and `@rolldown/plugin-babel` rows — both are pinned in the
   workspace but were missing from the original matrix.
+- 2026-12-20: added the `qrcode.react` and `web-push`/`@types/web-push` rows — pinned by the
+  remote-access change (spec `remote-access`): QR pairing codes on the dashboard, Web Push
+  notifications to paired devices.
 
 ---
 

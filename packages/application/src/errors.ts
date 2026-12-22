@@ -39,7 +39,12 @@ export type ApplicationErrorCode =
   | "STORY_MEDIA_INVALID_DESTINATION"
   | "STORY_MEDIA_FOLDER_PICKER_UNAVAILABLE"
   | "AVATAR_NOT_FOUND"
-  | "AVATAR_PATH_FORBIDDEN";
+  | "AVATAR_PATH_FORBIDDEN"
+  | "PAIRING_TOKEN_INVALID"
+  | "PAIRING_TOKEN_EXPIRED"
+  | "REMOTE_ACCESS_NOT_AVAILABLE"
+  | "REMOTE_ACCESS_SERVE_FAILED"
+  | "PUSH_SUBSCRIPTION_INVALID";
 
 export class ApplicationError extends Error {
   constructor(
@@ -222,6 +227,42 @@ export class ApplicationError extends Error {
       "AVATAR_PATH_FORBIDDEN",
       "The avatar key is not accessible (it does not resolve under the avatar cache root)",
       { key },
+    );
+  }
+
+  static pairingTokenInvalid(): ApplicationError {
+    return new ApplicationError(
+      "PAIRING_TOKEN_INVALID",
+      "The pairing token is invalid or has already been used. Generate a new one on the host.",
+    );
+  }
+
+  static pairingTokenExpired(): ApplicationError {
+    return new ApplicationError(
+      "PAIRING_TOKEN_EXPIRED",
+      "The pairing token has expired. Generate a new one on the host.",
+    );
+  }
+
+  static remoteAccessNotAvailable(message: string | null): ApplicationError {
+    return new ApplicationError(
+      "REMOTE_ACCESS_NOT_AVAILABLE",
+      message ?? "Tailscale is not connected; remote access needs a connected tailnet.",
+    );
+  }
+
+  static remoteAccessServeFailed(message: string | null): ApplicationError {
+    return new ApplicationError(
+      "REMOTE_ACCESS_SERVE_FAILED",
+      message ?? "tailscale serve failed.",
+    );
+  }
+
+  static pushSubscriptionInvalid(reason: string): ApplicationError {
+    return new ApplicationError(
+      "PUSH_SUBSCRIPTION_INVALID",
+      `Invalid push subscription: ${reason}`,
+      { reason },
     );
   }
 }

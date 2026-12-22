@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
+import type { PairedDevice } from "@instaanalyzer/application";
+
 /**
  * Local API session protection (spec §19).
  *
@@ -15,6 +17,14 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
  *     request header. The token lives only in memory for the lifetime of
  *     the process (plus the one URL handed to the OS browser).
  *
+ * Remote access (spec `remote-access`; design D7) extends this guard without
+ * weakening it: when remote access is enabled, the tailnet hostname is added
+ * to the Host/Origin allowlists (the app's listener is still 127.0.0.1 —
+ * `tailscale serve` does the exposure), and a paired device credential is
+ * accepted as an *additional* authorization alongside the startup token.
+ * When remote access is off (the default), every branch below behaves exactly
+ * as before: loopback-only, token-only.
+ *
  * `node:crypto` is the exception permitted by the engineering policy:
  * Bun does not expose a standalone random-bytes or timing-safe-compare
  * helper on `Bun.*`, while `crypto.getRandomValues` cannot produce
@@ -27,6 +37,17 @@ export interface LocalAuthConfig {
   readonly protocol: "http" | "https";
 }
 
+/**
+ * Verifies a presented device credential against the paired-device store
+ * (design D3). Returns the device when the credential is valid and unrevoked,
+ * `null` otherwise. The implementation (the SQLite repo) does a constant-time
+ * scan over the stored hashes; the guard only delegates.
+ */
+export type DeviceCredentialVerifier = (credential: string) => Promise<PairedDevice | null>;
+
+/** The header a paired device presents its credential in (design D7). */
+export const DEVICE_CREDENTIAL_HEADER = "x-igpm-device";
+
 const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 function generateToken(): string {
@@ -36,6 +57,13 @@ function generateToken(): string {
 export class LocalSessionGuard {
   private readonly token: string;
   private readonly tokenBytes: Uint8Array;
+  /**
+   * Tailnet hostnames accepted in Host/Origin when remote access is on
+   * (design D7). Empty = remote access off = loopback-only (the default).
+   */
+  private remoteHostnames = new Set<string>();
+  /** The device-credential verifier, set only while remote access is on. */
+  private deviceVerifier: DeviceCredentialVerifier | null = null;
 
   constructor(
     readonly config: LocalAuthConfig,
@@ -48,6 +76,62 @@ export class LocalSessionGuard {
   /** The token the CLI must hand to the browser when it opens the app. */
   get sessionToken(): string {
     return this.token;
+  }
+
+  /**
+   * Sets the tailnet-hostname allowlist (design D7). Called by the remote-
+   * access lifecycle when it is enabled (from `tailscale status` `Self.DNSName`)
+   * and cleared (empty array) when it is disabled. Hostnames are lowercased;
+   * empty entries are ignored.
+   */
+  setRemoteHostnames(hostnames: readonly string[]): void {
+    this.remoteHostnames = new Set(
+      hostnames.map((h) => h.trim().toLowerCase()).filter((h) => h.length > 0),
+    );
+  }
+
+  /** The current tailnet-hostname allowlist (empty when remote access is off). */
+  get remoteHostnamesList(): readonly string[] {
+    return [...this.remoteHostnames];
+  }
+
+  /** True when remote access is on (a tailnet hostname is allowlisted). */
+  get remoteAccessEnabled(): boolean {
+    return this.remoteHostnames.size > 0;
+  }
+
+  /**
+   * Injects (or clears) the device-credential verifier (design D3/D7). The
+   * remote-access lifecycle sets it when remote access is enabled and clears
+   * it when disabled; device credentials are only ever accepted while it is
+   * set AND remote access is on.
+   */
+  setDeviceVerifier(verifier: DeviceCredentialVerifier | null): void {
+    this.deviceVerifier = verifier;
+  }
+
+  /**
+   * Verifies a paired device credential (design D7). Accepted only when remote
+   * access is on (allowlist non-empty) and a verifier is set — the two are kept
+   * in sync by the lifecycle, and the allowlist gate is defense in depth so a
+   * stale verifier can never authorize a device while remote access is off.
+   *
+   * The credential is read from the {@link DEVICE_CREDENTIAL_HEADER} header, or
+   * — for **reads only** — from the `device` query param. The query fallback
+   * mirrors the session token's query support for contexts that cannot send
+   * headers (`<img src>`, `<video src>` media); a persistent credential never
+   * rides a state-changing request URL, so mutations require the header.
+   * Returns the device, or `null` when the credential is absent, invalid, or
+   * revoked.
+   */
+  async verifyDeviceCredential(request: Request): Promise<PairedDevice | null> {
+    if (!this.remoteAccessEnabled || this.deviceVerifier === null) return null;
+    let credential = request.headers.get(DEVICE_CREDENTIAL_HEADER);
+    if ((credential === null || credential === "") && request.method.toUpperCase() === "GET") {
+      credential = new URL(request.url).searchParams.get("device");
+    }
+    if (credential === null || credential === "") return null;
+    return this.deviceVerifier(credential);
   }
 
   /** Accepts the token from a header, query param, or cookie. */
@@ -63,31 +147,34 @@ export class LocalSessionGuard {
   }
 
   /**
-   * True when the Host header is absent or matches our loopback binding.
+   * True when the Host header is absent or matches our loopback binding — or,
+   * when remote access is on, an allowlisted tailnet hostname (design D7).
    *
    * An *absent* Host header makes no hostname claim, so there is nothing to
    * rebinding-check: the request still arrived on a 127.0.0.1 socket, and
    * the token + Origin layers below still apply. Browsers and curl always
    * send Host, so this path mainly matters for in-process handling. A
-   * *present* non-loopback Host (the DNS-rebinding case) is rejected.
+   * *present* non-loopback, non-allowlisted Host (the DNS-rebinding case) is
+   * rejected.
    */
   verifyHost(request: Request): boolean {
     const host = request.headers.get("host");
     if (host === null || host === "") return true;
     // Strip port: "localhost:4321" → "localhost"
     const hostname = host.split(":")[0]?.toLowerCase() ?? "";
-    return LOCAL_HOSTNAMES.has(hostname);
+    return LOCAL_HOSTNAMES.has(hostname) || this.remoteHostnames.has(hostname);
   }
 
   /**
    * Validates the Origin for state-changing methods. A strict *same-origin*
-   * Origin (loopback host, our protocol, and exactly the port we bind) or an
-   * absent Origin (non-browser HTTP client) is accepted; anything else is
-   * rejected.
+   * Origin (loopback host, our protocol, and exactly the port we bind), an
+   * allowlisted tailnet Origin (https on 443 — `tailscale serve` terminates
+   * TLS there, design D1/D7), or an absent Origin (non-browser HTTP client)
+   * is accepted; anything else is rejected.
    *
-   * Note the port must match exactly: another loopback service on port 80
-   * (a local dev server is a common case) is *not* same-origin even though
-   * both are localhost. The token gate below is the real barrier — a
+   * Note the loopback port must match exactly: another loopback service on
+   * port 80 (a local dev server is a common case) is *not* same-origin even
+   * though both are localhost. The token gate below is the real barrier — a
    * cross-origin page cannot read it — but the origin rule should state the
    * policy it enforces, not a superset of it.
    */
@@ -106,6 +193,12 @@ export class LocalSessionGuard {
       parsed = new URL(origin);
     } catch {
       return false;
+    }
+    // Tailnet origin (remote access on): https on 443 + allowlisted hostname.
+    // `tailscale serve` terminates TLS on 443, so the port is implicit.
+    if (this.remoteHostnames.has(parsed.hostname)) {
+      const port = parsed.port === "" ? "443" : parsed.port;
+      return parsed.protocol === "https:" && port === "443";
     }
     if (!LOCAL_HOSTNAMES.has(parsed.hostname)) return false;
     // `URL.port` is "" for the protocol's default port (80/443); resolve it

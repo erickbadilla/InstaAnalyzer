@@ -17,6 +17,9 @@ export const en = {
   "nav.accounts": "Accounts",
   "nav.browser": "Browser",
   "nav.settings": "Settings",
+  "nav.primary": "Main navigation",
+  "nav.more": "More",
+  "nav.moreMenu": "More sections",
 
   // Session gate
   "gate.title": "Session required",
@@ -25,6 +28,11 @@ export const en = {
   "gate.hint":
     "Your browser will open the dashboard with the token. No Instagram credentials ever enter this tool.",
   "gate.tryAgain": "I opened it — reload",
+  "gate.revokedTitle": "Access revoked",
+  "gate.revokedBody":
+    "This device's access was revoked by the host. Scan a new pairing code to reconnect.",
+  "gate.revokedHint":
+    "The host can pair this device again from the Remote access screen.",
 
   // Common
   "common.loading": "Loading…",
@@ -512,6 +520,80 @@ export const en = {
   "movement.emptyLost.follower": "No followers lost since the last check",
   "movement.emptyLost.following": "No follows lost since the last check",
   "movement.empty": "No movement since the last check",
+
+  // Remote access (spec `remote-access`)
+  "nav.remoteAccess": "Remote access",
+  "remote.title": "Remote access",
+  "remote.intro":
+    "Reach this dashboard from your own devices over a private Tailscale tailnet. The app stays bound to 127.0.0.1 — Tailscale proxies the tailnet HTTPS endpoint to it.",
+  "remote.status.on": "Remote access is on",
+  "remote.status.off": "Remote access is off",
+  "remote.tailnetUrl": "Tailnet URL",
+  "remote.serving": "Serving",
+  "remote.notServing": "Not serving",
+  "remote.enable": "Enable remote access",
+  "remote.disable": "Disable remote access",
+  "remote.exposureNote":
+    "Every device on your tailnet can reach this URL. Paired-device credentials still gate the API; tailnet ACLs are your responsibility.",
+  "remote.checkAgain": "Check again",
+  "remote.tailscale.not_installed": "Not installed",
+  "remote.tailscale.not_running": "Not running",
+  "remote.tailscale.needs_login": "Needs login",
+  "remote.tailscale.connected": "Connected",
+  "remote.wizard.notInstalled.title": "Tailscale not found",
+  "remote.wizard.notInstalled.body":
+    "Remote access needs Tailscale. Install it from the official site, then come back here.",
+  "remote.wizard.notInstalled.action": "Download Tailscale",
+  "remote.wizard.notRunning.title": "Tailscale is not running",
+  "remote.wizard.notRunning.body": "Start Tailscale on this machine, then come back here.",
+  "remote.wizard.needsLogin.title": "Log in to Tailscale",
+  "remote.wizard.needsLogin.body":
+    "Sign in through the official Tailscale flow. This app never asks for your Tailscale credentials.",
+  "remote.wizard.needsLogin.action": "Open Tailscale",
+  "remote.wizard.connected.title": "Tailscale is connected",
+  "remote.wizard.connected.body":
+    "Enable remote access to expose the dashboard to your tailnet over HTTPS.",
+  "remote.wizard.magicdns":
+    "MagicDNS is disabled, so there is no tailnet hostname. Enable it in the Tailscale admin console to get a trusted-certificate hostname.",
+  "remote.pair.title": "Pair a device",
+  "remote.pair.intro":
+    "Scan this QR code with your phone to pair it. The code is single-use and expires soon.",
+  "remote.pair.label": "Device name",
+  "remote.pair.labelPlaceholder": "e.g. iPhone",
+  "remote.pair.generate": "Generate pairing code",
+  "remote.pair.scanHint": "Scan with your phone's camera",
+  "remote.pair.typedCode": "Or type this code on your phone",
+  "remote.pair.expiresIn": "Expires in {time}",
+  "remote.pair.expired": "This code has expired. Generate a new one.",
+  "remote.pair.noHostname":
+    "A tailnet hostname is needed to build the pairing link. Enable MagicDNS first.",
+  // Phone-side pairing claim (design D5): the device that scanned the QR.
+  "pair.title": "Pairing this device…",
+  "pair.failedTitle": "Pairing failed",
+  "pair.failedHint":
+    "Ask the host to generate a new pairing code, then scan it again.",
+  "pair.failedGeneric":
+    "Could not reach the host. Check your connection and try again.",
+  "remote.devices.title": "Paired devices",
+  "remote.devices.empty": "No devices paired yet.",
+  "remote.devices.lastSeen": "Last seen {when}",
+  "remote.devices.neverSeen": "Never used",
+  "remote.devices.revoked": "Revoked",
+  "remote.devices.revoke": "Revoke",
+  "remote.devices.revokeConfirm":
+    "Revoke this device's credential? It will no longer be able to reach the dashboard.",
+
+  // Notifications (paired-device Web Push; design D6)
+  "remote.notifications.title": "Notifications on this device",
+  "remote.notifications.intro":
+    "Get a notification when an operation finishes, or when Instagram pauses a run and you need to resume. Notifications carry counts only — never usernames or message text.",
+  "remote.notifications.enable": "Enable notifications",
+  "remote.notifications.disable": "Disable notifications",
+  "remote.notifications.on": "Notifications are on for this device",
+  "remote.notifications.off": "Notifications are off",
+  "remote.notifications.denied":
+    "Notifications are blocked in this browser's site settings. Allow notifications for this site, then try again.",
+  "remote.notifications.unsupported": "This browser does not support push notifications.",
 
   // Settings
   "set.title": "Settings",

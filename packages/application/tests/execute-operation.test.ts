@@ -15,6 +15,8 @@ import {
   type BrowserSessionState,
   type DMInboxScanResult,
   type DMReadResult,
+  type LifecycleNotification,
+  type LifecycleNotifierPort,
   type StoryTrayScanResult,
   type StoryViewOptions,
   type StoryViewRunResult,
@@ -205,7 +207,19 @@ function makeOperation(
   return { operation, items };
 }
 
-function setup() {
+/**
+ * Records the lifecycle notifications a use case emits (design D6). The
+ * recording is synchronous inside `notify`, so a fire-and-forget call is
+ * observable as soon as the triggering `status()`/`execute()` returns.
+ */
+class RecordingNotifier implements LifecycleNotifierPort {
+  readonly calls: LifecycleNotification[] = [];
+  async notify(notification: LifecycleNotification): Promise<void> {
+    this.calls.push(notification);
+  }
+}
+
+function setup(notifier?: LifecycleNotifierPort) {
   const profiles = new MemoryProfileRepository();
   const operations = new MemoryOperationRepository();
   const uow = new MemoryUnitOfWork();
@@ -219,6 +233,7 @@ function setup() {
     browser,
     reportItemResults,
     cancelOperation,
+    notifier,
   );
   profiles.upsertMany([profile("p1", "alice"), profile("p2", "bob")]);
   return { profiles, operations, uow, browser, useCase };
@@ -748,5 +763,177 @@ describe("ExecuteOperationUseCase.cancel", () => {
     await expect(ctx.useCase.cancel(operation.id)).rejects.toMatchObject({
       code: "OPERATION_CONFLICT",
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lifecycle push notifications (design D6; task 6.3). The use case emits a
+// notification when a run settles: `operation_completed` for a terminal
+// status, `challenge_detected` for a challenge hard-stop. The payload carries
+// the event class and aggregate counts ONLY — never usernames or DM text.
+// ---------------------------------------------------------------------------
+
+describe("ExecuteOperationUseCase lifecycle notifications", () => {
+  test("a completed run notifies operation_completed with aggregate counts", async () => {
+    const notifier = new RecordingNotifier();
+    const ctx = setup(notifier);
+    const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "ready", ["p1", "p2"]);
+    ctx.operations.create(operation, items);
+    await ctx.useCase.execute(operation.id);
+
+    ctx.browser.results = [
+      {
+        profileId: "p1",
+        username: "alice",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "following",
+        stateAfter: "not_following",
+        message: null,
+      },
+      {
+        profileId: "p2",
+        username: "bob",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "following",
+        stateAfter: "not_following",
+        message: null,
+      },
+    ];
+    ctx.browser.runState = "done";
+
+    await ctx.useCase.status(operation.id);
+
+    expect(notifier.calls).toHaveLength(1);
+    expect(notifier.calls[0]!.event).toBe("operation_completed");
+    expect(notifier.calls[0]!.counts).toEqual({ completed: 2, failed: 0, pending: 0 });
+  });
+
+  test("a challenge hard-stop notifies challenge_detected (resume needed)", async () => {
+    const notifier = new RecordingNotifier();
+    const ctx = setup(notifier);
+    const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "ready", ["p1", "p2"]);
+    ctx.operations.create(operation, items);
+    await ctx.useCase.execute(operation.id);
+
+    ctx.browser.results = [
+      {
+        profileId: "p1",
+        username: "alice",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "following",
+        stateAfter: "not_following",
+        message: null,
+      },
+      {
+        profileId: "p2",
+        username: "bob",
+        outcome: "restricted",
+        verified: false,
+        stateBefore: null,
+        stateAfter: null,
+        message: "Instagram showed a security challenge.",
+      },
+    ];
+    ctx.browser.runState = "restricted";
+
+    await ctx.useCase.status(operation.id);
+
+    expect(notifier.calls).toHaveLength(1);
+    expect(notifier.calls[0]!.event).toBe("challenge_detected");
+    // p1 completed, p2 is pending (awaiting the resume).
+    expect(notifier.calls[0]!.counts).toEqual({ completed: 1, failed: 0, pending: 1 });
+  });
+
+  test("the notification carries only the event class and counts — no usernames", async () => {
+    const notifier = new RecordingNotifier();
+    const ctx = setup(notifier);
+    const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "ready", ["p1", "p2"]);
+    ctx.operations.create(operation, items);
+    await ctx.useCase.execute(operation.id);
+
+    ctx.browser.results = [
+      {
+        profileId: "p1",
+        username: "alice",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "following",
+        stateAfter: "not_following",
+        message: null,
+      },
+      {
+        profileId: "p2",
+        username: "bob",
+        outcome: "restricted",
+        verified: false,
+        stateBefore: null,
+        stateAfter: null,
+        message: "Instagram showed a security challenge.",
+      },
+    ];
+    ctx.browser.runState = "restricted";
+
+    await ctx.useCase.status(operation.id);
+
+    expect(notifier.calls).toHaveLength(1);
+    const notification = notifier.calls[0]!;
+    // The shape is exactly { event, counts } — nothing else can ride along.
+    expect(Object.keys(notification).sort()).toEqual(["counts", "event"]);
+    // The serialized payload names the event and counts only: no usernames,
+    // no profile ids, no DM text (spec `remote-access` — minimal payloads).
+    const serialized = JSON.stringify(notification);
+    expect(serialized).not.toContain("alice");
+    expect(serialized).not.toContain("bob");
+    expect(serialized).not.toContain("p1");
+    expect(serialized).not.toContain("p2");
+    // The item's message text ("Instagram showed a security challenge.") must
+    // not ride along either — only the event class and the counts.
+    expect(serialized).not.toContain("Instagram");
+    expect(serialized).not.toContain("security challenge");
+  });
+
+  test("a non-challenge pause (lost agent job) does not notify", async () => {
+    const notifier = new RecordingNotifier();
+    const ctx = setup(notifier);
+    const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "ready", ["p1"]);
+    ctx.operations.create(operation, items);
+    await ctx.useCase.execute(operation.id);
+
+    // The API/agent restarted: the job table is gone (not a challenge).
+    ctx.browser.hasJob = false;
+    ctx.browser.runState = "idle";
+
+    await ctx.useCase.status(operation.id);
+
+    expect(notifier.calls).toHaveLength(0);
+  });
+
+  test("the completion notification fires exactly once (repeat polls do not re-notify)", async () => {
+    const notifier = new RecordingNotifier();
+    const ctx = setup(notifier);
+    const { operation, items } = makeOperation(opId(), "UNFOLLOW_ACCOUNT", "ready", ["p1"]);
+    ctx.operations.create(operation, items);
+    await ctx.useCase.execute(operation.id);
+
+    ctx.browser.results = [
+      {
+        profileId: "p1",
+        username: "alice",
+        outcome: "succeeded",
+        verified: true,
+        stateBefore: "following",
+        stateAfter: "not_following",
+        message: null,
+      },
+    ];
+    ctx.browser.runState = "done";
+
+    await ctx.useCase.status(operation.id);
+    await ctx.useCase.status(operation.id); // repeat poll — already absorbed
+
+    expect(notifier.calls).toHaveLength(1);
   });
 });

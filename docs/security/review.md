@@ -14,13 +14,23 @@ Operation authorization, (Phase 10) Supervised browser execution, the Story incl
 
 The application is **local-first and single-user**. The trust boundary is the machine:
 
-- The server binds `127.0.0.1` only — never the network. There is no remote attacker to defend
-  against; the adversaries are (a) other processes on the machine, (b) web pages opened in any
-  browser (they can reach loopback), and (c) the user's own mistakes.
+- The server binds `127.0.0.1` only — never the network. The adversaries are (a) other processes on
+  the machine, (b) web pages opened in any browser (they can reach loopback), and (c) the user's own
+  mistakes.
+- **Remote access (opt-in, off by default — spec `remote-access`) widens the attacker set.** When the
+  user enables it, `tailscale serve` proxies the tailnet HTTPS endpoint to the app's existing
+  loopback port, so **devices on the user's own tailnet** become a fourth adversary (d). The app's
+  listener is still `127.0.0.1` — `tailscaled`, a trusted system component, does the exposure
+  (design D1), and the app never binds a non-loopback interface in either mode. The tailnet is the
+  user's private network (their own devices), not the public internet: no Funnel, no router
+  port-forwarding. Defenses for (d): the tailnet-hostname allowlist on Host/Origin, durable
+  revocable device credentials (stored hashed, §17), and the unchanged token gate.
 - Anything that runs on the machine can read the data directory by its contents; the defense is
   restrictive permissions (0700 directories, 0600 files), not obscurity.
 - The per-startup session token is the gate for the HTTP API. It defends against _other_ processes
   and _other_ web pages, which is exactly the boundary the spec draws ("localhost is not trusted").
+  When remote access is on, a paired device credential is an _additional_ authorization (§17) — the
+  token gate itself is unchanged, and the session cookie is never handed to a remote device.
 
 There is no multi-user story: "accounts" are the one user's own Instagram accounts, all equally
 trusted.
@@ -32,9 +42,9 @@ trusted.
 
 | Layer  | Control                                                                                                                                                            |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Host   | Must be absent or a loopback name (`127.0.0.1`, `localhost`, `::1`). Defeats DNS-rebinding style Host forgery.                                                     |
-| Origin | State-changing methods must be same-origin (strict: loopback host + our protocol + exactly our port) or absent (non-browser client).                               |
-| Token  | Every `/api/*` request must present the 256-bit per-startup token (header, query, or `HttpOnly; SameSite=Strict; Secure` cookie), compared with `timingSafeEqual`. |
+| Host   | Must be absent or a loopback name (`127.0.0.1`, `localhost`, `::1`) — or, when remote access is on, an allowlisted tailnet hostname (§17). Defeats DNS-rebinding style Host forgery. |
+| Origin | State-changing methods must be same-origin (strict: loopback host + our protocol + exactly our port), an allowlisted tailnet https origin (remote access on, §17), or absent (non-browser client). |
+| Token  | Every `/api/*` request must present the 256-bit per-startup token (header, query, or `HttpOnly; SameSite=Strict; Secure` cookie), compared with `timingSafeEqual` — or, when remote access is on, a valid paired-device credential (§17). The pairing-claim route is exempt from the token gate (the device has no token yet; it is rate-limited instead). |
 
 - The token is generated with `crypto.getRandomValues`-equivalent strength (`randomBytes(32)`) on
   each start, held in memory only, and handed to the browser once, in the URL the CLI opens. It is
@@ -43,6 +53,9 @@ trusted.
   of another origin; the cookie is `HttpOnly` and `SameSite=Strict`), so it cannot pass the token
   gate even if it could pass Origin. The origin rule and the token gate each fail closed
   independently.
+- **The session cookie is never leaked to a remote device.** The `Set-Cookie` refresh is sent only on
+  token-authorized responses; a device-authorized request (§17) and the pairing-claim route get no
+  cookie, so a paired phone never receives the host's startup token.
 - **Finding (fixed):** the origin rule accepted protocol-default ports 80/443, so another localhost
   service (a common dev-server case) would count as same-origin for mutations. Not exploitable today
   — the token gate still blocks it — but the rule no longer states a superset of the policy:
@@ -519,6 +532,61 @@ consented per run; its security properties:
   0700/0600 (§3), the API loopback-only, and the per-thread + delete-all controls bound
   accumulation within a session.
 
+## 17. Remote access: the tailnet dashboard (spec `remote-access`)
+
+Remote access makes the dashboard reachable from the user's own devices over a private Tailscale
+tailnet. It is **opt-in and off by default**; when off, every loopback behavior above is unchanged.
+Its security properties:
+
+- **The app never binds a non-loopback interface.** Enabling remote access runs `tailscale serve`, so
+  `tailscaled` — a trusted system component — proxies the tailnet HTTPS endpoint to the app's
+  existing `127.0.0.1` port (design D1). The listener host is a typed contract (`127.0.0.1`); the
+  exposure is done by the OS, not the app. There is no Funnel and no router port-forwarding: the
+  tailnet is the user's private network, not the public internet.
+- **The app never handles Tailscale account credentials.** Tailscale is detected (known install paths
+  per OS + `tailscale status --json`), never bundled, installed, or auto-updated. The setup wizard
+  delegates login to the official flow and never collects, requests, or stores credentials — the
+  no-passwords invariant (§4) holds. Pairing only ever trades an ephemeral token for a device
+  credential.
+- **The tailnet hostname is allowlisted, not wildcarded.** `LocalSessionGuard` accepts the tailnet
+  hostname (from `tailscale status` `Self.DNSName`) in Host/Origin validation only while remote
+  access is on (design D7). A non-allowlisted host — including a lookalike that merely contains the
+  tailnet name — is still rejected (the DNS-rebinding defense is intact). The tailnet origin must be
+  https on 443 (the secure context `tailscale serve` terminates TLS in).
+- **Device credentials are durable, revocable, and stored hashed.** A paired device exchanges a
+  one-time token for a high-entropy (256-bit) credential; only its SHA-256 hash is stored (SQLite,
+  0600 — design D3), so a database leak exposes no usable credential. Verification is a constant-time
+  scan over the unrevoked hashes (no short-circuit). Revoking a device invalidates its credential;
+  subsequent requests from it are refused. The credential is shown to the device once (at claim) and
+  never persisted server-side.
+- **Pairing tokens are ephemeral, single-use, and short-TTL.** A token is generated on demand, held
+  in memory with a ~3-minute TTL, and consumed on claim — never persisted (design D4). It doubles as
+  the short human-typeable code (Crockford base32, no I/L/O/U) and is rendered as a QR whose token
+  rides the URL _fragment_ (never sent to the server, so it never appears in access logs — design
+  D5). The claim endpoint is **rate-limited** (10 attempts/minute/client) because the token is the
+  only secret a remote device can present before pairing.
+- **The claim route is exempt from the token gate — and only that route.** The pairing device has no
+  startup token yet (that is the point of pairing), so `POST /api/pairing/claim` skips the token gate
+  but still passes the Host/Origin checks and the rate limiter. Every other `/api` route keeps the
+  token gate (or, when remote access is on, the device-credential path).
+- **A device credential is an _additional_ authorization, never a replacement for the whole gate.**
+  It is checked only when the startup token is absent or invalid, so token-carrying requests never
+  touch the device store. It is accepted only while remote access is on (allowlist non-empty) _and_ a
+  verifier is wired — defense in depth, so a stale verifier can never authorize a device while remote
+  access is off. The session cookie is never sent to a device-authorized or claim response (§1), so a
+  paired phone never receives the host's startup token.
+- **A device credential is presented via the `x-igpm-device` header, or the `device` query param for
+  reads only.** The header is the normal path (the dashboard's fetch wrapper attaches it to every
+  request). Because `<img>`/`<video>` sources cannot send headers, a paired device's credential also
+  rides the `device` query param — but **only on `GET`**, mirroring the session token's existing query
+  support for media (§15). A persistent credential never rides a state-changing request URL, so
+  mutations require the header. The dashboard appends the credential only to `/api/`-prefixed
+  (same-origin) URLs, so it never reaches an external host.
+- **Remote access does not change how operations execute.** The remote client is a control surface
+  only: operations still run supervised in the visible browser (ADR 0013) with read-back
+  verification, and a challenge still hard-stops the run (no auto-retry). A remote user resolves the
+  challenge in the host's window and resumes explicitly — remote access never bypasses the hard stop.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
@@ -535,6 +603,7 @@ consented per run; its security properties:
 | Block's both-ways blast radius                   | Block hides **all** content both ways and severs the follow both ways — the most destructive action in the product, and unlike the inclusion/CF reconciliations its side effect is not re-reconcilable in bulk (unblock is per person). Accepted because: the consent descriptor discloses exactly that before the run starts (§12); the run is visible, stoppable, human-paced, and challenge-stopped like every supervised run; every item is read back (menu state before AND after the click; row-absence polling for unblock) and anything that does not stick is reported unconfirmed with a "verify in the open window" message, never assumed; and the action is reversible per person through the supervised unblock flow (ADR 0023). The batch block-rate challenge risk is the same accepted residual risk as any supervised run ("Account restriction during a supervised run", above). |
 | Story viewing's platform-evasion risk            | The view-record interception (ADR 0024) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, wider than a supervised run's because the mutation is suppressed rather than performed. Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§14); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; and the user can simply not enable it — every other capability works without it. |
 | DM reading's platform-evasion risk               | The "Seen"-receipt interception (ADR 0025) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, and the suppressed receipt is a read-marking mutation (wider than a supervised run's because the mutation is suppressed rather than performed). Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§16); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; inbox discovery is receipt-free (it never opens a thread); and the user can simply not enable it — every other capability works without it. |
+| Remote access exposes the dashboard to the tailnet | `tailscale serve` exposes the dashboard to **every device on the user's tailnet**, not just the paired phone — a compromised or rogue tailnet device could reach the login surface. Accepted because: the feature is off by default and explicitly opt-in (§17); the tailnet is the user's own private network (no Funnel, no port-forwarding); the app's listener stays `127.0.0.1`; the tailnet hostname is allowlisted (not wildcarded); the API is still gated by the startup token or a revocable device credential (hashed, constant-time verified); pairing tokens are short-TTL, single-use, and rate-limited; and tailnet ACLs are the user's responsibility (the wizard states the exposure). The user can simply not enable it — every other capability works without it. |
 
 ## Verification
 
@@ -544,6 +613,24 @@ The Phase 9 fixes have automated coverage:
 - `app.test.ts` — integration: 403 for a foreign loopback-port origin; 404 for a browser start with
   an unknown account
 - `database.test.ts` — file mode 0600 (POSIX-conditional)
+
+The remote-access pass (spec `remote-access`) has automated coverage:
+
+- `packages/infrastructure/tests/local-auth.test.ts` — the tailnet-hostname allowlist and
+  device-credential branches: Host/Origin accept the allowlisted tailnet hostname only when remote
+  access is on (a lookalike host is still rejected), a tailnet https origin on 443 is accepted, a
+  device credential is accepted only while remote access is on and a verifier is wired, the
+  `device` query param authorizes a **read** but never a mutation (and the header wins when both are
+  present), and clearing the allowlist disables remote access (loopback unchanged)
+- `packages/infrastructure/tests/paired-device-repo.test.ts` — the credential is stored hashed (never
+  plaintext), verify is constant-time over unrevoked hashes, revoke invalidates, list never leaks the
+  credential or its hash
+- `packages/application/tests/pairing.test.ts` — the one-time token is short-TTL and single-use
+  (expiry, reuse, and expired-token rejection), claim mints a durable credential, revoke/list
+- `apps/api/tests/app.test.ts` — the pairing routes (session/claim/list/revoke) and the claim
+  rate-limit; the security plugin's tailnet-origin acceptance, device-credential authorization,
+  revoked-credential refusal, claim token-gate exemption, and the session cookie never leaking to a
+  device-authorized or claim response
 
 The Phase 10 supervised execution has automated coverage:
 

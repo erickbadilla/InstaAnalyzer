@@ -26,7 +26,10 @@ import {
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  PairingUseCase,
   PrepareOperationUseCase,
+  PushSubscriptionUseCase,
+  RemoteAccessUseCase,
   ReplacePrivacyListMembersUseCase,
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
@@ -40,17 +43,27 @@ import {
 } from "@instaanalyzer/application";
 import {
   createDatabaseContext,
+  DEFAULT_VAPID_SUBJECT,
   FilesystemStoryTempStore,
+  generateVapidKeys,
   LocalSessionGuard,
   NativeFolderPicker,
   SupervisedBrowserManagement,
+  TailscaleCliClient,
   UnavailableBrowserSession,
+  WebPushNotifier,
   type DatabaseContext,
 } from "@instaanalyzer/infrastructure";
 
 export interface CompositionConfig {
   readonly guard: LocalSessionGuard;
   readonly version: string;
+  /**
+   * The app's loopback port — the `tailscale serve` proxy target when remote
+   * access is enabled (design D1). Always a fixed port (never ephemeral), so
+   * the serve target is stable across restarts.
+   */
+  readonly port: number;
   /** Built dashboard directory, when present. */
   readonly staticDir?: string;
   /**
@@ -183,6 +196,10 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
       browser,
       reportItemResults,
       cancelOperation,
+      // Lifecycle push sender (design D6; task 6.3): operation terminal-state
+      // and challenge-detected events are pushed to subscribed devices via the
+      // OS push service. Best-effort — a push failure never breaks a run.
+      new WebPushNotifier(db.pushSubscriptions, db.settings, DEFAULT_VAPID_SUBJECT),
     ),
     reportItemResults,
     cancelOperation,
@@ -199,6 +216,16 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     dmReading,
     dmMessages: db.dmMessages,
     folderPicker: new NativeFolderPicker(),
+    // Remote access (spec `remote-access`): device pairing over the tailnet.
+    pairing: new PairingUseCase(db.pairedDevices),
+    // Remote-access lifecycle (design D1/D2): `tailscale serve` proxies the
+    // tailnet HTTPS endpoint to the loopback port; the app's listener stays
+    // 127.0.0.1. Off by default; enabling is an explicit user action.
+    remoteAccess: new RemoteAccessUseCase(new TailscaleCliClient(), db.settings, config.port),
+    // Web Push (design D6): VAPID key load-or-generate (the key factory is
+    // injectable — the application layer stays free of `web-push`) + the
+    // paired-device subscription store.
+    push: new PushSubscriptionUseCase(db.settings, db.pushSubscriptions, generateVapidKeys),
     staticDir: config.staticDir,
   };
 }

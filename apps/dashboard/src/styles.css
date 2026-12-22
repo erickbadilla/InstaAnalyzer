@@ -289,10 +289,140 @@ a:hover {
   flex: 1;
 }
 
+/* The account switcher keeps a usable floor on desktop; at phone widths it
+   shrinks (and the redundant name note hides — the select already names the
+   active account) so the topbar never overflows a narrow viewport. */
+.topbar-account {
+  min-width: 180px;
+}
+
 .content {
   flex: 1;
   overflow-y: auto;
   padding: 20px;
+}
+
+/* --------------------------- mobile navigation --------------------------- */
+/* Design D8 (mobile-pwa spec): at phone widths the sidebar is hidden (the
+   grid media query below), so a fixed bottom tab bar carries the primary
+   destinations and the rest live under "More". Rendered at every width but
+   only visible at ≤800px — the desktop layout is untouched. */
+
+.mobile-nav {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .mobile-nav {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+  }
+
+  .tabbar {
+    display: flex;
+    background: var(--bg-elevated);
+    border-top: 1px solid var(--border);
+    /* The safe-area inset keeps the bar clear of the home indicator on
+       devices that report one (0 elsewhere). */
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .tabbar a,
+  .tabbar .tabbar-more {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 7px 2px;
+    border: none;
+    background: none;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1.2;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .tabbar a:hover,
+  .tabbar .tabbar-more:hover {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .tabbar .glyph {
+    font-size: 17px;
+    line-height: 1;
+  }
+
+  .tabbar a.active,
+  .tabbar .tabbar-more.active {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* The "More" sheet: the remaining destinations, anchored above the bar. */
+  .more-sheet {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    max-height: 55vh;
+    overflow-y: auto;
+    padding: 8px;
+    background: var(--bg-elevated);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .more-sheet a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 9px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    font-size: 13px;
+    text-decoration: none;
+  }
+
+  .more-sheet a:hover {
+    background: var(--surface);
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .more-sheet a.active {
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Keep the last row of content clear of the fixed bar, and toasts above
+     it (a toast at bottom:18px would cover the bar on a phone). */
+  .content {
+    padding-bottom: 84px;
+  }
+  .toasts {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The topbar must not overflow a narrow viewport: the account switcher
+     shrinks and the redundant name note (the select already names the active
+     account) gives up its space. */
+  .topbar-account {
+    min-width: 0;
+  }
+  .topbar-account-name {
+    display: none;
+  }
 }
 
 /* ------------------------------- controls ------------------------------- */
@@ -559,6 +689,46 @@ table.grid-table {
   background: var(--surface-2);
 }
 
+/* The operation-detail item table reflows to stacked cards on a phone: its
+   columns (profile, status, verification, spacer, actions) cannot fit a
+   phone viewport, so each item becomes a card — the profile on top, then the
+   status / verification badges, then any actions. Empty spacer cells drop. */
+@media (max-width: 800px) {
+  .ops-items,
+  .ops-items tbody {
+    display: block;
+  }
+  .ops-items thead {
+    display: none;
+  }
+  .ops-items tbody tr {
+    display: block;
+    border-bottom: 1px solid var(--border);
+    padding: 10px 12px;
+  }
+  .ops-items tbody tr:last-child {
+    border-bottom: none;
+  }
+  .ops-items td {
+    display: block;
+    width: 100%;
+    border: none;
+    padding: 3px 0;
+  }
+  .ops-items td:empty {
+    display: none;
+  }
+  /* The profile cell is a flex row (avatar + name); the name is the flex
+     child that must give way — a long display name truncates with an
+     ellipsis instead of forcing the card wider than the viewport. */
+  .ops-item-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
 /* A clickable row's primary cell as a real button (keyboard access for
    clickable rows — WCAG 2.1.1): visually identical to plain cell content;
    the native <button> provides focus, Enter/Space activation, and an
@@ -603,6 +773,33 @@ table.grid-table {
 
 .vlist-row:hover {
   background: var(--surface-2);
+}
+
+/* The profile name cell in a virtualized row: content-sized but the first
+   to give way — a long username / display name truncates with an ellipsis
+   instead of widening the row past the list (the row is a fixed height, so
+   it cannot wrap). The fixed controls (badge / action button) must not
+   shrink, or their nowrap text would spill instead. */
+.vlist-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vlist-row .badge,
+.vlist-row .btn {
+  flex-shrink: 0;
+}
+
+/* On a phone the per-row "Prepare …" action is dropped: the relationship
+   badge plus the action button together are wider than a phone viewport, and
+   the same operation is one tap away via the row checkbox + the sticky action
+   bar (which appears for any selection). Hiding it keeps every row inside the
+   list instead of scrolling the whole list sideways. */
+@media (max-width: 800px) {
+  .vlist-prepare {
+    display: none;
+  }
 }
 
 /* ------------------------------- badges --------------------------------- */
@@ -735,6 +932,28 @@ table.grid-table {
 .spread {
   justify-content: space-between;
 }
+
+/* Operations list header: the type/status filter selects size to their
+   widest option ("Apply Close Friends selection", "Awaiting user action"),
+   which together overflow a phone viewport and scroll the whole content
+   area sideways. At phone widths the header stacks (title over filters)
+   and each filter shares the row width, so a select clips its label
+   instead of pushing the page wide (the dropdown still shows full text). */
+@media (max-width: 800px) {
+  .ops-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ops-filters .field {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .ops-filters .select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
 .stack {
   display: flex;
   flex-direction: column;

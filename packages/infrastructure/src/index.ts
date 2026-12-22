@@ -11,6 +11,7 @@ export {
   SqliteOperationRepository,
   SqlitePrivacyListRepository,
   SqliteProfileRepository,
+  SqlitePushSubscriptionRepository,
   SqliteSettingsRepository,
   SqliteSnapshotRepository,
   SqliteStoryMediaRepository,
@@ -18,8 +19,12 @@ export {
 } from "./database";
 export type { DatabaseContext } from "./database";
 
-export { LocalSessionGuard, sessionCookie } from "./security/local-auth";
-export type { LocalAuthConfig } from "./security/local-auth";
+export {
+  LocalSessionGuard,
+  sessionCookie,
+  DEVICE_CREDENTIAL_HEADER,
+} from "./security/local-auth";
+export type { LocalAuthConfig, DeviceCredentialVerifier } from "./security/local-auth";
 
 export {
   UnavailableBrowserSession,
@@ -69,3 +74,23 @@ export {
   isEmbeddedVirtualPath,
 } from "./filesystem/embedded-assets";
 export type { EmbeddedFile } from "./filesystem/embedded-assets";
+
+export {
+  TailscaleCliClient,
+  knownInstallPaths,
+  type TailscaleClientOptions,
+  type TailscaleCommandResult,
+  type TailscaleCommandRunner,
+} from "./tailscale/client";
+
+export { generateVapidKeys } from "./push/vapid";
+export {
+  WebPushNotifier,
+  createWebPushTransport,
+  DEFAULT_VAPID_SUBJECT,
+} from "./push/notifier";
+export type {
+  WebPushSubscription,
+  WebPushSendOptions,
+  WebPushTransport,
+} from "./push/notifier";

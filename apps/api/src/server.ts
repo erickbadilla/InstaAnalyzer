@@ -1,4 +1,5 @@
 import { createApp } from "./app";
+import { applyRemoteAccessToGuard } from "./modules/remote-access";
 import type { AppDependencies } from "./deps";
 
 /**
@@ -30,12 +31,21 @@ interface BoundServer {
   stop(closeActiveConnections?: boolean): void | Promise<void>;
 }
 
-export function startServer(
+export async function startServer(
   deps: AppDependencies,
   options: { port?: number } = {},
 ): Promise<LocalServerHandle> {
   const port = options.port ?? 4321;
   const app = createApp(deps);
+
+  // Startup guard sync (design D7): when remote access was persisted as on,
+  // re-arm the guard's tailnet-hostname allowlist + device verifier BEFORE the
+  // server accepts requests, so a paired device is authorized from the first
+  // request. Skipped entirely when off (the default) — no Tailscale CLI call.
+  if (await deps.remoteAccess.isEnabled()) {
+    const status = await deps.remoteAccess.getStatus();
+    applyRemoteAccessToGuard(deps, status);
+  }
 
   return new Promise((resolvePromise, rejectPromise) => {
     let server: BoundServer | null = null;

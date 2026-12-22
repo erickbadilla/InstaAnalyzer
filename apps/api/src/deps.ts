@@ -27,7 +27,10 @@ import type {
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  PairingUseCase,
   PrepareOperationUseCase,
+  PushSubscriptionUseCase,
+  RemoteAccessUseCase,
   RelationshipManagementPort,
   ReplacePrivacyListMembersUseCase,
   ReportItemResultsUseCase,
@@ -143,6 +146,23 @@ export interface AppDependencies {
    * path is recorded. Tests inject a fake.
    */
   readonly folderPicker: FolderPickerPort;
+
+  // Remote access (spec `remote-access`): device pairing — one-time tokens,
+  // durable revocable credentials, paired-device management.
+  readonly pairing: PairingUseCase;
+  /**
+   * Remote-access lifecycle (design D1/D2): enable/disable `tailscale serve`
+   * to the loopback port, verify it is serving, persist the state. The
+   * listener stays `127.0.0.1` — `tailscaled` does the exposure.
+   */
+  readonly remoteAccess: RemoteAccessUseCase;
+  /**
+   * Web Push subscription management (design D6; spec `remote-access` —
+   * mobile-pwa delta): VAPID key load-or-generate + the paired-device
+   * subscription store. The outbound push sender is a separate concern
+   * (task 6.3).
+   */
+  readonly push: PushSubscriptionUseCase;
 
   /** Absolute path of the built dashboard to serve; omit for API-only use. */
   readonly staticDir?: string;

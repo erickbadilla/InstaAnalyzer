@@ -33,6 +33,8 @@ import type {
   DmMessageRepository,
   OperationListQuery,
   OperationRepository,
+  PairedDevice,
+  PairedDeviceRepository,
   PrivacyListRepository,
   ProfileRepository,
   ProfileSearchQuery,
@@ -42,6 +44,9 @@ import type {
   StoryTempStore,
   StoryTrayScanResult,
   StoryViewRunResult,
+  TailscaleClient,
+  TailscaleServeResult,
+  TailscaleStatus,
   UnitOfWork,
   ImportRecordRepository,
   RelationshipManagementPort,
@@ -400,6 +405,100 @@ export class MemorySettingsRepository implements SettingsRepository {
   }
   async getAll(): Promise<Record<string, string>> {
     return Object.fromEntries(this.rows);
+  }
+}
+
+/**
+ * In-memory paired-device store (design D3). The fake keeps the plaintext
+ * credential for `verify` (the real repo stores only a hash — that is verified
+ * separately in the infrastructure tests); the use-case tests care about the
+ * issue/revoke/list semantics, not the hashing.
+ */
+export class MemoryPairedDeviceRepository implements PairedDeviceRepository {
+  private readonly devices = new Map<string, PairedDevice>();
+  /** credential → device id (the fake's stand-in for the hash lookup). */
+  private readonly credentials = new Map<string, string>();
+  private counter = 0;
+
+  async issue(label: string): Promise<{ device: PairedDevice; credential: string }> {
+    const id = `device-${++this.counter}`;
+    const credential = `credential-${id}`;
+    const device: PairedDevice = {
+      id,
+      label,
+      createdAt: new Date().toISOString(),
+      lastSeenAt: null,
+      revokedAt: null,
+    };
+    this.devices.set(id, device);
+    this.credentials.set(credential, id);
+    return { device, credential };
+  }
+
+  async verify(credential: string): Promise<PairedDevice | null> {
+    const id = this.credentials.get(credential);
+    if (id === undefined) return null;
+    const device = this.devices.get(id);
+    if (device === undefined || device.revokedAt !== null) return null;
+    const updated = { ...device, lastSeenAt: new Date().toISOString() };
+    this.devices.set(id, updated);
+    return updated;
+  }
+
+  async list(): Promise<PairedDevice[]> {
+    // Newest first (insertion order reversed).
+    return [...this.devices.values()].reverse();
+  }
+
+  async revoke(id: string): Promise<boolean> {
+    const device = this.devices.get(id);
+    if (device === undefined || device.revokedAt !== null) return false;
+    this.devices.set(id, { ...device, revokedAt: new Date().toISOString() });
+    return true;
+  }
+}
+
+/**
+ * Configurable fake Tailscale client (design D2) for the remote-access
+ * use-case tests. Simulates the CLI's behaviour without a real Tailscale:
+ * the detected status and each serve action's result are injectable, and the
+ * calls are recorded so tests can assert the enable/verify/reset sequence.
+ */
+export class FakeTailscaleClient implements TailscaleClient {
+  /** The status `detect()` returns. */
+  status: TailscaleStatus;
+  /** The results the serve actions return (default: success). */
+  enableResult: TailscaleServeResult = { ok: true, message: null };
+  verifyResult: TailscaleServeResult = { ok: true, message: null };
+  resetResult: TailscaleServeResult = { ok: true, message: null };
+  /** The ports `enableServe` was called with, in order. */
+  readonly enabledPorts: number[] = [];
+  /** The sequence of calls, for order assertions. */
+  readonly calls: string[] = [];
+
+  constructor(status: TailscaleStatus) {
+    this.status = status;
+  }
+
+  async detect(): Promise<TailscaleStatus> {
+    this.calls.push("detect");
+    return this.status;
+  }
+
+  async enableServe(port: number): Promise<TailscaleServeResult> {
+    this.calls.push("enableServe");
+    this.enabledPorts.push(port);
+    return this.enableResult;
+  }
+
+  async verifyServe(): Promise<TailscaleServeResult> {
+    this.calls.push("verifyServe");
+    return this.verifyResult;
+  }
+
+  async resetServe(): Promise<TailscaleServeResult> {
+    this.calls.push("resetServe");
+    return this.resetResult;
   }
 }
 

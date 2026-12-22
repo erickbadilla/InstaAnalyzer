@@ -1,6 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, call } from "./api";
+import {
+  getExistingSubscription,
+  getPushStatus,
+  serializeSubscription,
+  subscribeToPush,
+} from "./push";
 import type {
   MovementDirection,
   MovementKind,
@@ -1030,6 +1036,139 @@ export function useDeleteDMMessages() {
         }),
       ),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["dm-messages"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Remote access (spec `remote-access`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The remote-access status: the persisted enabled state + live Tailscale
+ * detection + whether `tailscale serve` is actually proxying. The wizard
+ * renders its state machine from this.
+ */
+export function useRemoteAccessStatus() {
+  return useQuery({
+    queryKey: ["remote-access", "status"],
+    queryFn: () => call(api("/api/remote-access/status", { method: "GET" })),
+    retry: false,
+  });
+}
+
+/**
+ * Enables remote access: configures `tailscale serve` to the loopback port,
+ * verifies it is serving, and syncs the security guard. Refuses (409) unless
+ * Tailscale is connected; surfaces a serve failure (502) honestly.
+ */
+export function useEnableRemoteAccess() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => call(api("/api/remote-access/enable", { method: "POST" })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["remote-access"] }),
+  });
+}
+
+/** Disables remote access: resets `tailscale serve` and clears the guard. */
+export function useDisableRemoteAccess() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => call(api("/api/remote-access/disable", { method: "POST" })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["remote-access"] }),
+  });
+}
+
+/**
+ * Generates a one-time pairing session (short token + expiry, design D4). The
+ * token is rendered as a QR + typed code; it is single-use and never persisted.
+ */
+export function useCreatePairingSession() {
+  return useMutation({
+    mutationFn: (label: string) =>
+      call(api("/api/pairing/session", { method: "POST", body: { label } })),
+  });
+}
+
+/** The paired-device list (label + created/last-seen/revoked times). */
+export function usePairedDevices() {
+  return useQuery({
+    queryKey: ["paired-devices"],
+    queryFn: () => call(api("/api/paired-devices", { method: "GET" })),
+  });
+}
+
+/** Revokes a paired device's credential (subsequent requests are refused). */
+export function useRevokePairedDevice() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      call(api("/api/paired-devices/:id", { method: "DELETE", params: { id } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["paired-devices"] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Push notifications (spec `remote-access` — mobile-pwa delta; design D6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The device's push state (support + permission + subscription), read in one
+ * pass. The notifications toggle renders from this; the enable/disable
+ * mutations invalidate it so the UI reflects the new state. `enabled` gates the
+ * read (only a paired device can subscribe, so the host never queries it).
+ */
+export function usePushStatus(enabled: boolean = true) {
+  return useQuery({
+    queryKey: ["push", "status"],
+    queryFn: getPushStatus,
+    enabled,
+    retry: false,
+  });
+}
+
+/**
+ * Enables notifications on this device: fetches the VAPID public key, requests
+ * permission + subscribes the PushManager (browser side), then stores the
+ * subscription on the host (a paired-device credential is required — the host's
+ * session token is refused). Resolves false when permission is denied or
+ * dismissed (not an error); a subscription failure throws.
+ */
+export function useEnablePushNotifications() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (): Promise<boolean> => {
+      const { publicKey } = await call(api("/api/push/vapid-public-key", { method: "GET" }));
+      const subscription = await subscribeToPush(publicKey);
+      if (subscription === null) return false;
+      await call(
+        api("/api/push/subscribe", {
+          method: "POST",
+          body: serializeSubscription(subscription),
+        }),
+      );
+      return true;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["push"] }),
+  });
+}
+
+/**
+ * Disables notifications on this device: unsubscribes the PushManager (browser
+ * side) and removes the stored subscription from the host by endpoint.
+ * Resolves false when there was no subscription to remove.
+ */
+export function useDisablePushNotifications() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (): Promise<boolean> => {
+      const subscription = await getExistingSubscription();
+      if (subscription === null) return false;
+      const { endpoint } = subscription;
+      await subscription.unsubscribe();
+      await call(api("/api/push/subscribe", { method: "DELETE", body: { endpoint } }));
+      return true;
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["push"] }),
   });
 }
 
