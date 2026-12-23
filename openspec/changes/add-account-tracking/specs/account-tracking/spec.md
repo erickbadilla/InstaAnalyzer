@@ -1,0 +1,262 @@
+# Spec Delta
+
+## Purpose
+
+Tracks third-party Instagram accounts (targets the user does not own) by scanning their
+followers and following lists in the user's visible browser session, storing immutable
+per-target snapshots, and deriving movement, trend, and member-list statistics — reporting
+honestly when Instagram refuses to show a target's lists.
+
+## ADDED Requirements
+
+### Requirement: Adding a tracked target
+
+The application SHALL let the user add a tracked target either by selecting a person from
+the account's own collected followers or following lists, or by entering any username.
+A target SHALL record the username as entered, the owning account, and how it was added
+(`own_follower`, `own_following`, or `manual`). Adding the same username twice for the
+same account SHALL NOT create a duplicate target.
+
+#### Scenario: Add from own followers
+
+- **WHEN** the user picks a person from the account's collected followers list
+- **THEN** a target is created for that username, owned by that account, marked as added
+  from `own_follower`
+
+#### Scenario: Add by username
+
+- **WHEN** the user enters an arbitrary username
+- **THEN** a target is created for it, owned by the selected account, marked as `manual`
+
+#### Scenario: Duplicate add
+
+- **WHEN** the user adds a username that is already a target of the same account
+- **THEN** no second target is created and the existing one is reported
+
+### Requirement: Target privacy state refreshed on scan
+
+A target's privacy state SHALL be refreshed on every scan to the state observed at scan
+time — a target can flip between private and public. The observed state SHALL drive the
+scan path: a private target takes the counts-only route; a public target attempts full
+list scans.
+
+#### Scenario: Target becomes private
+
+- **WHEN** a scan observes the target is now private
+- **THEN** the target's privacy state is updated and the scan stores a counts-only
+  snapshot
+
+#### Scenario: Target becomes public
+
+- **WHEN** a scan observes a previously private target is now public
+- **THEN** the privacy state is updated and the scan attempts the full lists
+
+### Requirement: Target ownership and isolation
+
+Each target SHALL belong to exactly one of the user's own accounts — the account whose
+browser session scans it. Targets, their snapshots, and their scan attempts SHALL be
+visible only within that account, and deleting the account SHALL cascade-delete them.
+
+#### Scenario: Account isolation
+
+- **WHEN** queries run for one account
+- **THEN** another account's targets, snapshots, and scan attempts are not visible
+
+#### Scenario: Account deletion cascades
+
+- **WHEN** an account is deleted
+- **THEN** its targets, snapshots, entries, and scan attempts are removed with it
+
+### Requirement: Scan runs in the visible browser, read-only
+
+A target scan SHALL run only on explicit user action, in the user's visible browser
+session, read-only and human-paced: it navigates to the target's profile, reads the
+header counts, and opens the followers/following lists the same way a person would. A
+scan SHALL NEVER mutate anything on Instagram, enter credentials, disguise automation,
+or bypass a restriction. The dashboard SHALL prompt through the browser gate before
+starting a scan.
+
+#### Scenario: Scan run
+
+- **WHEN** the user starts a scan for a target
+- **THEN** the scan opens the target's profile in the visible window and reads its lists
+  without mutating anything
+
+#### Scenario: No browser session
+
+- **WHEN** the user starts a scan without an open browser session for the owning account
+- **THEN** the browser gate prompts before the scan, and the scan never starts silently
+
+### Requirement: Full-list snapshot when scannable
+
+When a target's lists are scannable, a completed scan SHALL store an immutable snapshot
+with a capture timestamp, the header counts, and the full follower and following member
+lists (profile id + username as captured). Each list SHALL be validated against the
+header total the profile shows; a scan that ends short after retries SHALL NOT persist a
+truncated list snapshot.
+
+#### Scenario: Successful full scan
+
+- **WHEN** a scan of a public target completes with both lists matching their header
+  totals
+- **THEN** an immutable snapshot is stored with both member lists and the counts
+
+#### Scenario: Persistent shortfall
+
+- **WHEN** a list scan is still short of the header total after retries
+- **THEN** the scan reports the list as incomplete and no truncated snapshot is stored
+
+### Requirement: Avatars captured at scan time
+
+A scan that reads list rows SHALL capture each member's profile picture: the avatar URL
+is read from the row and the picture downloaded server-side at capture time — before the
+signed URL expires — into the local avatar cache (the same username-keyed, deduped store
+collect uses). A member whose avatar fails to download SHALL NOT fail the scan.
+
+#### Scenario: Scan captures avatars
+
+- **WHEN** a scan reads the followers or following rows
+- **THEN** each member's profile picture is downloaded into the local avatar cache at
+  capture time, before the signed URLs expire
+
+#### Scenario: One bad avatar does not fail the scan
+
+- **WHEN** one member's avatar download fails
+- **THEN** the scan still completes and stores the rest, reporting the avatar as absent
+
+### Requirement: Tracked avatars stored locally
+
+The database SHALL store a local serve reference for captured tracked-member avatars,
+never the signed source URL, and the avatar cache SHALL keep restrictive permissions
+(0700 directory, 0600 files).
+
+#### Scenario: Database stores a local reference
+
+- **WHEN** avatars are captured for a scanned member
+- **THEN** the database stores a local serve reference, never the signed fbcdn URL
+
+#### Scenario: Cache files are restrictive
+
+- **WHEN** the avatar cache is written for a tracked member
+- **THEN** the cache directory is 0700 and each picture file is 0600
+
+### Requirement: Counts-only snapshot when lists are walled
+
+When the target's lists cannot be scanned — the account is private, or Instagram blocks
+the list scan after the header counts were read — the scan SHALL still store a
+counts-only snapshot (the header counts are visible even on private profiles) with each
+list marked `not_scannable`. Counts-only snapshots SHALL participate in count trends and
+count deltas, and SHALL NOT be presented as having member lists.
+
+#### Scenario: Private target
+
+- **WHEN** a scan reaches a private account whose lists are walled
+- **THEN** a counts-only snapshot is stored, both lists are marked `not_scannable`, and
+  the attempt is logged with reason `private_account`
+
+#### Scenario: Blocked after counts read
+
+- **WHEN** Instagram blocks the list scan after the header counts were read
+- **THEN** a counts-only snapshot is stored and the attempt is logged with the blocking
+  reason
+
+### Requirement: Scan attempt log with honest failure reasons
+
+Every scan attempt — successful, partial, or failed — SHALL be recorded with its start
+and finish time, outcome, and a non-sensitive reason when it did not fully succeed
+(`private_account`, `rate_limited`, `challenge`, `not_found`, `incomplete`). The
+dashboard SHALL show the attempt history, and a failed scan SHALL be reported as
+"could not scan its followers and following lists" with the reason — never as success,
+and never silently.
+
+#### Scenario: Failed scan reported
+
+- **WHEN** a scan fails because Instagram refused to show the lists
+- **THEN** the attempt is logged with the reason and the dashboard reports the scan
+  could not be completed, with the reason
+
+#### Scenario: Target not found
+
+- **WHEN** the target's profile does not exist
+- **THEN** the attempt is logged with reason `not_found` and no snapshot is stored
+
+### Requirement: Hard-stop on challenge or restriction
+
+A challenge, checkpoint, or rate-limit interstitial during a scan SHALL hard-stop the
+run; the app SHALL NOT auto-retry a restricted request. The user resolves it in the
+visible window and re-scans explicitly.
+
+#### Scenario: Challenge mid-scan
+
+- **WHEN** Instagram presents a challenge during a scan
+- **THEN** the run stops for user review, the attempt is logged with reason `challenge`,
+  and no automatic retry occurs
+
+### Requirement: Movement derivation for a target
+
+The movement view for a target SHALL be computed on demand from its two most recent
+snapshots, per kind — followers and following separately — reporting gained and lost
+members by name (profile-id keyed, so a rename is not movement). Fewer than two
+snapshots yields an empty view. When the snapshots are counts-only, the view SHALL
+report the count deltas and state that member lists are not scannable.
+
+#### Scenario: Named movement
+
+- **WHEN** a target has two full-list snapshots
+- **THEN** the movement view lists the gained and lost follower and following usernames
+
+#### Scenario: Rename is not movement
+
+- **WHEN** a known member changes username between snapshots
+- **THEN** they are not reported as lost-then-gained (identity is keyed by profile id)
+
+#### Scenario: Counts-only movement
+
+- **WHEN** the two most recent snapshots are counts-only
+- **THEN** the view reports the follower/following count deltas and marks member lists
+  as not scannable
+
+### Requirement: Count trend for a target
+
+The dashboard SHALL show a time-series chart of the target's follower and following
+counts across its snapshots, plotted by capture time, as a lightweight inline SVG (no
+charting dependency — ADR 0001). One snapshot yields one point; none yields an empty
+chart.
+
+#### Scenario: Trend render
+
+- **WHEN** the dashboard renders a target's trend
+- **THEN** points come from the target's snapshots as an inline SVG with hover/tap detail
+
+### Requirement: Tracking is read-only analysis
+
+Tracking SHALL NOT prepare or execute any account-changing operation on a target or its
+members — there is no worklist bridge from a tracked target. Tracked data SHALL stay
+local: usernames and counts in the local database, no signed URLs persisted, and scan
+reasons free of sensitive content.
+
+#### Scenario: No bridge to operations
+
+- **WHEN** the user views a target's movement
+- **THEN** no unfollow/remove-follower preparation is offered for the target's members
+
+### Requirement: Dashboard tracking module
+
+The dashboard SHALL provide a tracking module: a list of the account's targets with
+their latest counts and last-scan status, an add-target flow (picker from own
+followers/following plus manual username entry), and a per-target detail view with the
+movement card, count trend, gained/lost member lists (showing each member's cached
+avatar when present), and the scan attempt history. All module text SHALL be localized
+(English and Spanish).
+
+#### Scenario: Target list
+
+- **WHEN** the user opens the tracking module
+- **THEN** each target shows its latest follower/following counts and last-scan status
+  (including a failed scan with its reason)
+
+#### Scenario: Target detail
+
+- **WHEN** the user opens a target's detail view
+- **THEN** it shows the movement card, the count trend, the gained/lost lists (or the
+  not-scannable state), and the scan history
