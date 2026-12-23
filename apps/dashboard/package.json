@@ -1,6 +1,6 @@
 {
   "name": "@instaanalyzer/dashboard",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@elysiajs/eden": "1.4.9",
-    "@instaanalyzer/api": "0.9.0",
-    "@instaanalyzer/domain": "0.9.0",
-    "@instaanalyzer/shared": "0.9.0",
+    "@instaanalyzer/api": "1.0.0",
+    "@instaanalyzer/domain": "1.0.0",
+    "@instaanalyzer/shared": "1.0.0",
     "@tanstack/react-query": "5.107.1",
     "@tanstack/react-virtual": "3.14.26",
     "qrcode.react": "4.2.0",

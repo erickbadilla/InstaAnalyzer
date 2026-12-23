@@ -18,12 +18,12 @@
     },
     "apps/api": {
       "name": "@instaanalyzer/api",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "dependencies": {
-        "@instaanalyzer/application": "0.9.0",
-        "@instaanalyzer/domain": "0.9.0",
-        "@instaanalyzer/infrastructure": "0.9.0",
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/application": "1.0.0",
+        "@instaanalyzer/domain": "1.0.0",
+        "@instaanalyzer/infrastructure": "1.0.0",
+        "@instaanalyzer/shared": "1.0.0",
         "elysia": "1.4.32",
       },
       "devDependencies": {
@@ -32,16 +32,16 @@
     },
     "apps/cli": {
       "name": "@instaanalyzer/cli",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "bin": {
         "instagram-privacy": "./src/index.ts",
       },
       "dependencies": {
-        "@instaanalyzer/api": "0.9.0",
-        "@instaanalyzer/application": "0.9.0",
-        "@instaanalyzer/domain": "0.9.0",
-        "@instaanalyzer/infrastructure": "0.9.0",
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/api": "1.0.0",
+        "@instaanalyzer/application": "1.0.0",
+        "@instaanalyzer/domain": "1.0.0",
+        "@instaanalyzer/infrastructure": "1.0.0",
+        "@instaanalyzer/shared": "1.0.0",
         "elysia": "1.4.32",
       },
       "devDependencies": {
@@ -50,12 +50,12 @@
     },
     "apps/dashboard": {
       "name": "@instaanalyzer/dashboard",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "dependencies": {
         "@elysiajs/eden": "1.4.9",
-        "@instaanalyzer/api": "0.9.0",
-        "@instaanalyzer/domain": "0.9.0",
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/api": "1.0.0",
+        "@instaanalyzer/domain": "1.0.0",
+        "@instaanalyzer/shared": "1.0.0",
         "@tanstack/react-query": "5.107.1",
         "@tanstack/react-virtual": "3.14.26",
         "qrcode.react": "4.2.0",
@@ -80,10 +80,10 @@
     },
     "packages/application": {
       "name": "@instaanalyzer/application",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "dependencies": {
-        "@instaanalyzer/domain": "0.9.0",
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/domain": "1.0.0",
+        "@instaanalyzer/shared": "1.0.0",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",
@@ -91,9 +91,9 @@
     },
     "packages/domain": {
       "name": "@instaanalyzer/domain",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "dependencies": {
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/shared": "1.0.0",
       },
       "devDependencies": {
         "@types/bun": "1.4.5",
@@ -101,11 +101,11 @@
     },
     "packages/infrastructure": {
       "name": "@instaanalyzer/infrastructure",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "dependencies": {
-        "@instaanalyzer/application": "0.9.0",
-        "@instaanalyzer/domain": "0.9.0",
-        "@instaanalyzer/shared": "0.9.0",
+        "@instaanalyzer/application": "1.0.0",
+        "@instaanalyzer/domain": "1.0.0",
+        "@instaanalyzer/shared": "1.0.0",
         "playwright": "1.65.0",
         "web-push": "^4.0.0",
       },
@@ -116,7 +116,7 @@
     },
     "packages/shared": {
       "name": "@instaanalyzer/shared",
-      "version": "0.9.0",
+      "version": "1.0.0",
       "devDependencies": {
         "@types/bun": "1.4.5",
       },

@@ -1,7 +1,7 @@
 {
   "name": "instaanalyzer",
   "private": true,
-  "version": "0.9.0",
+  "version": "1.0.0",
   "license": "PolyForm-Noncommercial-1.0.0",
   "engines": {
     "bun": ">=1.4.5"

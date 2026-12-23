@@ -1,6 +1,6 @@
 {
   "name": "@instaanalyzer/application",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
@@ -11,8 +11,8 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@instaanalyzer/domain": "0.9.0",
-    "@instaanalyzer/shared": "0.9.0"
+    "@instaanalyzer/domain": "1.0.0",
+    "@instaanalyzer/shared": "1.0.0"
   },
   "devDependencies": {
     "@types/bun": "1.4.5"
