@@ -8,7 +8,8 @@
  * agent messages, 0700/0600 data files — see docs/security/review.md). This
  * script guards the *commit* side: it refuses to let credentials, signed
  * Instagram CDN URLs, embedded base64 images, or any image file into the
- * repository.
+ * repository (images: except the exact-path allowlist of generated brand
+ * icons — IMAGE_ALLOWLIST, docs/security/review.md §13).
  *
  * Usage:
  *   bun scripts/check-no-secrets.mjs            # scan every tracked file (CI)
@@ -59,6 +60,30 @@ export const IMAGE_EXTENSIONS = new Set([
   "avif",
   "heic",
 ]);
+
+/**
+ * Exact-path exception to the no-image-files policy: the dashboard's generated
+ * brand icons (change `add-app-icons`), rasterized from the in-repo text SVGs
+ * (`icon.svg` / `icon-full.svg`) by `scripts/gen-icons.mjs` — they contain
+ * only the brand mark, no personal information. Documented in
+ * docs/security/review.md §13. Exact paths, not a directory: the narrowest
+ * possible exception.
+ */
+export const IMAGE_ALLOWLIST = new Set([
+  "apps/dashboard/public/icon-96.png",
+  "apps/dashboard/public/apple-touch-icon.png",
+  "apps/dashboard/public/icon-192.png",
+  "apps/dashboard/public/icon-512.png",
+  "apps/dashboard/public/icon-maskable-512.png",
+]);
+
+/**
+ * True when a path is a blocked image file: an image extension AND not on the
+ * exact-path allowlist. Pure: no git, no filesystem — unit-testable.
+ */
+export function isBlockedImage(path) {
+  return hasImageExtension(path) && !IMAGE_ALLOWLIST.has(path);
+}
 
 /**
  * Text rules, applied line by line. Patterns carry no `g` flag on purpose —
@@ -200,7 +225,7 @@ function main() {
   for (const rel of files) {
     if (SELF_PATHS.has(rel)) continue;
 
-    if (hasImageExtension(rel)) {
+    if (isBlockedImage(rel)) {
       findings.push({
         file: rel,
         line: 0,

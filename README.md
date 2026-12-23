@@ -208,7 +208,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1035 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1039 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 

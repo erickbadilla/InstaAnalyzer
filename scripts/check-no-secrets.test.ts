@@ -10,6 +10,8 @@ import { describe, expect, test } from "bun:test";
 import {
   ALLOW_MARKER,
   hasImageExtension,
+  IMAGE_ALLOWLIST,
+  isBlockedImage,
   scanText,
   TEXT_RULES,
 } from "./check-no-secrets.mjs";
@@ -130,5 +132,39 @@ describe("hasImageExtension", () => {
     expect(hasImageExtension("docs/architecture/README.md")).toBe(false);
     expect(hasImageExtension("LICENSE")).toBe(false);
     expect(hasImageExtension("noextension")).toBe(false);
+  });
+});
+
+describe("isBlockedImage — exact-path allowlist (change add-app-icons)", () => {
+  const ICON_PATHS = [
+    "apps/dashboard/public/icon-96.png",
+    "apps/dashboard/public/apple-touch-icon.png",
+    "apps/dashboard/public/icon-192.png",
+    "apps/dashboard/public/icon-512.png",
+    "apps/dashboard/public/icon-maskable-512.png",
+  ];
+
+  test("the five generated brand icons are allowlisted", () => {
+    for (const path of ICON_PATHS) {
+      expect(IMAGE_ALLOWLIST.has(path)).toBe(true);
+      expect(isBlockedImage(path)).toBe(false);
+    }
+  });
+
+  test("an arbitrary image path is not allowlisted", () => {
+    expect(IMAGE_ALLOWLIST.has("foo.png")).toBe(false);
+    expect(isBlockedImage("foo.png")).toBe(true);
+  });
+
+  test("the allowlist is exact-path, not a directory", () => {
+    // A near-miss in the same directory (and a case variant) stays blocked.
+    expect(isBlockedImage("apps/dashboard/public/icon-97.png")).toBe(true);
+    expect(isBlockedImage("apps/dashboard/public/ICON-96.png")).toBe(true);
+    expect(isBlockedImage("apps/dashboard/src/icon-96.png")).toBe(true);
+  });
+
+  test("non-image paths are never blocked", () => {
+    expect(isBlockedImage("apps/dashboard/public/icon.svg")).toBe(false);
+    expect(isBlockedImage("docs/README.md")).toBe(false);
   });
 });

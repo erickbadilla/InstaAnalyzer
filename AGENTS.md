@@ -99,6 +99,13 @@ files are the bulk of the suite; drop the flag for a serial run.
   parent-side (extracting the embedded payload first), then runs `node_modules/playwright/cli.js`
   via the same runtime — no external Node.js or Bun needed. In a source checkout the command is
   `bun browser install`; in the compiled binary, `InstaAnalyzer browser install`.
+- **Dashboard icons** — the five PNGs in `apps/dashboard/public/` (96 favicon fallback, 180
+  apple-touch-icon, 192/512 manifest, 512 maskable) are generated from the two text SVG sources
+  (`icon.svg` rounded; `icon-full.svg` full-bleed) by `bun scripts/gen-icons.mjs` (the repo's
+  Playwright Chromium, headless; run locally — CI has no Chromium). Regenerate them when the brand
+  mark changes — the committed PNGs are the repo's only image files, under the exact-path
+  allowlist in `scripts/check-no-secrets.mjs` (security review §13). `vite build` copies
+  `public/` → `dist/`; the executable embeds them via `--asset`.
 
 ## Read before working on…
 

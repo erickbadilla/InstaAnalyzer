@@ -356,7 +356,16 @@ and refuses:
 | vendor token formats                       | GitHub (`ghp_…`, `github_pat_…`), Slack (`xox?…`), AWS (`AKIA…`), Google (`AIza…`), Anthropic/OpenAI (`sk-…`)                                                                                                                                   |
 | `instagram-cdn-url`                        | Instagram CDN URLs (`cdninstagram.com`, `fbcdn.net`) **with a query string** — signed profile-photo URLs can carry session material                                                                                                             |
 | `embedded-image`                           | base64 images embedded in text (≥200 chars) — may be screenshots containing personal information                                                                                                                                                |
-| `image-file`                               | ANY image file (png/jpg/jpeg/gif/webp/bmp/tif/f/ico/avif/heic) — policy: images are never committed, because an image can contain personal information no text rule can see                                                                   |
+| `image-file`                               | ANY image file (png/jpg/jpeg/gif/webp/bmp/tif/f/ico/avif/heic) — policy: images are never committed, because an image can contain personal information no text rule can see (exact-path allowlist exception below)                            |
+
+Exception (2026-12-22, change `add-app-icons`): the `image-file` rule carries an
+**exact-path allowlist** (`IMAGE_ALLOWLIST` in `scripts/check-no-secrets.mjs`) for the
+dashboard's five generated brand icons — `apps/dashboard/public/icon-96.png`,
+`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, and `icon-maskable-512.png`.
+They are rasterized from the in-repo text SVGs (`icon.svg`, `icon-full.svg`) by
+`scripts/gen-icons.mjs` and contain only the brand mark — no personal information.
+The allowlist is exact paths, not a directory: the narrowest possible exception, with
+a regression test pinning it (`scripts/check-no-secrets.test.ts`).
 
 Enforcement points:
 
