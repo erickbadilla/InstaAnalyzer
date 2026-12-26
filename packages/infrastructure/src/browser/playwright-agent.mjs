@@ -11,7 +11,7 @@
  * directly (no Node driver subprocess), so the Bun runtime is sufficient.
  *
  * Protocol (one JSON object per line):
- *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|startActionRun|actionStatus|cancelActionRun|viewStories|scanStoryTray|scanDMInbox|readDMs", "args": {...} }
+ *   request:  { "id": 1, "method": "launch|close|inspect|closeAll|probe|collect|collectStatus|collectResult|scanProfile|scanProfileStatus|scanProfileResult|startActionRun|actionStatus|cancelActionRun|viewStories|scanStoryTray|scanDMInbox|readDMs", "args": {...} }
  *   response: { "id": 1, "result": ... }  or  { "id": 1, "error": { "message": "..." } }
  *
  * Security invariants (spec §10 / §16):
@@ -57,11 +57,33 @@
  *    and the modal closes on Escape. The lazy-load can STALL mid-list
  *    (observed 2026-12-07: consecutive collects each silently dropped a
  *    different 1–2 following rows — the scan's stable-count break fired
- *    while the list was still short of the header total). The scan is
- *    therefore validated against the header total the profile shows: a
- *    short capture re-opens the list and rescans (rows accumulate across
- *    passes), and a capture still short after the retries fails the job
- *    with "Captured X of Y …" — a truncated snapshot is never imported.
+ *    while the list was still short of the header total). A LARGE list
+ *    lazy-loads only a few rows per scroll (census 2026-12-23: a 2306-row
+ *    following list loaded ~3 rows per scroll-to-bottom, so one pass needs
+ *    ~770 iterations) — the scroll bound must let one pass finish, and a
+ *    pass that runs out of iterations must NOT retry (re-opening restarts
+ *    from the top and cannot catch up). The scan is therefore validated
+ *    against the header total the profile shows: a short capture re-opens
+ *    the list and rescans (rows accumulate across passes) — except a pass
+ *    that ended on the iteration cap, which stands as-is — and a capture
+ *    still short after the retries fails the job with "Captured X of Y …"
+ *    — a truncated snapshot is never imported. A VERY large list hits a
+ *    HARD per-dialog-session lazy-load cap (~1500–1650 rows observed; census
+ *    2026-12-24, two live probes on a 2306-row following list): the DOM
+ *    genuinely holds only that many rows (scrollHeight grows in lockstep with
+ *    the row count — the list is NOT virtualized), a scroll nudge does NOT
+ *    resume it, a 2-min wait does NOT resume it, and a re-open re-feeds to
+ *    ~the SAME stall point — the accumulated union never grows. So a RETRY
+ *    pass that adds NO new rows ends the retry loop (the re-open re-feeds the
+ *    same rows; further retries are futile) — the capped capture is reported
+ *    as-is. The SCAN path additionally runs a cheap RESUME-TEST before the
+ *    expensive re-scroll retry: a bounded scroll-nudge + wait probe (see
+ *    `resumeProbe`) — no growth within the budget means the hard cap, so the
+ *    retry is skipped (it cannot grow the union); growth means a transient
+ *    pause and the retry proceeds. This cuts a capped list's confirmation from
+ *    a ~6-min re-scroll to seconds. The own-account COLLECT path keeps the
+ *    unconditional retry (a wrongly-skipped transient stall there is a hard
+ *    error; a scan's worst case is an honest `partial`).
  *
  * Consequence for clicking: clicks that must hit Instagram's real handlers
  * (the header count, the row Remove button) are performed with Playwright's
@@ -471,6 +493,55 @@
  *    never fabricated); reactions cross the boundary as-is and ride the
  *    row (migration v10, a JSON column — message metadata). The viewer aggregates them by emoji. Not sensitive like text (D10)
  *    — a user id, the same kind the message sender already carries.
+ *
+ * Third-party profile scans (census 2026-12-23, spec `account-tracking` —
+ * the agent had only ever scanned the user's OWN profile before this):
+ *  - A third-party PUBLIC profile header renders the SAME combined stat
+ *    form as the own profile ("8,692 posts | 684M followers | 191
+ *    following" — number+label in one element); hydration ~0.9–2.5s after
+ *    domcontentloaded (bounded poll, never one-shot).
+ *  - The PRIVATE WALL reads "This profile is private" (NOT "This account
+ *    is private") followed by "Follow to see their photos and videos."
+ *    The header counts ARE visible on the wall (78 followers / 1,334
+ *    following / 15 posts on the probed target) — a counts-only snapshot
+ *    is a complete read. The followers count element still exists at a
+ *    clickable position, but clicking it opens NOTHING (the list is
+ *    walled) — the wall is detected by the text, not by a failed click.
+ *  - A PRIVATE target the user FOLLOWS has NO wall text and BOTH list
+ *    modals open with rows (lazy-loaded, ~12 rows rendered initially) —
+ *    its lists ARE scannable. The scan path is therefore driven by the
+ *    OBSERVED wall (text present / modal opens), never by a stored
+ *    privacy flag: a followed private target takes the full-list route.
+ *  - The profile's user-data GraphQL query (probe 2026-12-25) carries the
+ *    target's TRUE `is_private` flag at `data.user.is_private` — the
+ *    authoritative privacy signal, independent of the follow state. The
+ *    followed-private target (`isgaste`) reads `is_private:true` with
+ *    `friendship_status.following:true`; the public control (`instagram`)
+ *    reads `false`. The response rides `/api/graphql` with content-type
+ *    `text/javascript` (Instagram wraps GraphQL in JS) — match BY URL, not
+ *    content-type. The page fires MANY other GraphQL queries (timeline,
+ *    highlights, suggested users) that also mention the username, so the
+ *    match is the response whose TOP-LEVEL `data.user.username` equals the
+ *    target. The page HTML's single `is_private` occurrence is the VIEWER's
+ *    own account — never the target's. `captureProfilePrivacy` reads this
+ *    during the scan so a followed-private target reports its ACTUAL privacy
+ *    (the wall text alone cannot: it sees "no wall").
+ *  - Third-party list-modal rows carry the same structure as the own
+ *    profile's (new top-level body child, inner card role="dialog",
+ *    title "Followers"/"Following"; avatar link + username link + action
+ *    button), but the action button reads "Follow" (or "Following" when
+ *    already followed) — NOT "Remove" (that is the own-followers-list
+ *    button). Row avatars ride `instagram.ffon1-1.fna.fbcdn.net` (matches
+ *    the avatar cache's `.fbcdn.net` allowlist — D9 reuse works).
+ *  - NOT FOUND renders fast (~0.4s): title "Page not found • Instagram",
+ *    body "Sorry, this page isn't available. The link you followed may be
+ *    broken, or the page may have been removed. Go back to Instagram."
+ *    No header counts; the URL stays `instagram.com/<username>/` (no
+ *    redirect). Detected by the body text, not the HTTP status.
+ *  - The rate-limit / "try again later" interstitial was NOT reachable
+ *    during this probe (no restriction occurred) — its detection stays a
+ *    bounded-poll text fallback with the honest `rate_limited` reason; an
+ *    unrecognized wall reports `incomplete`, never a fabricated success.
  */
 
 /*
@@ -652,10 +723,50 @@ const BLOCKED_ACCOUNTS_URL = "https://www.instagram.com/accounts/blocked_account
  */
 const COLLECT = {
   maxPeople: 10_000,
-  maxScrollIterations: 60,
+  /**
+   * Scroll-to-bottom iterations per pass. A large list (1000+ rows) needs many
+   * more than the original 60: a pass that runs out of iterations before the
+   * header total is reached ends "short", and the retry re-opens the dialog
+   * from the top — so it can never catch up (the accumulated rows are the same
+   * first N each pass). Live census 2026-12-23: a 2306-row following list loads
+   * ~3 rows per scroll, so it needs ~770 iterations — 500 was not enough and
+   * the pass ended on the cap mid-list. 3000 covers lists up to the `maxPeople`
+   * bound (~9000 rows at 3/scroll). `maxListMs` is the real backstop: a pass
+   * that keeps growing runs until the time bound, an exhausted one stops on
+   * `stableStops`.
+   */
+  maxScrollIterations: 3000,
   /** Consecutive no-growth checks before the list is considered complete. */
   stableStops: 3,
-  maxListMs: 8 * 60_000,
+  /**
+   * Consecutive no-growth checks tolerated while the list is still BELOW its
+   * header total (and has rows). Lazy loading on a large list can pause for
+   * several seconds without the list being exhausted — the normal `stableStops`
+   * (3) would end the pass "short" and the retry would restart from the top.
+   * Below the total a stable count is a stall, not completion, so give it time
+   * to catch up; at/above the total the finish-line break already fired.
+   */
+  stableStopsBelowTotal: 10,
+  /**
+   * Resume-test budget: scroll-nudge iterations run after a stall BELOW the
+   * header total, to tell a hard-cap stall from a transient lazy-load pause
+   * WITHOUT the cost of a full re-scroll retry. Census 2026-12-24: a hard-cap
+   * stall never resumes on a nudge or a wait (a re-open re-feeds the same
+   * rows), while a transient pause clears within seconds — so a short bounded
+   * probe is a cheap discriminator. Bounded by ITERATIONS (not wall time) so
+   * the probe scales with the collect delay: quick in tests (short delays),
+   * a few seconds in production. See `resumeProbe`.
+   */
+  resumeProbeIterations: 8,
+  /**
+   * Per-call time bound (shared across the retry passes — `started` is set
+   * before the retry loop). 8 min was too tight for a large list: the 2306-row
+   * census target needed ~8 min for ONE pass, so the retry starved. 20 min
+   * lets a single pass finish; a genuinely stalled list still stops early on
+   * `stableStopsBelowTotal` (no growth), so this is only a backstop for lists
+   * that keep growing slowly.
+   */
+  maxListMs: 20 * 60_000,
   delayMinMs: 600,
   delayMaxMs: 1_500,
   /**
@@ -681,6 +792,17 @@ const COLLECT = {
   headerPollMs: 300,
   headerTimeoutMs: 15_000,
 };
+
+/**
+ * Bounded wait for the profile's GraphQL privacy signal (the target's TRUE
+ * `is_private` flag — census 2026-12-25). The signal normally arrives during
+ * the header poll (the user-data query fires on hydration); this is the safety
+ * net for a slow or absent response — on timeout the scan falls back to the
+ * wall-based reading (never a fabricated value). `args.privacySignalTimeoutMs`
+ * overrides for tests (the fixtures that fire no GraphQL query would otherwise
+ * pay the full production budget).
+ */
+const PRIVACY_SIGNAL_TIMEOUT_MS = 2_000;
 
 /** Instagram's login redirect (covers the real path and `login.html` fixtures). */
 const LOGIN_URL_RE = /(accounts\/login|(^|\W)login(\.|\/|\?|$))/i;
@@ -1950,6 +2072,43 @@ const DIALOG_SCROLL = () => {
 };
 
 /**
+ * In-page modal geometry diagnostic (serialized into the browser; read-only).
+ * Reports the open list modal's scroll container so a scan shortfall can be
+ * classified: a VIRTUALIZED list keeps `scrollHeight` large (a spacer reflects
+ * every row) while only a window of rows is in the DOM, whereas a lazy-load
+ * stall leaves `scrollHeight` small (only the loaded rows exist). Secret-free
+ * (geometry only — never row contents). Used by the scan diagnostics.
+ */
+const DIALOG_DIAG = () => {
+  const isVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const s = getComputedStyle(el);
+    return s.display !== "none" && s.visibility !== "hidden";
+  };
+  const dialogs = [...document.querySelectorAll("[role='dialog'], [role='alertdialog'], [aria-modal='true']")].filter(
+    isVisible,
+  );
+  if (!dialogs.length) return { dialogOpen: false };
+  const dialog = dialogs[dialogs.length - 1];
+  let scroller = null;
+  for (const el of [dialog, ...dialog.querySelectorAll("*")]) {
+    const s = getComputedStyle(el);
+    if ((s.overflowY === "auto" || s.overflowY === "scroll") && el.scrollHeight > el.clientHeight + 1) {
+      scroller = el; // keep the deepest scrollable element (same rule as DIALOG_SCROLL)
+    }
+  }
+  const target = scroller || dialog;
+  return {
+    dialogOpen: true,
+    hasScroller: scroller !== null,
+    scrollHeight: target.scrollHeight,
+    clientHeight: target.clientHeight,
+    scrollTop: Math.round(target.scrollTop),
+  };
+};
+
+/**
  * Bounded wait for the profile header's "<count> <label>" text to render,
  * returning the locate result (tag/text/cx/cy) once it exists.
  *
@@ -1988,6 +2147,51 @@ async function waitDialogOpen(session, timeoutMs, pollMs) {
     if (Date.now() > deadline) return false;
     await sleep(pollMs);
   }
+}
+
+/**
+ * Resume-test: a bounded scroll-nudge + wait run after a stall BELOW the
+ * header total, to tell a hard-cap stall from a transient lazy-load pause
+ * WITHOUT the cost of a full re-scroll retry. Census 2026-12-24: a hard-cap
+ * stall never resumes on a scroll nudge or a wait (and a re-open re-feeds the
+ * same rows — the union never grows), while a transient pause clears within
+ * seconds. Returns true if the rendered row count GREW during the probe (the
+ * list is still loading — a transient pause a nudge cleared, so the retry
+ * proceeds), false if it did not budge (the hard cap — the expensive re-open
+ * retry cannot grow the union and is skipped).
+ *
+ * The probe reads the count with the same `DIALOG_EXTRACT` the scroll loop
+ * uses, so a "growth" is a real newly-recognized row, not a geometry artifact.
+ * It is bounded by `COLLECT.resumeProbeIterations` (not wall time) so it scales
+ * with the collect delay. Read-only — it never assumes or changes state.
+ */
+async function resumeProbe(session, opts) {
+  const readCount = async () => {
+    try {
+      return (
+        await session.page.evaluate(DIALOG_EXTRACT, {
+          self: opts.self,
+          full: false,
+          avatarHostSuffixes: opts.avatarHostSuffixes,
+        })
+      ).count;
+    } catch {
+      return -1; // Page mid-navigation — treat as no growth.
+    }
+  };
+  const before = await readCount();
+  for (let i = 0; i < COLLECT.resumeProbeIterations; i++) {
+    if (session.page.isClosed()) return false;
+    await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
+    await sleep(
+      (opts.delayMinMs ?? COLLECT.delayMinMs) +
+        Math.random() *
+          ((opts.delayMaxMs ?? COLLECT.delayMaxMs) - (opts.delayMinMs ?? COLLECT.delayMinMs)),
+    );
+    const after = await readCount();
+    if (after > before) return true; // The list resumed — a transient pause.
+  }
+  return false; // No growth within the budget — the hard cap.
 }
 
 /**
@@ -2105,11 +2309,22 @@ async function collectListModal(session, self, label, opts) {
   let people = [];
   const stopSignal = opts.stop ?? null;
 
+  // Scan diagnostics (secret-free: counts + geometry only, never row contents).
+  // `IGPM_SCAN_DIAG=1` enables the per-iteration trace; the per-pass summary is
+  // always logged. They classify a shortfall: a large `scrollH` with a small
+  // `captured` means the live list is VIRTUALIZED (only a window of rows is in
+  // the DOM); a small `scrollH` means lazy loading stopped short of the total.
+  const scanDiag = process.env.IGPM_SCAN_DIAG === "1";
+
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     let prev = -1;
     let stable = 0;
+    // Iterations actually run this pass — used to tell an iteration-cap end
+    // (the list was still growing) from a stall end (see `endedOnCap` below).
+    let iterationsDone = 0;
 
     for (let i = 0; i < COLLECT.maxScrollIterations; i++) {
+      iterationsDone = i + 1;
       // A challenge can appear mid-list (suspicious-activity interstitial).
       const snapshot = await describe(session);
       if (snapshot.looksRestricted) {
@@ -2143,6 +2358,13 @@ async function collectListModal(session, self, label, opts) {
       } catch {
         // Page mid-navigation — treat as no growth.
       }
+      if (scanDiag) {
+        const diag = await session.page.evaluate(DIALOG_DIAG).catch(() => null);
+        process.stderr.write(
+          `[scan] ${label} pass=${attempt} i=${i} count=${count} ` +
+            `scrollH=${diag?.scrollHeight ?? "?"} top=${diag?.scrollTop ?? "?"} open=${diag?.dialogOpen ?? "?"}\n`,
+        );
+      }
       if (count >= COLLECT.maxPeople) break;
       // Tightened scan: the known header total is the finish line — once the
       // rendered rows reach it, stop scrolling instead of waiting out the
@@ -2150,7 +2372,16 @@ async function collectListModal(session, self, label, opts) {
       if (expectedTotal !== null && count >= expectedTotal) break;
       if (count === prev) {
         stable += 1;
-        if (stable >= COLLECT.stableStops) break;
+        // Below the header total (and with rows present) a stable count is a
+        // lazy-load stall, not completion — a large list's lazy loading can
+        // pause for seconds without being done. Tolerate more no-growth checks
+        // before ending the pass; a zero count means the dialog is gone (retry
+        // sooner at the normal threshold).
+        const stableLimit =
+          expectedTotal !== null && count > 0 && count < expectedTotal
+            ? COLLECT.stableStopsBelowTotal
+            : COLLECT.stableStops;
+        if (stable >= stableLimit) break;
       } else {
         stable = 0;
       }
@@ -2159,6 +2390,13 @@ async function collectListModal(session, self, label, opts) {
       await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
       await delay();
     }
+
+    // True when the pass ran out of scroll iterations — the list was still
+    // growing, not stalled. Re-opening the modal restarts from the top and
+    // cannot catch up (each pass re-scrolls the same first N rows), so the
+    // retry is skipped for this end; the captured rows are reported as-is. A
+    // stall end (broke early) still retries — a fresh pass can clear it.
+    const endedOnCap = iterationsDone >= COLLECT.maxScrollIterations;
 
     try {
       people = (
@@ -2174,8 +2412,47 @@ async function collectListModal(session, self, label, opts) {
 
     // Accumulate this pass's rows (a retry re-opens the dialog; rows seen in
     // an earlier pass must not be lost when a later pass renders fewer).
+    const seenSizeBefore = seen.size;
     for (const person of people) {
       if (!seen.has(person.username)) seen.set(person.username, person);
+    }
+
+    // Per-pass diagnostic (always on, secret-free): accumulated count vs the
+    // header total + the modal's scroll geometry. See the `scanDiag` note above
+    // for how to read a shortfall from `scrollH` vs `captured`.
+    {
+      const endDiag = await session.page.evaluate(DIALOG_DIAG).catch(() => null);
+      process.stderr.write(
+        `[scan] ${label} pass=${attempt} captured=${seen.size} expected=${expectedTotal ?? "?"} ` +
+          `scrollH=${endDiag?.scrollHeight ?? "?"} top=${endDiag?.scrollTop ?? "?"} ` +
+          `elapsedMs=${Date.now() - started}\n`,
+      );
+    }
+
+    // Resume-test (scan path only — `opts.resumeTest`): before committing to
+    // the expensive full re-scroll retry below, probe whether the stall is the
+    // hard cap. Census 2026-12-24: a hard-cap stall never resumes on a scroll
+    // nudge or a wait, and a re-open re-feeds the same rows — so a bounded
+    // nudge + wait that shows NO growth is a cheap, reliable discriminator and
+    // the retry is skipped (it cannot grow the union). A transient pause that
+    // clears on the nudge shows growth and the retry proceeds as before. The
+    // own-account collect path keeps the unconditional retry: a wrongly-skipped
+    // transient stall there is a hard error, while a scan's worst case is an
+    // honest `partial` capture — so the probe is gated to the scan.
+    if (opts.resumeTest && !endedOnCap && isShort(seen.size) && attempt < maxRetries) {
+      const resumed = await resumeProbe(session, {
+        self,
+        avatarHostSuffixes: avatarSuffixes,
+        delayMinMs: opts.delayMinMs,
+        delayMaxMs: opts.delayMaxMs,
+      });
+      if (!resumed) {
+        process.stderr.write(
+          `[scan] ${label} pass=${attempt} resume-test: no growth within the budget — ` +
+            `hard cap, skipping the re-scroll retry\n`,
+        );
+        break;
+      }
     }
 
     // Retry-on-short: a lazy-load stall can end a scan before the list is
@@ -2184,7 +2461,17 @@ async function collectListModal(session, self, label, opts) {
     // stall clears on the fresh pass; the rows accumulate across attempts.
     // (A read-only rescan — the no-auto-retry invariant covers account-
     // changing requests and restricted responses, not this.)
-    if (!isShort(seen.size) || attempt >= maxRetries) break;
+    // A pass that ended on the ITERATION CAP is excluded: the list was still
+    // growing, and re-opening restarts from the top (it cannot catch up), so
+    // the retry would only burn budget — the captured rows stand as-is.
+    // A RETRY pass that added NO new rows is excluded too: the lazy-load cap is
+    // per-dialog-session AND per-row-position (live probe #2, 2026-12-24 — a
+    // re-open climbed back to ~the same stall point, the union never grew), so
+    // further retries cannot grow the union. Stop and report the capped capture.
+    // A transient stall clears on the fresh pass (the union grows), so this only
+    // fires for a genuine hard cap.
+    const hardCap = attempt >= 1 && seen.size <= seenSizeBefore;
+    if (!isShort(seen.size) || attempt >= maxRetries || endedOnCap || hardCap) break;
     await closeDialog(session);
     await delay();
     const reLocated = await locate();
@@ -5922,6 +6209,581 @@ function collectResult(args) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Tracked-target scans (spec `account-tracking`, design D3)           */
+/* ------------------------------------------------------------------ */
+/*
+ * A scan reads ONE third-party target (the user does not own it): navigate to
+ * `instagram.com/<username>`, read the header counts, and open the
+ * followers/following lists the same way a person would — reusing the
+ * `collectListModal` machinery. It is a tracked background job mirroring
+ * `collect` (start → poll → ingest exactly once), read-only and human-paced.
+ *
+ * The honest-capture contract (design D4): the job reports the OBSERVED facts
+ * (wall state, header counts, per-list capture) and an honest `reason` when it
+ * did not fully succeed; the application maps them to the snapshot rules. The
+ * scan NEVER mutates: a challenge/rate-limit hard-stops the run (no auto-
+ * retry), and a third-party row's action button ("Follow"/"Following") is only
+ * READ (never clicked) — the list click lands on the header count's exact stat
+ * form, which `LOCATE_LIST_LABEL` prefers over any non-stat text.
+ */
+
+/**
+ * In-page third-party profile state reader (serialized into the browser;
+ * SELF-CONTAINED — Playwright serializes the source into the page, so it
+ * cannot close over module-scope constants). Returns `null` while the page is
+ * still a client-rendered shell (no detection, no header counts); otherwise
+ * the full state object.
+ *
+ * Detections are grounded in the 2026-12-23 live census (file header):
+ *  - private wall: "This profile is private" (NOT "This account is private")
+ *    + "Follow to see their photos and videos." The header counts ARE visible
+ *    on the wall, so a counts-only read is complete; the lists are walled.
+ *  - not found: body "Sorry, this page isn't available." (title "Page not
+ *    found • Instagram"); no header counts; detected by body text, not the
+ *    HTTP status.
+ *  - rate-limit / challenge interstitials: bounded-poll text fallbacks (the
+ *    rate-limit interstitial was NOT reachable in the probe — an unrecognized
+ *    wall reports `incomplete`, never a fabricated success).
+ *
+ * The header counts use the SAME combined stat form as the own profile
+ * ("684M followers" — number+label in one element), parsed like READ_PROFILE.
+ */
+const SCAN_PROFILE_STATE = () => {
+  const text = document.body ? document.body.innerText : "";
+  const state = {
+    privateWall: /this (profile|account) is private/i.test(text),
+    notFound:
+      /sorry, this page isn.t available/i.test(text) ||
+      /page not found/i.test(document.title || ""),
+    rateLimited: /try again later|too many requests|rate limit/i.test(text),
+    challenge:
+      /(we.?ve detected unusual activity|your account (has been |is )?suspended|confirm it.?s you|enter the characters below|two-factor code|suspended for a period of time)/i.test(
+        text,
+      ),
+    loginWall: /\/accounts\/login/.test(location.pathname),
+  };
+  const detected =
+    state.privateWall ||
+    state.notFound ||
+    state.rateLimited ||
+    state.challenge ||
+    state.loginWall;
+
+  // Header counts (combined "N followers" form, like READ_PROFILE).
+  const parseStat = (raw) => {
+    let t = (raw || "").toLowerCase().replace(/,/g, "").replace(/\s+/g, " ").trim();
+    if (t === "") return null;
+    const m = t.match(/^(\d+(?:\.\d+)?)(k|m)?\s*(followers?|following|posts?)?/);
+    if (!m) return null;
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) return null;
+    const mult = m[2] === "m" ? 1e6 : m[2] === "k" ? 1e3 : 1;
+    return { value: Math.round(n * mult), label: m[3] ? m[3].replace(/s$/, "") : null };
+  };
+  let followersTotal = null;
+  let followingTotal = null;
+  const candidates = document.querySelectorAll("h1, h2, h3, span, div, a, button");
+  for (const el of candidates) {
+    const own = (el.textContent || "").toLowerCase().replace(/\s+/g, " ").trim();
+    if (own.length === 0 || own.length > 24) continue;
+    const stat = parseStat(own);
+    if (!stat || !stat.label) continue;
+    if (stat.label === "follower" && followersTotal === null) followersTotal = stat.value;
+    else if (stat.label === "following" && followingTotal === null) followingTotal = stat.value;
+    if (followersTotal !== null && followingTotal !== null) break;
+  }
+  state.followersTotal = followersTotal;
+  state.followingTotal = followingTotal;
+
+  // Still a shell: no detection and no counts yet — keep polling.
+  if (!detected && followersTotal === null && followingTotal === null) return null;
+  return state;
+};
+
+/** User-facing, non-sensitive notes for the scan's terminal states. */
+const SCAN_NOT_LOGGED_IN_MESSAGE =
+  "Instagram redirected to the login page — the browser is not logged in. " +
+  "Log in in the open browser window, then start the scan again.";
+const SCAN_CHALLENGE_MESSAGE =
+  "Instagram showed a security challenge, so the scan stopped. Resolve it in the open " +
+  "browser window, then scan again.";
+const SCAN_RATE_LIMIT_MESSAGE =
+  "Instagram is rate-limiting requests, so the scan stopped. Wait a moment, then scan " +
+  "again in the open browser window.";
+
+/** One tracked scan job per account (the agent is the source of truth). */
+const scanJobs = new Map();
+
+function scanJobStatus(accountId) {
+  const job = scanJobs.get(accountId);
+  if (!job) {
+    return {
+      state: "idle",
+      message: null,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      username: null,
+      isPrivate: null,
+      followersTotal: null,
+      followingTotal: null,
+      followers: null,
+      following: null,
+      reason: null,
+      restrictedKind: null,
+    };
+  }
+  return {
+    state: job.state,
+    message: job.message,
+    fresh: job.fresh,
+    startedAt: job.startedAt,
+    jobId: job.id,
+    username: job.username,
+    isPrivate: job.isPrivate,
+    followersTotal: job.followersTotal ?? null,
+    followingTotal: job.followingTotal ?? null,
+    followers: job.followers ? job.followers.count : null,
+    following: job.following ? job.following.count : null,
+    reason: job.reason ?? null,
+    restrictedKind: job.restrictedKind ?? null,
+  };
+}
+
+/**
+ * Starts a tracked-target scan (or reports the existing one). Mirrors
+ * `collect`: a tracked background job, start → poll → ingest exactly once.
+ * `force` re-runs a completed scan; otherwise a completed job is reported as
+ * stale (`fresh: false`) so the application does not ingest the same result
+ * twice.
+ */
+async function scanProfile(args) {
+  const { accountId } = args;
+  const username = typeof args.username === "string" ? args.username.trim().toLowerCase() : "";
+  if (username === "") {
+    throw new Error("scanProfile requires a target username.");
+  }
+  const session = sessions.get(accountId);
+  if (!session || session.context.isClosed()) {
+    throw new Error("No browser session is running for this account. Start the session first.");
+  }
+
+  const existing = scanJobs.get(accountId);
+  if (existing && existing.state === "running") {
+    return scanJobStatus(accountId);
+  }
+  if (existing && existing.state === "done" && !args.force) {
+    existing.fresh = false; // Consumed by the first finalize; repeats are no-ops.
+    return scanJobStatus(accountId);
+  }
+
+  const job = {
+    id: ++jobSequence,
+    state: "running",
+    fresh: true,
+    message: null,
+    startedAt: new Date().toISOString(),
+    username,
+    isPrivate: null,
+    followersTotal: null,
+    followingTotal: null,
+    followers: null,
+    following: null,
+    followersCaptured: false,
+    followingCaptured: false,
+    reason: null,
+    restrictedKind: null,
+  };
+  scanJobs.set(accountId, job);
+  void runScan(session, job, args).catch((error) => {
+    job.state = "error";
+    job.message = plainMessage(error);
+  });
+  return scanJobStatus(accountId);
+}
+
+/**
+ * Captures the target's TRUE privacy flag from the profile's user-data GraphQL
+ * query (census 2026-12-25). The profile page fires MANY GraphQL queries
+ * (timeline, highlights, suggested users) that also mention the target's
+ * username — the authoritative one is the response whose TOP-LEVEL
+ * `data.user.username` equals the target, carrying `data.user.is_private`.
+ * The wall-text detection only sees "no wall" for a followed-private target
+ * (its lists are visible because the viewer follows it); this signal reads the
+ * account's actual privacy regardless of the follow state.
+ *
+ * Matched BY URL (not content-type): the `/api/graphql` response is
+ * `text/javascript` (Instagram wraps GraphQL in JS to blunt hijacking), so a
+ * content-type filter misses it. Registers a `response` listener BEFORE the
+ * navigation (the query fires on hydration) and resolves with the boolean the
+ * first time a matching response completes. Best-effort: an unparseable or
+ * non-matching response never settles the capture.
+ */
+function captureProfilePrivacy(page, username) {
+  const target = username.toLowerCase();
+  let resolveSignal;
+  const signal = new Promise((resolve) => {
+    resolveSignal = resolve;
+  });
+  let settled = false;
+  const listener = async (response) => {
+    if (settled) return;
+    try {
+      const url = response.url();
+      // Watch BOTH graphql endpoints (mirroring captureStoryBucket): the
+      // profile's user-data query rides `/api/graphql`.
+      if (!/\/api\/graphql/.test(url) && !/\/graphql\/query/.test(url)) return;
+      const text = await response.text();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // Instagram sometimes wraps GraphQL in a JS prefix; strip a leading
+        // non-{ prefix before giving up.
+        const idx = text.indexOf("{");
+        if (idx <= 0) return;
+        try {
+          parsed = JSON.parse(text.slice(idx));
+        } catch {
+          return;
+        }
+      }
+      // The authoritative response is the one whose TOP-LEVEL data.user is the
+      // target — a timeline/highlight/suggested-user query nests the username
+      // elsewhere and must NOT match.
+      const user = parsed && typeof parsed === "object" && parsed.data ? parsed.data.user : null;
+      if (!user || typeof user !== "object") return;
+      if (typeof user.username !== "string" || user.username.toLowerCase() !== target) return;
+      if (typeof user.is_private !== "boolean") return;
+      settled = true;
+      resolveSignal(user.is_private);
+    } catch {
+      // Best-effort: an unavailable/unparseable response must NOT settle the
+      // capture — keep listening so a later matching response can still land.
+    }
+  };
+  page.on("response", listener);
+  return {
+    /** Resolves with the target's is_private, or null after `timeoutMs` elapse. */
+    waitFor: (timeoutMs) => Promise.race([signal, sleep(timeoutMs).then(() => null)]),
+    dispose: () => page.off("response", listener),
+  };
+}
+
+async function runScan(session, job, args) {
+  // The privacy-signal listener is installed BEFORE the navigation (the
+  // profile's user-data GraphQL query fires on hydration) and disposed once the
+  // scan settles. The wrapper keeps the listener's lifetime scoped to the run
+  // without re-indenting the body's many early-return paths.
+  const privacy = captureProfilePrivacy(session.page, job.username);
+  try {
+    await runScanBody(session, job, args, privacy);
+  } finally {
+    privacy.dispose();
+  }
+}
+
+async function runScanBody(session, job, args, privacy) {
+  const base = args.profileBaseUrl || PROFILE_BASE;
+  const targetUrl = `${base}${job.username.replace(/^\//, "")}/`;
+
+  // Open the target's profile.
+  try {
+    await session.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  } catch (error) {
+    job.state = "error";
+    job.message = `Could not open the profile: ${plainMessage(error)}`;
+    return;
+  }
+  if (LOGIN_URL_RE.test(session.page.url())) {
+    job.state = "not_logged_in";
+    job.message = SCAN_NOT_LOGGED_IN_MESSAGE;
+    return;
+  }
+
+  // Bounded poll for the page state (detections + header counts). The live
+  // profile is a client-rendered shell — every read is a poll, never one-shot.
+  const state = await pollScanState(session, args);
+  if (state && state.loginWall) {
+    job.state = "not_logged_in";
+    job.message = SCAN_NOT_LOGGED_IN_MESSAGE;
+    return;
+  }
+  if (state && state.challenge) {
+    // Hard stop (spec account-tracking): never auto-retry a restricted request.
+    job.state = "restricted";
+    job.restrictedKind = "challenge";
+    job.reason = "challenge";
+    job.message = SCAN_CHALLENGE_MESSAGE;
+    return;
+  }
+  if (state && state.rateLimited) {
+    job.state = "restricted";
+    job.restrictedKind = "rate_limited";
+    job.reason = "rate_limited";
+    job.message = SCAN_RATE_LIMIT_MESSAGE;
+    return;
+  }
+  if (state && state.notFound) {
+    job.state = "done";
+    job.reason = "not_found";
+    job.message = "The profile does not exist — Instagram shows 'this page isn't available'.";
+    return;
+  }
+  if (state && state.privateWall) {
+    // Private wall: the header counts ARE visible (census 2026-12-23), so a
+    // counts-only read is complete. The lists are walled — not attempted.
+    job.isPrivate = true;
+    job.followersTotal = state.followersTotal;
+    job.followingTotal = state.followingTotal;
+    job.reason = "private_account";
+    job.state = "done";
+    job.message =
+      "The account is private — its follower and following lists are not visible. " +
+      "The header counts were captured.";
+    await parkScanWindow(session, args);
+    return;
+  }
+  if (!state) {
+    // Deadline expired with nothing recognized: an unrecognized wall or a
+    // layout change. Honest `incomplete` — never a fabricated success.
+    job.state = "done";
+    job.reason = "incomplete";
+    job.message =
+      "The scan could not read the profile (the page never rendered a recognized " +
+      "state). Instagram may have changed its layout.";
+    await parkScanWindow(session, args);
+    return;
+  }
+
+  // No wall observed: the header counts are read; attempt the full lists.
+  // The account's ACTUAL privacy comes from the GraphQL signal (census
+  // 2026-12-25) — a followed-private target has NO wall (its lists are visible
+  // because the viewer follows it) but IS private. The wait is bounded; on
+  // timeout the result falls back to the wall-based reading (false here — the
+  // observed wall is absent — never a fabricated value).
+  job.isPrivate =
+    (await privacy.waitFor(args.privacySignalTimeoutMs ?? PRIVACY_SIGNAL_TIMEOUT_MS)) ?? false;
+  job.followersTotal = state.followersTotal;
+  job.followingTotal = state.followingTotal;
+
+  // The two lists run SIDE BY SIDE, one per tab (mirroring collect's two-tab
+  // machinery): the lists are independent reads, so the scan's wall clock is
+  // the slower list, not the sum. The second tab is a plain page in the same
+  // visible window and logged-in session — same credentials, same challenge
+  // exposure, nothing hidden. A platform-level end seen in either tab
+  // (challenge, login redirect, closed window) stops the other through the
+  // shared signal; a closed tab stops only its own list. `self` is null on
+  // purpose: a third-party list is captured AS SHOWN — the viewer is NOT
+  // excluded (they may be one of the target's followers).
+  const stop = { kind: null };
+  let second = null;
+  if (!session.context.isClosed() && !session.page.isClosed()) {
+    try {
+      second = await session.context.newPage();
+    } catch {
+      second = null; // The window was closing: fall back to the one-tab flow.
+    }
+  }
+
+  const workList = async (scope, label) => {
+    if (scope !== session) {
+      // The second tab opens its own copy of the target profile (a tab cannot
+      // share the first tab's navigation); the checks mirror the first tab's.
+      try {
+        await scope.page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      } catch {
+        return { people: [], ended: "error" };
+      }
+      if (LOGIN_URL_RE.test(scope.page.url())) {
+        stop.kind = stop.kind ?? "not_logged_in";
+        return { people: [], ended: "not_logged_in" };
+      }
+      if ((await describe(scope)).looksRestricted) {
+        stop.kind = stop.kind ?? "restricted";
+        return { people: [], ended: "restricted" };
+      }
+    }
+    if (scope.page.isClosed()) {
+      return { people: [], ended: session.context.isClosed() ? "closed" : "tab" };
+    }
+    if (stop.kind) {
+      return { people: [], ended: stop.kind };
+    }
+    const expectedTotal = label === "followers" ? job.followersTotal : job.followingTotal;
+    // `resumeTest`: the scan's capped lists are stored as an honest `partial`,
+    // so the cheap resume-test may skip the wasted re-scroll retry (see
+    // `collectListModal`). The own-account collect path does NOT set it.
+    return await collectListModal(scope, null, label, {
+      ...args,
+      stop,
+      expectedTotal,
+      resumeTest: true,
+    });
+  };
+
+  let results;
+  if (second) {
+    const secondScope = { context: session.context, page: second };
+    results = await Promise.all([workList(session, "followers"), workList(secondScope, "following")]);
+    await closeDialog(session);
+    await second.close().catch(() => {}); // the first tab parks below
+  } else {
+    // One-tab flow (the second tab could not open): the lists run sequentially,
+    // exactly as before — click its header count, read the modal that opens,
+    // close it before the next.
+    results = [];
+    for (const label of ["followers", "following"]) {
+      if (job.state !== "running") break; // The window was closed mid-run.
+      results.push(await workList(session, label));
+      await closeDialog(session);
+    }
+  }
+
+  // Settle each list in order; the first abnormal end wins.
+  const scanLabels = ["followers", "following"];
+  for (let i = 0; i < scanLabels.length; i += 1) {
+    const label = scanLabels[i];
+    const result = results[i] ?? { people: [], ended: "closed" };
+    if (result.ended === "restricted") {
+      // A challenge/rate-limit appeared mid-scan: hard stop. Classify the kind
+      // (best effort) so the attempt log carries the honest reason.
+      const kind = await classifyScanRestriction(session);
+      job.state = "restricted";
+      job.restrictedKind = kind;
+      job.reason = kind;
+      job.message = kind === "rate_limited" ? SCAN_RATE_LIMIT_MESSAGE : SCAN_CHALLENGE_MESSAGE;
+      return;
+    }
+    if (result.ended === "not_logged_in") {
+      job.state = "not_logged_in";
+      job.message = SCAN_NOT_LOGGED_IN_MESSAGE;
+      return;
+    }
+    if (result.ended === "closed" || result.ended === "tab" || job.state !== "running") {
+      // A closed tab or a closed window: the window-close handler usually set
+      // the job's state first; only claim it if it has not.
+      if (job.state === "running") {
+        job.state = "error";
+        job.message =
+          result.ended === "tab"
+            ? "A scan tab was closed before the list finished. Start the scan again."
+            : "The browser window was closed before the scan finished.";
+      }
+      return;
+    }
+    if (result.ended === "error") {
+      // The list could not be opened (the count never appeared, or the modal
+      // never rendered) — the list is not captured. The other list still runs.
+      continue;
+    }
+    // ended === "done": the list was read. `metTotal` is false when the capture
+    // fell short of the header total after retries (a persistent shortfall —
+    // the list is not captured; design D4 never persists a truncated list).
+    job[label] = { count: result.people.length, people: result.people };
+    job[`${label}Captured`] = result.metTotal !== false;
+  }
+
+  // Settle the honest reason: both lists captured to their header totals is the
+  // only full success; anything else is `incomplete` (the application maps the
+  // facts to the snapshot rules — design D4).
+  const bothCaptured = job.followersCaptured === true && job.followingCaptured === true;
+  job.reason = bothCaptured ? null : "incomplete";
+
+  // Avatars (spec account-tracking: captured at scan time, design D9) — the
+  // same cache path collect uses; a no-op without `avatarsDir`. The rewrite
+  // (avatarUrl → avatarKey) must FINISH before the job reports "done": a status
+  // poll that sees "done" reads the result at once, and reading it mid-rewrite
+  // would surface people with no avatarKey yet (the race the parallel suite
+  // exposed — collect caches, parks, then finishes for the same reason).
+  await cacheCollectedAvatars(job, args);
+
+  // Park the window, and only then report "done": the next job's first
+  // navigation must not race this one.
+  await parkScanWindow(session, args);
+  job.state = "done";
+}
+
+/**
+ * Bounded poll for the target profile's state (detections + header counts).
+ * Returns the state object once the page renders one, `null` if the deadline
+ * expires with nothing recognized, or `{ loginWall: true }` if Instagram
+ * redirects to the login page mid-poll.
+ */
+async function pollScanState(session, args) {
+  const timeoutMs = args.headerTimeoutMs ?? COLLECT.headerTimeoutMs;
+  const pollMs = args.headerPollMs ?? COLLECT.headerPollMs;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (session.page.isClosed()) return null;
+    let url = "";
+    try {
+      url = session.page.url();
+    } catch {
+      // Mid-navigation: url stays "" (the login test is false, as it would be
+      // for a null URL).
+    }
+    if (LOGIN_URL_RE.test(url)) return { loginWall: true };
+    const state = await session.page.evaluate(SCAN_PROFILE_STATE).catch(() => null);
+    if (state) return state;
+    if (Date.now() >= deadline) return null;
+    await sleep(pollMs);
+  }
+}
+
+/**
+ * Classifies a mid-scan restriction as a challenge or a rate-limit (best
+ * effort — re-reads the page). Defaults to "challenge", the conservative
+ * security-screen mapping (never auto-retry).
+ */
+async function classifyScanRestriction(session) {
+  const state = await session.page.evaluate(SCAN_PROFILE_STATE).catch(() => null);
+  if (!state) return "challenge";
+  if (state.rateLimited && !state.challenge) return "rate_limited";
+  return "challenge";
+}
+
+/** Parks the window on the home page so the next job's navigation does not race. */
+async function parkScanWindow(session, args) {
+  await session.page
+    .goto(args.homeUrl || HOME_URL, { waitUntil: "domcontentloaded", timeout: 60_000 })
+    .catch(() => {});
+}
+
+function scanProfileStatus(args) {
+  return scanJobStatus(args.accountId);
+}
+
+/**
+ * The full result of a completed (or hard-stopped) scan. Available for the
+ * terminal `done` and `restricted` states; consumed exactly once (fresh-
+ * gated), mirroring `collectResult`'s ingest-once contract. Carries the
+ * OBSERVED facts + the honest `reason` — the application maps them to the
+ * snapshot rules (design D4).
+ */
+function scanProfileResult(args) {
+  const job = scanJobs.get(args.accountId);
+  if (!job) return null;
+  if (job.state !== "done" && job.state !== "restricted") return null;
+  if (!job.fresh) return null;
+  job.fresh = false;
+  return {
+    jobId: job.id,
+    username: job.username,
+    isPrivate: job.isPrivate,
+    followersTotal: job.followersTotal ?? null,
+    followingTotal: job.followingTotal ?? null,
+    followers: job.followers ?? null,
+    following: job.following ?? null,
+    followersCaptured: job.followersCaptured,
+    followingCaptured: job.followingCaptured,
+    reason: job.reason ?? null,
+    restrictedKind: job.restrictedKind ?? null,
+    capturedAt: job.startedAt,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Story-viewing interception (ADR 0024; experimental, opt-in)         */
 /* ------------------------------------------------------------------ */
 
@@ -7425,6 +8287,9 @@ const HANDLERS = {
   collect,
   collectStatus,
   collectResult,
+  scanProfile,
+  scanProfileStatus,
+  scanProfileResult,
   startActionRun,
   actionStatus,
   cancelActionRun,

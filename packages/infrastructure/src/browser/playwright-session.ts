@@ -9,6 +9,9 @@ import type {
   BrowserCollectResult,
   BrowserCollectStatus,
   BrowserProfileStore,
+  BrowserScanOptions,
+  BrowserScanResult,
+  BrowserScanStatus,
   BrowserSessionPort,
   BrowserSessionState,
   DMInboxScanOptions,
@@ -119,6 +122,22 @@ export interface PlaywrightBrowserSessionOptions {
     /** Overrides the blocked-accounts settings page (the unblock target). */
     blockedAccountsUrl?: string;
   };
+  /**
+   * Page overrides for tracked-target scans (spec `account-tracking`).
+   * Production omits this (the agent navigates to instagram.com/<username>);
+   * fixture tests point `profileBaseUrl` at a loopback server that serves
+   * `/<username>/` routes.
+   */
+  trackingUrls?: {
+    profileBaseUrl?: string;
+  };
+  /**
+   * Bounded wait for the profile's GraphQL privacy signal (the target's true
+   * `is_private` flag) during a tracked-target scan. Production omits this
+   * (the agent uses its own budget); fixture tests that fire no GraphQL query
+   * shrink it so the no-wall scans stay fast.
+   */
+  trackingPrivacySignalMs?: number;
   /** Inter-item pacing for tests (milliseconds); production uses the human default. */
   actionDelaysMs?: { min?: number; max?: number };
   /**
@@ -380,6 +399,91 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
     if (!broker || !broker.isAlive) return null;
     try {
       return await broker.request<BrowserCollectResult | null>("collectResult", { accountId });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Starts (or reports) a tracked-target scan in the account's browser (spec
+   * `account-tracking`). The agent runs the job in the background; this returns
+   * its status. The target profile is navigated to directly (the agent derives
+   * `instagram.com/<username>`; fixture tests override the base URL).
+   */
+  async scanProfile(
+    accountId: string,
+    username: string,
+    options: BrowserScanOptions = {},
+  ): Promise<BrowserScanStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      return scanErrorStatus("No browser session is running for this account. Start the session first.");
+    }
+    try {
+      return await broker.request<BrowserScanStatus>("scanProfile", {
+        accountId,
+        username,
+        force: options.force ?? false,
+        // The target profile's base URL (fixture tests point it at a loopback
+        // server; production omits it — the agent uses instagram.com).
+        profileBaseUrl: this.options.trackingUrls?.profileBaseUrl,
+        homeUrl: this.options.startUrl ?? DEFAULT_START_URL,
+        delayMinMs: this.options.collectionDelaysMs?.min,
+        delayMaxMs: this.options.collectionDelaysMs?.max,
+        headerTimeoutMs: this.options.collectionHeaderWaitMs?.timeout,
+        headerPollMs: this.options.collectionHeaderWaitMs?.poll,
+        dialogTimeoutMs: this.options.collectionDialogWaitMs?.timeout,
+        dialogPollMs: this.options.collectionDialogWaitMs?.poll,
+        // The target's TRUE privacy comes from the profile's GraphQL user-data
+        // query (census 2026-12-25); this bounds the wait for that signal.
+        // Production omits it (the agent uses its own budget); tests shrink it.
+        privacySignalTimeoutMs: this.options.trackingPrivacySignalMs,
+        // Avatar capture (spec account-tracking, design D9): the cache root +
+        // the CDN-host allowlist. Production passes layout.avatarsDir and
+        // omits the test overrides; the scan avatar test points them at the
+        // fixture server.
+        avatarsDir: this.options.avatarsDir,
+        avatarHostSuffixes: this.options.avatarHostSuffixes,
+        avatarAllowInsecureHttp: this.options.avatarAllowInsecureHttp,
+      });
+    } catch (error) {
+      return scanErrorStatus(safeMessage(error));
+    }
+  }
+
+  async scanProfileStatus(accountId: string): Promise<BrowserScanStatus> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) {
+      // Polling status with nothing running is "idle" (mirrors collectStatus):
+      // the absence of a session is not an error for a status poll.
+      return {
+        state: "idle",
+        message: "No browser session is running for this account.",
+        fresh: false,
+        startedAt: null,
+        jobId: null,
+        username: null,
+        isPrivate: null,
+        followersTotal: null,
+        followingTotal: null,
+        followers: null,
+        following: null,
+        reason: null,
+        restrictedKind: null,
+      };
+    }
+    try {
+      return await broker.request<BrowserScanStatus>("scanProfileStatus", { accountId });
+    } catch (error) {
+      return scanErrorStatus(safeMessage(error));
+    }
+  }
+
+  async scanProfileResult(accountId: string): Promise<BrowserScanResult | null> {
+    const broker = this.broker;
+    if (!broker || !broker.isAlive) return null;
+    try {
+      return await broker.request<BrowserScanResult | null>("scanProfileResult", { accountId });
     } catch {
       return null;
     }
@@ -784,6 +888,24 @@ function collectErrorStatus(message: string): BrowserCollectStatus {
     blocked: null,
     followersTotal: null,
     followingTotal: null,
+  };
+}
+
+function scanErrorStatus(message: string): BrowserScanStatus {
+  return {
+    state: "error",
+    message,
+    fresh: false,
+    startedAt: null,
+    jobId: null,
+    username: null,
+    isPrivate: null,
+    followersTotal: null,
+    followingTotal: null,
+    followers: null,
+    following: null,
+    reason: null,
+    restrictedKind: null,
   };
 }
 

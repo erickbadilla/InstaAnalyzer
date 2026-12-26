@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
+  AddTrackedTargetUseCase,
   CancelOperationUseCase,
   CollectFromBrowserUseCase,
   CompareSnapshotsUseCase,
@@ -22,6 +23,9 @@ import {
   GetPrivacyListUseCase,
   GetRelationshipAnalysisUseCase,
   GetSnapshotUseCase,
+  GetTrackedMovementUseCase,
+  GetTrackedSnapshotMembersUseCase,
+  GetTrackedTrendUseCase,
   ImportInstagramExportUseCase,
   ListAccountsUseCase,
   ListBlockedAccountsUseCase,
@@ -31,14 +35,19 @@ import {
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  ListTrackedScanAttemptsUseCase,
+  ListTrackedSnapshotsUseCase,
+  ListTrackedTargetsUseCase,
   PairingUseCase,
   PrepareOperationUseCase,
   PushSubscriptionUseCase,
   RemoteAccessUseCase,
+  RemoveTrackedTargetUseCase,
   ReplacePrivacyListMembersUseCase,
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  ScanTargetUseCase,
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
@@ -268,6 +277,20 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     getOperation: new GetOperationUseCase(db.operations, db.profiles),
     browser,
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
+    // Account tracking (spec `account-tracking`): target management + scan.
+    addTrackedTarget: new AddTrackedTargetUseCase(db.accounts, db.tracking),
+    removeTrackedTarget: new RemoveTrackedTargetUseCase(db.accounts, db.tracking),
+    listTrackedTargets: new ListTrackedTargetsUseCase(db.accounts, db.tracking),
+    scanTarget: new ScanTargetUseCase(db.accounts, db.tracking, db.profiles, browser, db.unitOfWork),
+    listTrackedScanAttempts: new ListTrackedScanAttemptsUseCase(db.accounts, db.tracking),
+    getTrackedMovement: new GetTrackedMovementUseCase(db.accounts, db.tracking, db.profiles),
+    getTrackedTrend: new GetTrackedTrendUseCase(db.accounts, db.tracking),
+    listTrackedSnapshots: new ListTrackedSnapshotsUseCase(db.accounts, db.tracking),
+    getTrackedSnapshotMembers: new GetTrackedSnapshotMembersUseCase(
+      db.accounts,
+      db.tracking,
+      db.profiles,
+    ),
     storyMedia: db.storyMedia,
     storyTempRoot,
     avatarsRoot,
@@ -292,7 +315,9 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
   };
   const app = createApp(deps);
   testDeps.set(app, deps);
-  return { app, deps, tailscale };
+  // `db` is returned so route tests can seed fixtures (e.g. tracked snapshots
+  // for the movement/trend routes) directly into the in-memory database.
+  return { app, deps, tailscale, db };
 }
 
 interface RequestOpts {
@@ -554,12 +579,13 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 13 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 15 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link (ADR 0025),
     // DM emoji reactions (ADR 0025), DM voice audio (ADR 0025), paired devices +
-    // push subscriptions (remote access, spec `remote-access`).
-    expect(body.schemaVersion).toBe(13);
+    // push subscriptions (remote access, spec `remote-access`), account tracking
+    // (spec `account-tracking`), tracked snapshot partial status (spec `account-tracking`).
+    expect(body.schemaVersion).toBe(15);
     expect(typeof body.time).toBe("string");
   });
 
@@ -1686,6 +1712,824 @@ describe("browser collection", () => {
       json: { accountId: "nope" },
     });
     expect(post.status).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Account tracking (spec `account-tracking`): targets, scans, attempt log
+// ---------------------------------------------------------------------------
+
+/**
+ * A scripted tracked-target scan for the tracking routes. Mirrors the agent's
+ * job table: `scanProfile` starts the run (running), `scanProfileStatus`
+ * reports the configured terminal state, and `scanProfileResult` returns the
+ * configured result. Extending the unavailable stub keeps the rest of the app
+ * in its honest "not in this build" behavior.
+ */
+class ScriptedScanBrowser extends UnavailableBrowserSession {
+  constructor(
+    private readonly terminalStatus: import("@instaanalyzer/application").BrowserScanStatus = {
+      state: "done",
+      message: null,
+      fresh: true,
+      startedAt: "2026-12-23T00:00:00.000Z",
+      jobId: 1,
+      username: "target",
+      isPrivate: false,
+      followersTotal: 1,
+      followingTotal: 1,
+      followers: 1,
+      following: 1,
+      reason: null,
+      restrictedKind: null,
+    },
+    private readonly result: import("@instaanalyzer/application").BrowserScanResult | null = null,
+  ) {
+    super();
+  }
+
+  async scanProfile(): Promise<import("@instaanalyzer/application").BrowserScanStatus> {
+    // Mirrors ScriptedCollectBrowser: the scripted agent reports the terminal
+    // state directly (the real agent starts a background job and the use case
+    // polls it — that polling path is covered by the use-case tests). This
+    // keeps the API tests fast (no 2.5s poll-interval sleep).
+    return this.terminalStatus;
+  }
+
+  async scanProfileStatus(): Promise<import("@instaanalyzer/application").BrowserScanStatus> {
+    return this.terminalStatus;
+  }
+
+  async scanProfileResult(): Promise<import("@instaanalyzer/application").BrowserScanResult | null> {
+    return this.result;
+  }
+}
+
+/** A full-success scan result: both lists captured to their header totals. */
+const FULL_SCAN_RESULT: import("@instaanalyzer/application").BrowserScanResult = {
+  jobId: 1,
+  username: "target",
+  isPrivate: false,
+  followersTotal: 1,
+  followingTotal: 1,
+  followers: {
+    count: 1,
+    people: [{ username: "alice", displayName: null, following: true, avatarKey: null }],
+  },
+  following: {
+    count: 1,
+    people: [{ username: "bob", displayName: null, following: false, avatarKey: null }],
+  },
+  followersCaptured: true,
+  followingCaptured: true,
+  reason: null,
+  restrictedKind: null,
+  capturedAt: "2026-12-23T00:00:00.000Z",
+};
+
+describe("tracking API", () => {
+  test("lists an account's targets (empty, then populated)", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const empty = await request(app, "GET", `/api/tracking/targets?accountId=${account.id}`);
+    expect(empty.status).toBe(200);
+    expect(await readJson(empty)).toEqual([]);
+
+    await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "competitor", addedFrom: "manual" },
+    });
+    const list = await request(app, "GET", `/api/tracking/targets?accountId=${account.id}`);
+    expect(list.status).toBe(200);
+    const body = await readJson(list);
+    expect(body).toHaveLength(1);
+    expect(body[0].target.username).toBe("competitor");
+    expect(body[0].target.addedFrom).toBe("manual");
+    expect(body[0].target.isPrivate).toBeNull();
+    // Never scanned → no snapshot, no attempt.
+    expect(body[0].latestSnapshot).toBeNull();
+    expect(body[0].latestAttempt).toBeNull();
+  });
+
+  test("adds a target: 201 when created, 200 when the duplicate is reported", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+
+    const created = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "competitor", addedFrom: "manual" },
+    });
+    expect(created.status).toBe(201);
+    const createdBody = await readJson(created);
+    expect(createdBody.created).toBe(true);
+    expect(createdBody.target.username).toBe("competitor");
+
+    // Same username (different case + @ prefix) → the existing one, 200.
+    const duplicate = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "@Competitor", addedFrom: "own_follower" },
+    });
+    expect(duplicate.status).toBe(200);
+    const duplicateBody = await readJson(duplicate);
+    expect(duplicateBody.created).toBe(false);
+    expect(duplicateBody.target.id).toBe(createdBody.target.id);
+  });
+
+  test("an invalid username is a 400 INVALID_USERNAME", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const response = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "not a username!", addedFrom: "manual" },
+    });
+    expect(response.status).toBe(400);
+    expect(errorOf(await readJson(response)).code).toBe("INVALID_USERNAME");
+  });
+
+  test("an unknown account is a 404 on add", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: "nope", username: "x", addedFrom: "manual" },
+    });
+    expect(response.status).toBe(404);
+    expect(errorOf(await readJson(response)).code).toBe("ACCOUNT_NOT_FOUND");
+  });
+
+  test("removes a target (204), and another account's target is 404", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const other = await createAccountFixture(app, "Other");
+
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "competitor", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // acc2 cannot remove acc1's target (isolation) — reported as not found.
+    const crossAccount = await request(
+      app,
+      "DELETE",
+      `/api/tracking/targets/${targetId}?accountId=${other.id}`,
+    );
+    expect(crossAccount.status).toBe(404);
+    expect(errorOf(await readJson(crossAccount)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+
+    // The owner removes it.
+    const removed = await request(
+      app,
+      "DELETE",
+      `/api/tracking/targets/${targetId}?accountId=${account.id}`,
+    );
+    expect(removed.status).toBe(204);
+    const list = await request(app, "GET", `/api/tracking/targets?accountId=${account.id}`);
+    expect(await readJson(list)).toHaveLength(0);
+  });
+
+  test("a full scan stores a snapshot + a success attempt", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser(undefined, FULL_SCAN_RESULT),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.fresh).toBe(true);
+    expect(body.snapshot).not.toBeNull();
+    expect(body.snapshot.followerCount).toBe(1);
+    expect(body.snapshot.followersStatus).toBe("scanned");
+    expect(body.attempt.outcome).toBe("success");
+    expect(body.attempt.reason).toBeNull();
+  });
+
+  test("a private scan stores a counts-only snapshot (partial, private_account)", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser(
+        {
+          state: "done",
+          message: null,
+          fresh: true,
+          startedAt: "2026-12-23T00:00:00.000Z",
+          jobId: 1,
+          username: "target",
+          isPrivate: true,
+          followersTotal: 5,
+          followingTotal: 10,
+          followers: null,
+          following: null,
+          reason: "private_account",
+          restrictedKind: null,
+        },
+        {
+          ...FULL_SCAN_RESULT,
+          isPrivate: true,
+          followersTotal: 5,
+          followingTotal: 10,
+          followers: null,
+          following: null,
+          followersCaptured: false,
+          followingCaptured: false,
+          reason: "private_account",
+        },
+      ),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.snapshot.followersStatus).toBe("not_scannable");
+    expect(body.snapshot.followerCount).toBe(5);
+    expect(body.attempt.outcome).toBe("partial");
+    expect(body.attempt.reason).toBe("private_account");
+  });
+
+  test("a capped scan stores a partial snapshot (the platform hard cap)", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser(
+        {
+          state: "done",
+          message: null,
+          fresh: true,
+          startedAt: "2026-12-23T00:00:00.000Z",
+          jobId: 1,
+          username: "target",
+          isPrivate: false,
+          followersTotal: 1,
+          followingTotal: 3,
+          followers: 1,
+          following: 2,
+          reason: "incomplete",
+          restrictedKind: null,
+        },
+        {
+          ...FULL_SCAN_RESULT,
+          // The following list is short of its header total (the platform's
+          // lazy-load hard cap): 2 of 3 rows were read.
+          followingTotal: 3,
+          following: {
+            count: 2,
+            people: [
+              { username: "bob", displayName: null, following: false, avatarKey: null },
+              { username: "carol", displayName: null, following: false, avatarKey: null },
+            ],
+          },
+          followingCaptured: false,
+          reason: "incomplete",
+        },
+      ),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    // The complete list is scanned; the capped list is partial (its rows kept,
+    // never presented as complete).
+    expect(body.snapshot.followersStatus).toBe("scanned");
+    expect(body.snapshot.followingStatus).toBe("partial");
+    expect(body.snapshot.followingCount).toBe(3);
+    expect(body.attempt.outcome).toBe("partial");
+    expect(body.attempt.reason).toBe("incomplete");
+  });
+
+  test("a not-logged-in scan is a 409 with an actionable code", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser({
+        state: "not_logged_in",
+        message: "Log in first",
+        fresh: false,
+        startedAt: null,
+        jobId: null,
+        username: null,
+        isPrivate: null,
+        followersTotal: null,
+        followingTotal: null,
+        followers: null,
+        following: null,
+        reason: null,
+        restrictedKind: null,
+      }),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id },
+    });
+    expect(response.status).toBe(409);
+    expect(errorOf(await readJson(response)).code).toBe("BROWSER_NOT_LOGGED_IN");
+  });
+
+  test("scanning another account's target is a 404 (isolation)", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const other = await createAccountFixture(app, "Other");
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: other.id },
+    });
+    expect(response.status).toBe(404);
+    expect(errorOf(await readJson(response)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+  });
+
+  test("scan status is a lightweight 200 relay", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser({
+        state: "done",
+        message: null,
+        fresh: true,
+        startedAt: "2026-12-23T00:00:00.000Z",
+        jobId: 1,
+        username: "target",
+        isPrivate: false,
+        followersTotal: 3,
+        followingTotal: 4,
+        followers: 3,
+        following: 4,
+        reason: null,
+        restrictedKind: null,
+      }),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/scan?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.state).toBe("done");
+    expect(body.followersTotal).toBe(3);
+  });
+
+  test("lists a target's scan attempts, newest first", async () => {
+    const { app } = await makeApp({
+      browser: new ScriptedScanBrowser(undefined, FULL_SCAN_RESULT),
+    });
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // Two scans → two attempts.
+    await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id, force: true },
+    });
+    await request(app, "POST", `/api/tracking/targets/${targetId}/scan`, {
+      json: { accountId: account.id, force: true },
+    });
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/attempts?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body).toHaveLength(2);
+    expect(body[0].outcome).toBe("success");
+  });
+
+  test("another account's attempts are 404 (isolation)", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const other = await createAccountFixture(app, "Other");
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/attempts?accountId=${other.id}`,
+    );
+    expect(response.status).toBe(404);
+    expect(errorOf(await readJson(response)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+  });
+
+  test("movement reports the full-list gained/lost shape", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // Two full snapshots: snap1 (older) followers alice+bob; snap2 (newer)
+    // alice+dave — bob left, dave joined. The entries' profile_id FKs into
+    // instagram_profiles, so the members are seeded there first (as the scan
+    // ingest does).
+    await db.profiles.upsertMany([
+      {
+        id: "un:alice",
+        username: "alice",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:bob",
+        username: "bob",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:dave",
+        username: "dave",
+        displayName: "Dave",
+        profilePicUrl: "/api/avatars/dave.webp",
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 0,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap1", [
+      { snapshotId: "snap1", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap1", profileId: "un:bob", username: "bob", kind: "follower" },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap2",
+      targetId,
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 0,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap2", [
+      { snapshotId: "snap2", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap2", profileId: "un:dave", username: "dave", kind: "follower" },
+    ]);
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/movement?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.hasPair).toBe(true);
+    expect(body.followers.scannable).toBe(true);
+    expect(body.followers.gained.map((r: LooseJson) => r.username)).toEqual(["dave"]);
+    expect(body.followers.lost.map((r: LooseJson) => r.username)).toEqual(["bob"]);
+    // The gained row carries the identity store's avatar reference + display name.
+    const dave = body.followers.gained.find((r: LooseJson) => r.username === "dave");
+    expect(dave.profilePicUrl).toBe("/api/avatars/dave.webp");
+    expect(dave.displayName).toBe("Dave");
+    expect(body.followerDelta).toBe(0);
+    expect(body.followingDelta).toBe(0);
+  });
+
+  test("movement reports the counts-only shape (deltas + not-scannable)", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // Two counts-only snapshots (the lists were walled — private target).
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 100,
+      followingCount: 50,
+      followersStatus: "not_scannable",
+      followingStatus: "not_scannable",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.createSnapshot({
+      id: "snap2",
+      targetId,
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 120,
+      followingCount: 50,
+      followersStatus: "not_scannable",
+      followingStatus: "not_scannable",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/movement?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.hasPair).toBe(true);
+    // The member lists are NOT presented (empty + the not-scannable marker)...
+    expect(body.followers.scannable).toBe(false);
+    expect(body.following.scannable).toBe(false);
+    expect(body.followers.gained).toHaveLength(0);
+    expect(body.followers.lost).toHaveLength(0);
+    // ...the count deltas carry the signal instead.
+    expect(body.followerDelta).toBe(20);
+    expect(body.followingDelta).toBe(0);
+  });
+
+  test("trend returns one point per snapshot, oldest → newest", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 10,
+      followingCount: 5,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.createSnapshot({
+      id: "snap2",
+      targetId,
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 12,
+      followingCount: 6,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/trend?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as LooseJson[];
+    expect(body).toHaveLength(2);
+    // Oldest → newest (the chart's plotting order).
+    expect(body.map((p) => p.snapshotId)).toEqual(["snap1", "snap2"]);
+    expect(body[1]!.followerCount).toBe(12);
+    expect(body[1]!.followingCount).toBe(6);
+  });
+
+  test("another account's movement/trend is 404 (isolation)", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const other = await createAccountFixture(app, "Other");
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const movement = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/movement?accountId=${other.id}`,
+    );
+    expect(movement.status).toBe(404);
+    expect(errorOf(await readJson(movement)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+
+    const trend = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/trend?accountId=${other.id}`,
+    );
+    expect(trend.status).toBe(404);
+    expect(errorOf(await readJson(trend)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+  });
+
+  test("snapshots lists a target's snapshots, newest first", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 10,
+      followingCount: 5,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.createSnapshot({
+      id: "snap2",
+      targetId,
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 12,
+      followingCount: 6,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/snapshots?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as LooseJson[];
+    expect(body).toHaveLength(2);
+    // Newest first (the picker's default is the latest).
+    expect(body.map((s) => s.id)).toEqual(["snap2", "snap1"]);
+  });
+
+  test("members pages a snapshot's captured list, enriched with the identity store", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // The entries' profile_id FKs into instagram_profiles — seed the members
+    // there first (as the scan ingest does).
+    await db.profiles.upsertMany([
+      {
+        id: "un:alice",
+        username: "alice",
+        displayName: "Alice",
+        profilePicUrl: "/api/avatars/alice.webp",
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:bob",
+        username: "bob",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 0,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap1", [
+      { snapshotId: "snap1", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap1", profileId: "un:bob", username: "bob", kind: "follower" },
+    ]);
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/snapshots/snap1/members?accountId=${account.id}&kind=follower&page=1&pageSize=25`,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as LooseJson;
+    expect(body.total).toBe(2);
+    expect(body.rows.map((r: LooseJson) => r.username)).toEqual(["alice", "bob"]);
+    expect(body.snapshot.id).toBe("snap1");
+    // The enriched row carries the identity store's avatar reference + display name.
+    const alice = body.rows.find((r: LooseJson) => r.username === "alice");
+    expect(alice.profilePicUrl).toBe("/api/avatars/alice.webp");
+    expect(alice.displayName).toBe("Alice");
+  });
+
+  test("members search filters the list", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    await db.profiles.upsertMany([
+      {
+        id: "un:alice",
+        username: "alice",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:bob",
+        username: "bob",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 0,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap1", [
+      { snapshotId: "snap1", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap1", profileId: "un:bob", username: "bob", kind: "follower" },
+    ]);
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/snapshots/snap1/members?accountId=${account.id}&kind=follower&searchTerm=ali`,
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as LooseJson;
+    expect(body.total).toBe(1);
+    expect(body.rows.map((r: LooseJson) => r.username)).toEqual(["alice"]);
+  });
+
+  test("another account's snapshots/members is 404 (isolation)", async () => {
+    const { app } = await makeApp();
+    const account = await createAccountFixture(app);
+    const other = await createAccountFixture(app, "Other");
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    const snapshots = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/snapshots?accountId=${other.id}`,
+    );
+    expect(snapshots.status).toBe(404);
+    expect(errorOf(await readJson(snapshots)).code).toBe("TRACKED_TARGET_NOT_FOUND");
+
+    const members = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/snapshots/snap1/members?accountId=${other.id}&kind=follower`,
+    );
+    expect(members.status).toBe(404);
+    expect(errorOf(await readJson(members)).code).toBe("TRACKED_TARGET_NOT_FOUND");
   });
 });
 

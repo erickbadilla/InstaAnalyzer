@@ -68,6 +68,24 @@ export interface FixtureRowOptions {
    * collect test points it at the local fixture server (loopback http).
    */
   avatarSrc?: string;
+  /**
+   * Page-level (read from the base options): every modal open fires a beacon
+   * to `/__igpm-modal-open`, which the test's fixture server counts. Lets a
+   * test observe how many times the agent re-opened a list modal — e.g. that
+   * the scan's resume-test SKIPPED the wasted re-scroll retry on a hard-capped
+   * list (one open) instead of re-opening it (two opens). Fire-and-forget; a
+   * server that does not handle the path simply 404s it.
+   */
+  trackModalOpens?: boolean;
+  /**
+   * Page-level (read from the base options): the profile fires its user-data
+   * GraphQL query (census 2026-12-25) — a fetch to `/api/graphql` carrying the
+   * target's TRUE `is_private` flag. The test server answers with the option's
+   * value. This is the followed-private shape: NO wall text (the viewer
+   * follows the target, so its lists are visible) but the account IS private.
+   * Fire-and-forget; a server that does not handle the path simply 404s it.
+   */
+  privacySignal?: { isPrivate: boolean };
 }
 
 /**
@@ -117,6 +135,7 @@ export function profileFixture(
 <script>
   const FOLLOWERS = ${JSON.stringify(lists.followers)};
   const FOLLOWING = ${JSON.stringify(lists.following)};
+  const SELF = ${JSON.stringify(self)};
   const FOLLOWERS_OPTS = ${materialize(followersOpts)};
   const FOLLOWING_OPTS = ${materialize(followingOpts)};
   const PAGE_OPTS = ${JSON.stringify({
@@ -124,6 +143,8 @@ export function profileFixture(
     noStats: base.noStats ?? false,
     ghostStats: base.ghostStats ?? false,
     crossClickOnce: base.crossClickOnce ?? false,
+    trackModalOpens: base.trackModalOpens ?? false,
+    privacySignal: base.privacySignal ?? null,
   })};
   function makeRow(u, i, o) {
     const row = document.createElement("div");
@@ -162,6 +183,11 @@ export function profileFixture(
     return row;
   }
   function openModal(id, all, o) {
+    if (PAGE_OPTS.trackModalOpens) {
+      // Beacon so the test's fixture server can count modal opens (see
+      // FixtureRowOptions.trackModalOpens). Fire-and-forget; a 404 is fine.
+      fetch("/__igpm-modal-open?m=" + encodeURIComponent(id)).catch(() => {});
+    }
     const old = document.getElementById(id);
     if (old) old.remove();
     let loaded = o.lazy ? 2 : all.length;
@@ -267,8 +293,104 @@ export function profileFixture(
   } else {
     mountStats(true);
   }
+  if (PAGE_OPTS.privacySignal) {
+    // The profile's user-data GraphQL query (census 2026-12-25): the page
+    // fetches /api/graphql carrying the target's own user object with the
+    // TRUE is_private flag. The fixture server answers with the option's
+    // value; the agent matches on data.user.username === target. Fire-and-
+    // forget — a server that does not handle the path simply 404s it.
+    fetch(
+      "/api/graphql?u=" +
+        encodeURIComponent(SELF) +
+        "&private=" +
+        (PAGE_OPTS.privacySignal.isPrivate ? "1" : "0"),
+    ).catch(() => {});
+  }
 </script>
 </body></html>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Tracked-target scan fixtures (spec `account-tracking`)              */
+/* ------------------------------------------------------------------ */
+/*
+ * Third-party profile pages for the `scanProfile` fixture tests. The live DOM
+ * facts are grounded in the 2026-12-23 census (the agent file header +
+ * docs/feasibility §5.10): the private wall reads "This profile is private"
+ * with the header counts VISIBLE (but the lists walled), the not-found page
+ * reads "Sorry, this page isn't available." with no counts, and the
+ * rate-limit interstitial is a "try again later" text fallback.
+ */
+
+/**
+ * A fixture of a THIRD-PARTY private profile's wall (census 2026-12-23):
+ * "This profile is private" + "Follow to see their photos and videos." The
+ * header counts ARE visible on the wall (a counts-only read is complete), but
+ * clicking a count opens NOTHING (the list is walled) — the counts render as
+ * anchors with no click handler, exactly like the live wall.
+ */
+export function privateWallFixture(
+  username: string,
+  counts: { followers: number; following: number; posts?: number },
+): string {
+  return `<!doctype html><html><head><title>Fixture Profile</title></head>
+<body>
+<header>
+  <nav><a href="/${username}/">${username}</a></nav>
+  <h1>${username}</h1>
+  <div class="stats">
+    <div class="stat"><span>${counts.posts ?? 0} Posts</span></div>
+    <div class="stat"><a href="#" role="link"><span>${counts.followers} Followers</span></a></div>
+    <div class="stat"><a href="#" role="link"><span>${counts.following} Following</span></a></div>
+  </div>
+</header>
+<main>
+  <p>This profile is private</p>
+  <p>Follow to see their photos and videos.</p>
+</main>
+</body></html>`;
+}
+
+/**
+ * A fixture of Instagram's not-found page (census 2026-12-23): title "Page not
+ * found • Instagram", body "Sorry, this page isn't available. ..." No header
+ * counts; detected by body text, not the HTTP status.
+ */
+export function notFoundFixture(): string {
+  return `<!doctype html><html><head><title>Page not found • Instagram</title></head>
+<body>
+<main>
+  <p>Sorry, this page isn't available.</p>
+  <p>The link you followed may be broken, or the page may have been removed.</p>
+  <a href="/">Go back to Instagram.</a>
+</main>
+</body></html>`;
+}
+
+/**
+ * A fixture of Instagram's rate-limit interstitial (NOT reachable in the
+ * 2026-12-23 probe — a bounded-poll text fallback). The scan hard-stops with
+ * reason `rate_limited`.
+ */
+export function rateLimitFixture(): string {
+  return `<!doctype html><html><head><title>Instagram</title></head>
+<body>
+<main>
+  <p>Sorry, something went wrong.</p>
+  <p>Try again later.</p>
+</main>
+</body></html>`;
+}
+
+/**
+ * A fixture of Instagram's challenge / security screen (the hard-stop path).
+ * The scan stops with reason `challenge` and never auto-retries.
+ */
+export function challengeFixture(): string {
+  return (
+    "<!doctype html><html><head><title>Challenge</title></head>" +
+    "<body><p>We've detected unusual activity. Confirm it's you.</p></body></html>"
+  );
 }
 
 /* ------------------------------------------------------------------ */

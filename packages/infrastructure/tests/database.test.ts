@@ -38,12 +38,13 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 13 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 14 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link
     // (ADR 0025), DM emoji reactions (ADR 0025), DM voice audio (ADR 0025),
-    // paired devices + push subscriptions (remote access, spec `remote-access`).
-    expect(context.schemaVersion()).toBe(13);
+    // paired devices + push subscriptions (remote access, spec `remote-access`),
+    // account tracking (spec `account-tracking`).
+    expect(context.schemaVersion()).toBe(15);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -65,6 +66,11 @@ describe("migrations", () => {
         "story_media",
         "dm_messages",
         "paired_devices",
+        "push_subscriptions",
+        "tracked_targets",
+        "tracked_snapshots",
+        "tracked_snapshot_entries",
+        "tracked_scan_attempts",
         "migrations",
       ]),
     );
@@ -116,9 +122,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v13 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v15 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(13);
+        expect(upgraded.schemaVersion()).toBe(15);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -244,9 +250,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4–v13 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v15 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(13);
+        expect(upgraded.schemaVersion()).toBe(15);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -354,9 +360,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5–v13 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v5–v15 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(13);
+        expect(upgraded.schemaVersion()).toBe(15);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);
@@ -382,6 +388,212 @@ describe("migrations", () => {
           ]);
           expect((await upgraded.operations.getById(blockOp.id))!.type).toBe(type);
         }
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v14 migration adds the account-tracking tables (spec
+  // `account-tracking`): purely additive, so the replay verifies the new
+  // tables apply cleanly on a v13 database, their CHECK constraints refuse
+  // unknown values, and the account FK cascades.
+  test("v13 → v14 upgrade adds the tracking tables", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v14-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v13 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 13)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+
+      const account = makeAccount("V14", "v14_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      // The snapshot entries FK into the global identity store (RESTRICT),
+      // so seed the profile the entry will reference.
+      const profile = makeProfile("un:v14_member", "v14_member");
+      db.query(
+        "INSERT INTO instagram_profiles (id, username, display_name, profile_pic_url, is_private, last_seen_at, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+      ).run(profile.id, profile.username, nowIso(), nowIso());
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v14–v15 (the unapplied migrations)
+      try {
+        expect(upgraded.schemaVersion()).toBe(15);
+
+        // The new tables accept a full round-trip: target → snapshot →
+        // entries → attempt.
+        upgraded.db
+          .query(
+            `INSERT INTO tracked_targets (id, account_id, username, added_from, is_private, created_at, updated_at)
+             VALUES ('tt_1', ?, 'v14_target', 'manual', NULL, ?, ?)`,
+          )
+          .run(account.id, nowIso(), nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO tracked_snapshots (id, target_id, captured_at, follower_count, following_count, followers_status, following_status, created_at)
+             VALUES ('ts_1', 'tt_1', ?, 10, 20, 'scanned', 'not_scannable', ?)`,
+          )
+          .run(nowIso(), nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO tracked_snapshot_entries (snapshot_id, profile_id, username, kind)
+             VALUES ('ts_1', 'un:v14_member', 'v14_member', 'follower')`,
+          )
+          .run();
+        upgraded.db
+          .query(
+            `INSERT INTO tracked_scan_attempts (id, target_id, started_at, finished_at, outcome, reason)
+             VALUES ('ta_1', 'tt_1', ?, ?, 'partial', 'private_account')`,
+          )
+          .run(nowIso(), nowIso());
+
+        // The CHECK constraints refuse unknown values.
+        expect(() =>
+          upgraded.db
+            .query(
+              `INSERT INTO tracked_targets (id, account_id, username, added_from, created_at, updated_at)
+               VALUES ('tt_bad', ?, 'x', 'stranger', ?, ?)`,
+            )
+            .run(account.id, nowIso(), nowIso()),
+        ).toThrow();
+        expect(() =>
+          upgraded.db
+            .query(
+              `INSERT INTO tracked_scan_attempts (id, target_id, started_at, finished_at, outcome, reason)
+               VALUES ('ta_bad', 'tt_1', ?, ?, 'failed', NULL)`,
+            )
+            .run(nowIso(), nowIso()),
+        ).toThrow();
+
+        // Deleting the account cascades the whole tracking tree.
+        await upgraded.accounts.delete(account.id);
+        const counts = (
+          upgraded.db
+            .query(
+              `SELECT
+                 (SELECT COUNT(*) FROM tracked_targets) AS targets,
+                 (SELECT COUNT(*) FROM tracked_snapshots) AS snapshots,
+                 (SELECT COUNT(*) FROM tracked_snapshot_entries) AS entries,
+                 (SELECT COUNT(*) FROM tracked_scan_attempts) AS attempts`,
+            )
+            .get() as { targets: number; snapshots: number; entries: number; attempts: number }
+        );
+        expect(counts).toEqual({ targets: 0, snapshots: 0, entries: 0, attempts: 0 });
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v15 migration widens the tracked snapshot's list-status CHECKs
+  // (partial list capture): `tracked_snapshots.followers_status` /
+  // `following_status` now accept 'partial'. SQLite cannot widen a CHECK in
+  // place, so the table is rebuilt (the migration-3 pattern) with the child
+  // `tracked_snapshot_entries` staged and rebuilt around it. The replay
+  // verifies existing rows survive the rebuild and the new value is accepted.
+  test("v14 → v15 upgrade widens the snapshot status CHECK and preserves data", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v15-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v14 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 14)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+
+      const account = makeAccount("V15", "v15_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      // The snapshot entries FK into the global identity store (RESTRICT), so
+      // seed the profile the entry references.
+      const profile = makeProfile("un:v15_member", "v15_member");
+      db.query(
+        "INSERT INTO instagram_profiles (id, username, display_name, profile_pic_url, is_private, last_seen_at, created_at, updated_at) VALUES (?, ?, NULL, NULL, NULL, NULL, ?, ?)",
+      ).run(profile.id, profile.username, nowIso(), nowIso());
+      // Pre-existing tracking data that must survive the rebuild: a target
+      // with a snapshot (scanned + not_scannable) and one entry.
+      db.query(
+        "INSERT INTO tracked_targets (id, account_id, username, added_from, is_private, created_at, updated_at) VALUES ('tt_1', ?, 'v15_target', 'manual', NULL, ?, ?)",
+      ).run(account.id, nowIso(), nowIso());
+      db.query(
+        "INSERT INTO tracked_snapshots (id, target_id, captured_at, follower_count, following_count, followers_status, following_status, created_at) VALUES ('ts_1', 'tt_1', ?, 10, 20, 'scanned', 'not_scannable', ?)",
+      ).run(nowIso(), nowIso());
+      db.query(
+        "INSERT INTO tracked_snapshot_entries (snapshot_id, profile_id, username, kind) VALUES ('ts_1', 'un:v15_member', 'v15_member', 'follower')",
+      ).run();
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v15 (the unapplied migration)
+      try {
+        expect(upgraded.schemaVersion()).toBe(15);
+
+        // The existing snapshot + entry survived the rebuild untouched.
+        const snapshot = (
+          upgraded.db
+            .query(
+              "SELECT followers_status, following_status FROM tracked_snapshots WHERE id = 'ts_1'",
+            )
+            .get() as { followers_status: string; following_status: string }
+        );
+        expect(snapshot.followers_status).toBe("scanned");
+        expect(snapshot.following_status).toBe("not_scannable");
+        const entries = (
+          upgraded.db
+            .query(
+              "SELECT COUNT(*) AS n FROM tracked_snapshot_entries WHERE snapshot_id = 'ts_1'",
+            )
+            .get() as { n: number }
+        );
+        expect(entries.n).toBe(1);
+
+        // The widened CHECK now accepts 'partial'.
+        upgraded.db
+          .query(
+            "INSERT INTO tracked_snapshots (id, target_id, captured_at, follower_count, following_count, followers_status, following_status, created_at) VALUES ('ts_2', 'tt_1', ?, 10, 20, 'partial', 'scanned', ?)",
+          )
+          .run(nowIso(), nowIso());
+
+        // An unknown status is still refused.
+        expect(() =>
+          upgraded.db
+            .query(
+              "INSERT INTO tracked_snapshots (id, target_id, captured_at, follower_count, following_count, followers_status, following_status, created_at) VALUES ('ts_bad', 'tt_1', ?, 1, 1, 'truncated', 'scanned', ?)",
+            )
+            .run(nowIso(), nowIso()),
+        ).toThrow();
       } finally {
         upgraded.close();
       }

@@ -1,5 +1,6 @@
 import type { AppDependencies } from "@instaanalyzer/api";
 import {
+  AddTrackedTargetUseCase,
   CancelOperationUseCase,
   CollectFromBrowserUseCase,
   CompareSnapshotsUseCase,
@@ -17,6 +18,9 @@ import {
   GetPrivacyListUseCase,
   GetRelationshipAnalysisUseCase,
   GetSnapshotUseCase,
+  GetTrackedMovementUseCase,
+  GetTrackedSnapshotMembersUseCase,
+  GetTrackedTrendUseCase,
   ImportInstagramExportUseCase,
   ListAccountsUseCase,
   ListBlockedAccountsUseCase,
@@ -26,14 +30,19 @@ import {
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  ListTrackedScanAttemptsUseCase,
+  ListTrackedSnapshotsUseCase,
+  ListTrackedTargetsUseCase,
   PairingUseCase,
   PrepareOperationUseCase,
   PushSubscriptionUseCase,
   RemoteAccessUseCase,
+  RemoveTrackedTargetUseCase,
   ReplacePrivacyListMembersUseCase,
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  ScanTargetUseCase,
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
@@ -208,6 +217,32 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     getOperation: new GetOperationUseCase(db.operations, db.profiles),
     browser,
     collectFromBrowser: new CollectFromBrowserUseCase(db.accounts, importExport, browser),
+    // Account tracking (spec `account-tracking`): target management + the
+    // scan supervisor. The scan reuses the same visible browser session and
+    // the avatar cache (`config.avatarsDir`) that collect uses.
+    addTrackedTarget: new AddTrackedTargetUseCase(db.accounts, db.tracking),
+    removeTrackedTarget: new RemoveTrackedTargetUseCase(db.accounts, db.tracking),
+    listTrackedTargets: new ListTrackedTargetsUseCase(db.accounts, db.tracking),
+    scanTarget: new ScanTargetUseCase(
+      db.accounts,
+      db.tracking,
+      db.profiles,
+      browser,
+      db.unitOfWork,
+    ),
+    listTrackedScanAttempts: new ListTrackedScanAttemptsUseCase(db.accounts, db.tracking),
+    // Movement + trend (design D2): the on-demand diff reuses the domain's
+    // snapshot-diff machinery; counts-only snapshots degrade to count deltas.
+    getTrackedMovement: new GetTrackedMovementUseCase(db.accounts, db.tracking, db.profiles),
+    getTrackedTrend: new GetTrackedTrendUseCase(db.accounts, db.tracking),
+    // Captured member lists: the snapshot picker + the paged/searchable member
+    // list (the detail view's tabs). Enriched with the identity store's avatar.
+    listTrackedSnapshots: new ListTrackedSnapshotsUseCase(db.accounts, db.tracking),
+    getTrackedSnapshotMembers: new GetTrackedSnapshotMembersUseCase(
+      db.accounts,
+      db.tracking,
+      db.profiles,
+    ),
     storyMedia: db.storyMedia,
     storyTempRoot: config.storyTempDir,
     avatarsRoot: config.avatarsDir,

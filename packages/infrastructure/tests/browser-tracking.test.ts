@@ -1,0 +1,571 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createServer } from "node:http";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+
+import type { BrowserScanStatus } from "@instaanalyzer/application";
+
+import { PlaywrightBrowserSession } from "../src/index";
+import {
+  challengeFixture,
+  notFoundFixture,
+  privateWallFixture,
+  profileFixture,
+  rateLimitFixture,
+} from "./helpers/browser-fixtures";
+import { chromiumInstalled } from "./helpers/chromium-guard";
+import { isWebp, makePng } from "./helpers/png-fixture";
+
+/**
+ * Playwright tracked-target scan fixture tests (spec `account-tracking`;
+ * hermetic, no live Instagram). Gated on Chromium availability
+ * (helpers/chromium-guard.ts) — when Chromium is absent this file registers no
+ * tests. Fixtures come from helpers/browser-fixtures.ts; the live-DOM facts
+ * they reproduce are grounded in the 2026-12-23 census (the agent file header
+ * + docs/feasibility §5.10).
+ *
+ * Each test asserts the scan's honest outcome + reason: a public target scans
+ * both lists, a private target yields a counts-only read (reason
+ * `private_account`), a not-found target reports `not_found`, and a
+ * challenge / rate-limit hard-stops the run with its reason.
+ */
+
+/** Polls the scan status until it leaves "running" (or the deadline). */
+async function pollScan(
+  session: PlaywrightBrowserSession,
+  accountId: string,
+  deadlineMs = 30_000,
+): Promise<BrowserScanStatus> {
+  let status = await session.scanProfileStatus(accountId);
+  const deadline = Date.now() + deadlineMs;
+  while (status.state === "running" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    status = await session.scanProfileStatus(accountId);
+  }
+  return status;
+}
+
+if (chromiumInstalled) {
+  describe("Playwright tracked-target scans (Chromium fixtures)", () => {
+    let root: string;
+    let session: PlaywrightBrowserSession;
+    let server: ReturnType<typeof createServer>;
+    const profilePages: Record<string, string> = {};
+    let profileBase = "";
+    // Counts the FOLLOWING modal opens the capped-target fixture fires (see
+    // FixtureRowOptions.trackModalOpens) — reset per test that asserts opens.
+    let followingModalOpens = 0;
+
+    beforeAll(async () => {
+      root = await mkdtemp(join(tmpdir(), "igpm-tracking-test-"));
+      // A public third-party target: header counts + clickable list modals
+      // (the same modal machinery the own-profile collect drives).
+      profilePages.publictarget = profileFixture(
+        "publictarget",
+        {
+          followers: ["follower.one", "follower_two", "follower.three"],
+          following: ["following.one", "following_two"],
+        },
+        { textState: true },
+      );
+      // A private target: the wall text + visible counts (lists walled).
+      profilePages.privatetarget = privateWallFixture("privatetarget", {
+        followers: 78,
+        following: 1334,
+        posts: 15,
+      });
+      // A not-found target, a rate-limited target, a challenge target.
+      profilePages.notfoundtarget = notFoundFixture();
+      profilePages.ratelimitedtarget = rateLimitFixture();
+      profilePages.challengetarget = challengeFixture();
+      // A target whose FOLLOWING list hits the platform's server-side lazy-load
+      // cap: the header shows 13 but the modal only ever renders 6 (loadCap),
+      // and a re-open re-feeds the same 6 (the fixture resets `loaded` on each
+      // open). This is the hard-cap shape the scan's resume-test must detect —
+      // it skips the wasted re-scroll retry (one modal open) and reports an
+      // honest `partial` capture. `trackModalOpens` fires a beacon per open so
+      // the server below counts them.
+      profilePages.captarget = profileFixture(
+        "captarget",
+        {
+          followers: ["cap.follower"],
+          following: ["cap1", "cap2", "cap3", "cap4", "cap5", "cap6", "cap7", "cap8", "cap9", "cap10", "cap11", "cap12", "cap13"],
+        },
+        { textState: true, lazy: true, loadCap: 6, trackModalOpens: true },
+      );
+      // The home page the scan parks on after each run (and the launch URL).
+      profilePages.home =
+        "<!doctype html><html><head><title>Home</title></head><body><h1>home</h1></body></html>";
+
+      server = createServer((req, res) => {
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        // The modal-open beacon (FixtureRowOptions.trackModalOpens): count it
+        // and answer 204 so the page's fire-and-forget fetch never errors.
+        if (pathname === "/__igpm-modal-open") {
+          const m = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("m");
+          if (m === "followingModal") followingModalOpens += 1;
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        // The profile's user-data GraphQL query (FixtureRowOptions.privacySignal,
+        // census 2026-12-25): answer with the target's own user object carrying
+        // the TRUE is_private flag. The agent matches on data.user.username.
+        if (pathname === "/api/graphql") {
+          const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+          const u = params.get("u") ?? "";
+          const isPrivate = params.get("private") === "1";
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: { user: { username: u, is_private: isPrivate } } }));
+          return;
+        }
+        const name = decodeURIComponent(pathname.replace(/^\/+|\/+$/g, "")).toLowerCase();
+        const page = profilePages[name];
+        res.writeHead(page !== undefined ? 200 : 404, {
+          "content-type": "text/html; charset=utf-8",
+        });
+        res.end(page ?? "Not found");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address() as AddressInfo;
+      profileBase = `http://127.0.0.1:${address.port}/`;
+
+      session = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles"),
+        startUrl: `${profileBase}home/`,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        trackingUrls: { profileBaseUrl: profileBase },
+        // Test pacing: the human defaults are production's; the fixtures are
+        // small, so the waits shrink to keep the suite fast.
+        collectionDelaysMs: { min: 40, max: 90 },
+        collectionHeaderWaitMs: { timeout: 5_000, poll: 100 },
+        collectionDialogWaitMs: { timeout: 5_000, poll: 100 },
+        // The privacy-signal wait shrinks too: fixtures that fire no GraphQL
+        // query would otherwise pay the production budget on every no-wall scan.
+        trackingPrivacySignalMs: 300,
+      });
+    });
+
+    afterAll(async () => {
+      await session.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    });
+
+    test("status is idle before any scan", async () => {
+      const status = await session.scanProfileStatus("acc-never-launched");
+      expect(status.state).toBe("idle");
+      expect(status.followers).toBeNull();
+    });
+
+    test("scan without a session reports an actionable error", async () => {
+      const status = await session.scanProfile("acc-never-launched", "publictarget");
+      expect(status.state).toBe("error");
+      expect(status.message ?? "").toMatch(/no browser session/i);
+    });
+
+    test("scans a public target's both lists (full success)", async () => {
+      const launched = await session.launch("acc-pub");
+      expect(launched.phase).toBe("active");
+
+      const started = await session.scanProfile("acc-pub", "publictarget");
+      expect(started.state).toBe("running");
+      expect(started.fresh).toBe(true);
+
+      const status = await pollScan(session, "acc-pub");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success
+      expect(status.isPrivate).toBe(false);
+      expect(status.followersTotal).toBe(3);
+      expect(status.followingTotal).toBe(2);
+
+      const result = await session.scanProfileResult("acc-pub");
+      expect(result).not.toBeNull();
+      expect(result!.username).toBe("publictarget");
+      expect(result!.isPrivate).toBe(false);
+      expect(result!.reason).toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.map((p) => p.username)).toEqual([
+        "follower.one",
+        "follower_two",
+        "follower.three",
+      ]);
+      expect(result!.following!.people.map((p) => p.username)).toEqual([
+        "following.one",
+        "following_two",
+      ]);
+      expect(result!.followersTotal).toBe(3);
+      expect(result!.followingTotal).toBe(2);
+
+      // The result is consumed exactly once (ingest-once contract).
+      const repeat = await session.scanProfileResult("acc-pub");
+      expect(repeat).toBeNull();
+    });
+
+    test("a followed-private target reports its ACTUAL privacy (GraphQL signal)", async () => {
+      // The bug this fixes: a followed-private target has NO wall (its lists
+      // are visible because the viewer follows it), so the wall-text detection
+      // read "no wall" and reported it PUBLIC. The profile's user-data GraphQL
+      // query (census 2026-12-25) carries the target's TRUE is_private flag —
+      // the scan reads it, so the account reports Private while its lists are
+      // STILL captured (the scan path is driven by the observed wall, never the
+      // stored flag).
+      profilePages.followedprivatetarget = profileFixture(
+        "followedprivatetarget",
+        { followers: ["follower.one", "follower_two"], following: ["following.one"] },
+        { textState: true, privacySignal: { isPrivate: true } },
+      );
+
+      await session.launch("acc-followedpriv");
+      const started = await session.scanProfile("acc-followedpriv", "followedprivatetarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-followedpriv");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success — the lists were captured
+      expect(status.isPrivate).toBe(true); // the ACTUAL privacy, not the wall reading
+
+      const result = await session.scanProfileResult("acc-followedpriv");
+      expect(result).not.toBeNull();
+      expect(result!.username).toBe("followedprivatetarget");
+      expect(result!.isPrivate).toBe(true);
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.map((p) => p.username)).toEqual([
+        "follower.one",
+        "follower_two",
+      ]);
+      expect(result!.following!.people.map((p) => p.username)).toEqual(["following.one"]);
+    });
+
+    test("a public target with a GraphQL signal reports public (signal false)", async () => {
+      // The signal's false path: a public target that fires the user-data query
+      // reads is_private:false — the scan reports Public from the SIGNAL (not
+      // merely the no-wall fallback).
+      profilePages.signalpublictarget = profileFixture(
+        "signalpublictarget",
+        { followers: ["follower.one"], following: ["following.one"] },
+        { textState: true, privacySignal: { isPrivate: false } },
+      );
+
+      await session.launch("acc-sigpub");
+      const started = await session.scanProfile("acc-sigpub", "signalpublictarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-sigpub");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull();
+      expect(status.isPrivate).toBe(false);
+
+      const result = await session.scanProfileResult("acc-sigpub");
+      expect(result).not.toBeNull();
+      expect(result!.isPrivate).toBe(false);
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+    });
+
+    test("a large lazy-loaded list completes in one pass (no early give-up)", async () => {
+      // A 130-row followers list that lazy-loads two rows per scroll. The old
+      // 60-iteration cap reached only ~120 rows and ended "short" — the retry
+      // re-opened the dialog and restarted from the top, so the accumulated
+      // rows never grew past the first ~120 and the scan never completed
+      // (reason `incomplete`). The raised iteration cap lets one pass reach the
+      // header total, so the scan reports full success.
+      const followers = Array.from({ length: 130 }, (_, i) => `follower.${i}`);
+      profilePages.bigtarget = profileFixture(
+        "bigtarget",
+        { followers, following: ["following.one"] },
+        { textState: true },
+        { lazy: true },
+      );
+
+      await session.launch("acc-big");
+      const started = await session.scanProfile("acc-big", "bigtarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-big");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success — the list reached its total
+      expect(status.followersTotal).toBe(130);
+
+      const result = await session.scanProfileResult("acc-big");
+      expect(result).not.toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.length).toBe(130);
+    }, 60_000);
+
+    test("a hard-capped list skips the wasted re-scroll retry (resume-test)", async () => {
+      // The resume-test (scan path): when a list stalls BELOW the header total
+      // and a bounded scroll-nudge probe shows NO growth, the stall is the
+      // platform's server-side lazy-load cap — a re-open re-feeds the same rows
+      // (the union never grows), so the expensive full re-scroll retry is
+      // SKIPPED and the capped capture is reported honestly. The fixture's
+      // `trackModalOpens` beacon lets us count modal opens: the capped FOLLOWING
+      // list must be opened ONCE (retry skipped), not twice (the old behavior).
+      followingModalOpens = 0;
+      await session.launch("acc-cap");
+      const started = await session.scanProfile("acc-cap", "captarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-cap");
+      expect(status.state).toBe("done");
+      // The header counts are read; the FOLLOWING list is capped (6 of 13).
+      expect(status.followersTotal).toBe(1);
+      expect(status.followingTotal).toBe(13);
+      expect(status.reason).toBe("incomplete");
+
+      const result = await session.scanProfileResult("acc-cap");
+      expect(result).not.toBeNull();
+      // The followers list (1 row) reaches its total; the capped following list
+      // does not — an honest partial capture, never a fabricated success.
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(false);
+      expect(result!.following!.people.length).toBe(6);
+      expect(result!.reason).toBe("incomplete");
+
+      // The resume-test skipped the re-scroll retry: the capped FOLLOWING list
+      // was opened exactly once. (Without the resume-test the agent would
+      // re-open it — two following opens — and still capture only the same 6
+      // rows.) The followers list is a separate modal, opened once as usual.
+      expect(followingModalOpens).toBe(1);
+    }, 60_000);
+
+    test("a private target yields a counts-only read (reason private_account)", async () => {
+      await session.launch("acc-priv");
+      const started = await session.scanProfile("acc-priv", "privatetarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-priv");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBe("private_account");
+      expect(status.isPrivate).toBe(true);
+      // The header counts ARE visible on the wall.
+      expect(status.followersTotal).toBe(78);
+      expect(status.followingTotal).toBe(1334);
+      // The lists are walled — not captured.
+      expect(status.followers).toBeNull();
+      expect(status.following).toBeNull();
+
+      const result = await session.scanProfileResult("acc-priv");
+      expect(result).not.toBeNull();
+      expect(result!.isPrivate).toBe(true);
+      expect(result!.reason).toBe("private_account");
+      expect(result!.followersTotal).toBe(78);
+      expect(result!.followingTotal).toBe(1334);
+      expect(result!.followers).toBeNull();
+      expect(result!.following).toBeNull();
+      expect(result!.followersCaptured).toBe(false);
+      expect(result!.followingCaptured).toBe(false);
+    });
+
+    test("a not-found target reports reason not_found with no counts", async () => {
+      await session.launch("acc-404");
+      const started = await session.scanProfile("acc-404", "notfoundtarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-404");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBe("not_found");
+      expect(status.followersTotal).toBeNull();
+      expect(status.followingTotal).toBeNull();
+
+      const result = await session.scanProfileResult("acc-404");
+      expect(result).not.toBeNull();
+      expect(result!.reason).toBe("not_found");
+      expect(result!.followersTotal).toBeNull();
+      expect(result!.followers).toBeNull();
+      expect(result!.following).toBeNull();
+    });
+
+    test("a rate-limit interstitial hard-stops the scan (reason rate_limited)", async () => {
+      await session.launch("acc-rate");
+      const started = await session.scanProfile("acc-rate", "ratelimitedtarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-rate");
+      expect(status.state).toBe("restricted");
+      expect(status.restrictedKind).toBe("rate_limited");
+      expect(status.reason).toBe("rate_limited");
+
+      // The result is available for the hard-stop (the application logs the
+      // attempt with the reason).
+      const result = await session.scanProfileResult("acc-rate");
+      expect(result).not.toBeNull();
+      expect(result!.reason).toBe("rate_limited");
+      expect(result!.restrictedKind).toBe("rate_limited");
+    });
+
+    test("a challenge hard-stops the scan (reason challenge, never auto-retry)", async () => {
+      await session.launch("acc-chal");
+      const started = await session.scanProfile("acc-chal", "challengetarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-chal");
+      expect(status.state).toBe("restricted");
+      expect(status.restrictedKind).toBe("challenge");
+      expect(status.reason).toBe("challenge");
+
+      const result = await session.scanProfileResult("acc-chal");
+      expect(result).not.toBeNull();
+      expect(result!.reason).toBe("challenge");
+      expect(result!.restrictedKind).toBe("challenge");
+    });
+
+    test("a completed scan is stale without force (ingest-once)", async () => {
+      await session.launch("acc-stale");
+      await session.scanProfile("acc-stale", "publictarget");
+      await pollScan(session, "acc-stale");
+      // Consume the result.
+      await session.scanProfileResult("acc-stale");
+
+      // A repeat scan without force reports the stored (stale) job, not a new
+      // run — the application does not ingest the same result twice.
+      const repeat = await session.scanProfile("acc-stale", "publictarget");
+      expect(repeat.state).toBe("done");
+      expect(repeat.fresh).toBe(false);
+    });
+
+    test("scan captures member avatars into the cache (local keys, never signed URLs)", async () => {
+      // A local fixture server serving a real PNG — the avatar source the scan
+      // downloads (the reader extracts the <img> src, the agent fetches it
+      // server-side and caches a WebP; design D9 reuses the collect cache).
+      const png = makePng(64, 64, [30, 120, 200]);
+      const avatarServer = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(Buffer.from(png));
+      });
+      await new Promise<void>((resolve) => avatarServer.listen(0, "127.0.0.1", resolve));
+      const address = avatarServer.address();
+      if (address === null || typeof address === "string") throw new Error("no address");
+      const avatarSrc = `http://127.0.0.1:${address.port}/avatar.png`;
+
+      const avatarRoot = await mkdtemp(join(tmpdir(), "igpm-scan-avatars-"));
+      try {
+        // The target's rows carry the fixture server's avatar <img> (the test
+        // allowlists the loopback host + insecure http for the fetch).
+        profilePages.avatartarget = profileFixture(
+          "avatartarget",
+          { followers: ["user.one", "user_two"], following: ["carol"] },
+          { textState: true, avatarSrc },
+        );
+
+        const avatarSession = new PlaywrightBrowserSession({
+          profilesDir: join(root, "profiles-scan-avatars"),
+          startUrl: `${profileBase}home/`,
+          headless: true,
+          launchTimeoutMs: 30_000,
+          trackingUrls: { profileBaseUrl: profileBase },
+          collectionDelaysMs: { min: 20, max: 40 },
+          trackingPrivacySignalMs: 300,
+          avatarsDir: avatarRoot,
+          avatarHostSuffixes: ["127.0.0.1"],
+          avatarAllowInsecureHttp: true,
+        });
+        try {
+          await avatarSession.launch("acc-scan-av");
+          await avatarSession.scanProfile("acc-scan-av", "avatartarget");
+          const status = await pollScan(avatarSession, "acc-scan-av");
+          expect(status.state).toBe("done");
+
+          const result = await avatarSession.scanProfileResult("acc-scan-av");
+          expect(result).not.toBeNull();
+
+          // Every scanned member carries a local cache key (the avatars were
+          // downloaded at capture time).
+          const followerKeys = result!.followers!.people.map((p) => p.avatarKey);
+          expect(followerKeys).toContain("user.one.webp");
+          expect(followerKeys).toContain("user_two.webp");
+          const followingKeys = result!.following!.people.map((p) => p.avatarKey);
+          expect(followingKeys).toContain("carol.webp");
+
+          // The signed URL never crosses the boundary: no person carries it.
+          const allPeople = [...result!.followers!.people, ...result!.following!.people];
+          for (const person of allPeople) {
+            expect("avatarUrl" in person).toBe(false);
+          }
+
+          // The avatars landed in the cache as WebP files (0600), in a 0700 dir.
+          const cached = await readFile(join(avatarRoot, "user.one.webp"));
+          expect(isWebp(new Uint8Array(cached))).toBe(true);
+          expect(existsSync(join(avatarRoot, "carol.webp"))).toBe(true);
+          // Restrictive permissions (spec account-tracking: 0700 dir, 0600 files).
+          expect(((await stat(avatarRoot)).mode & 0o777).toString(8)).toBe("700");
+          expect(((await stat(join(avatarRoot, "user.one.webp"))).mode & 0o777).toString(8)).toBe(
+            "600",
+          );
+        } finally {
+          await avatarSession.dispose();
+        }
+      } finally {
+        avatarServer.close();
+        await rm(avatarRoot, { recursive: true, force: true });
+        delete profilePages.avatartarget;
+      }
+    }, 60_000);
+
+    test("a failed avatar download does not fail the scan", async () => {
+      // The avatar server returns 500 — the download fails for every member.
+      // The scan still completes (the avatars are reported absent, never fatal;
+      // spec account-tracking: "one bad avatar does not fail the scan").
+      const avatarServer = createServer((_req, res) => {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end("nope");
+      });
+      await new Promise<void>((resolve) => avatarServer.listen(0, "127.0.0.1", resolve));
+      const address = avatarServer.address();
+      if (address === null || typeof address === "string") throw new Error("no address");
+      const avatarSrc = `http://127.0.0.1:${address.port}/avatar.png`;
+
+      const avatarRoot = await mkdtemp(join(tmpdir(), "igpm-scan-avatars-fail-"));
+      try {
+        profilePages.badavatartarget = profileFixture(
+          "badavatartarget",
+          { followers: ["user.one"], following: ["carol"] },
+          { textState: true, avatarSrc },
+        );
+
+        const avatarSession = new PlaywrightBrowserSession({
+          profilesDir: join(root, "profiles-scan-avatars-fail"),
+          startUrl: `${profileBase}home/`,
+          headless: true,
+          launchTimeoutMs: 30_000,
+          trackingUrls: { profileBaseUrl: profileBase },
+          collectionDelaysMs: { min: 20, max: 40 },
+          trackingPrivacySignalMs: 300,
+          avatarsDir: avatarRoot,
+          avatarHostSuffixes: ["127.0.0.1"],
+          avatarAllowInsecureHttp: true,
+        });
+        try {
+          await avatarSession.launch("acc-scan-avfail");
+          await avatarSession.scanProfile("acc-scan-avfail", "badavatartarget");
+          const status = await pollScan(avatarSession, "acc-scan-avfail");
+          // The scan completed (the lists were captured) despite the failed
+          // avatars.
+          expect(status.state).toBe("done");
+          expect(status.reason).toBeNull();
+
+          const result = await avatarSession.scanProfileResult("acc-scan-avfail");
+          expect(result).not.toBeNull();
+          // The members are still captured — only their avatars are absent.
+          expect(result!.followers!.people.map((p) => p.username)).toEqual(["user.one"]);
+          for (const person of [...result!.followers!.people, ...result!.following!.people]) {
+            expect(person.avatarKey).toBeNull();
+          }
+        } finally {
+          await avatarSession.dispose();
+        }
+      } finally {
+        avatarServer.close();
+        await rm(avatarRoot, { recursive: true, force: true });
+        delete profilePages.badavatartarget;
+      }
+    }, 60_000);
+  });
+}

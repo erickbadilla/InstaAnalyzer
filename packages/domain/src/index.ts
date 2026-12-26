@@ -41,6 +41,25 @@ export type { CreateDmMessageInput, DmMessage, DmReaction } from "./dm-message";
 export { isUnseenStory } from "./story-tray";
 export type { StoryTrayHit } from "./story-tray";
 export {
+  createTrackedScanAttempt,
+  createTrackedSnapshot,
+  createTrackedTarget,
+} from "./tracking";
+export type {
+  CreateTrackedScanAttemptInput,
+  CreateTrackedSnapshotInput,
+  CreateTrackedTargetInput,
+  TrackedEntryKind,
+  TrackedListStatus,
+  TrackedScanAttempt,
+  TrackedScanFailureReason,
+  TrackedScanOutcome,
+  TrackedSnapshot,
+  TrackedSnapshotEntry,
+  TrackedTarget,
+  TrackedTargetOrigin,
+} from "./tracking";
+export {
   assertTransition,
   canTransition,
   createOperation,

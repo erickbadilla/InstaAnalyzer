@@ -40,6 +40,15 @@ import type {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  AddTrackedTargetUseCase,
+  GetTrackedMovementUseCase,
+  GetTrackedSnapshotMembersUseCase,
+  GetTrackedTrendUseCase,
+  ListTrackedScanAttemptsUseCase,
+  ListTrackedSnapshotsUseCase,
+  ListTrackedTargetsUseCase,
+  RemoveTrackedTargetUseCase,
+  ScanTargetUseCase,
 } from "@instaanalyzer/application";
 import type { FolderPickerPort, LocalSessionGuard } from "@instaanalyzer/infrastructure";
 
@@ -107,6 +116,28 @@ export interface AppDependencies {
   readonly browser: BrowserSessionPort;
   /** Fast data path: collect the relationship lists from the browser. */
   readonly collectFromBrowser: CollectFromBrowserUseCase;
+
+  // Account tracking (spec `account-tracking`): third-party targets, their
+  // visible-browser scans, and the immutable snapshots / attempt log they
+  // produce. Tracked data stays strictly separate from own-account data.
+  /** Add a target (from own followers/following, or a manual username). */
+  readonly addTrackedTarget: AddTrackedTargetUseCase;
+  /** Remove a tracked target (its snapshots / entries / attempts cascade). */
+  readonly removeTrackedTarget: RemoveTrackedTargetUseCase;
+  /** List an account's tracked targets. */
+  readonly listTrackedTargets: ListTrackedTargetsUseCase;
+  /** Supervise one tracked-target scan (start → poll → ingest once). */
+  readonly scanTarget: ScanTargetUseCase;
+  /** List a target's scan attempts, newest first (the scan history). */
+  readonly listTrackedScanAttempts: ListTrackedScanAttemptsUseCase;
+  /** The on-demand movement view (design D2): per-kind diff + count deltas. */
+  readonly getTrackedMovement: GetTrackedMovementUseCase;
+  /** The count trend: one point per snapshot, oldest → newest. */
+  readonly getTrackedTrend: GetTrackedTrendUseCase;
+  /** The target's snapshots, newest first (the member-list card's picker). */
+  readonly listTrackedSnapshots: ListTrackedSnapshotsUseCase;
+  /** One page of a snapshot's captured member list (tabs + search). */
+  readonly getTrackedSnapshotMembers: GetTrackedSnapshotMembersUseCase;
 
   // Story viewing (experimental, ADR 0024; spec `story-viewing`).
   /** Captured story-media metadata (list / save). */

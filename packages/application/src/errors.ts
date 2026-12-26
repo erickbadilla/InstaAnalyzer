@@ -44,7 +44,10 @@ export type ApplicationErrorCode =
   | "PAIRING_TOKEN_EXPIRED"
   | "REMOTE_ACCESS_NOT_AVAILABLE"
   | "REMOTE_ACCESS_SERVE_FAILED"
-  | "PUSH_SUBSCRIPTION_INVALID";
+  | "PUSH_SUBSCRIPTION_INVALID"
+  | "TRACKED_TARGET_NOT_FOUND"
+  | "TRACKED_SNAPSHOT_NOT_FOUND"
+  | "TRACKED_SCAN_FAILED";
 
 export class ApplicationError extends Error {
   constructor(
@@ -264,5 +267,25 @@ export class ApplicationError extends Error {
       `Invalid push subscription: ${reason}`,
       { reason },
     );
+  }
+
+  static trackedTargetNotFound(id: string): ApplicationError {
+    return new ApplicationError(
+      "TRACKED_TARGET_NOT_FOUND",
+      `Tracked target not found: ${id}`,
+      { id },
+    );
+  }
+
+  static trackedSnapshotNotFound(id: string): ApplicationError {
+    return new ApplicationError(
+      "TRACKED_SNAPSHOT_NOT_FOUND",
+      `Tracked snapshot not found: ${id}`,
+      { id },
+    );
+  }
+
+  static trackedScanFailed(message: string): ApplicationError {
+    return new ApplicationError("TRACKED_SCAN_FAILED", message);
   }
 }

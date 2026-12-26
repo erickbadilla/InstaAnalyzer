@@ -14,6 +14,7 @@ import { Dashboard } from "../screens/Dashboard";
 import { Relationships } from "../screens/Relationships";
 import { Snapshots } from "../screens/Snapshots";
 import { Movement } from "../screens/Movement";
+import { Tracking } from "../screens/Tracking";
 import { Operations } from "../screens/Operations";
 import { Privacy } from "../screens/Privacy";
 import { Blocked } from "../screens/Blocked";
@@ -139,6 +140,8 @@ function RouteSwitch() {
       return <Snapshots />;
     case "movement":
       return <Movement />;
+    case "tracking":
+      return <Tracking targetId={sub} />;
     case "operations":
       return <Operations operationId={sub} />;
     case "privacy":

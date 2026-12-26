@@ -18,6 +18,7 @@ const NAV: ReadonlyArray<NavItem> = [
   { path: "/relationships", glyph: "⇄", key: "nav.relationships" },
   { path: "/snapshots", glyph: "◷", key: "nav.snapshots" },
   { path: "/movement", glyph: "↯", key: "nav.movement" },
+  { path: "/tracking", glyph: "◎", key: "nav.tracking" },
   { path: "/operations", glyph: "⚡", key: "nav.operations" },
   { path: "/privacy", glyph: "◑", key: "nav.privacy" },
   { path: "/blocked", glyph: "⊘", key: "nav.blocked" },

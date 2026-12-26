@@ -11,6 +11,9 @@ import {
   type BrowserCollectOptions,
   type BrowserCollectResult,
   type BrowserCollectStatus,
+  type BrowserScanOptions,
+  type BrowserScanResult,
+  type BrowserScanStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
   type DMInboxScanResult,
@@ -74,6 +77,24 @@ class ScriptedActionBrowser implements BrowserSessionPort {
     throw new Error("collect is not used by these tests");
   }
   async collectResult(_accountId: string): Promise<BrowserCollectResult | null> {
+    void _accountId;
+    return null;
+  }
+  async scanProfile(
+    _accountId: string,
+    _username: string,
+    _options: BrowserScanOptions = {},
+  ): Promise<BrowserScanStatus> {
+    void _accountId;
+    void _username;
+    void _options;
+    throw new Error("scan is not used by these tests");
+  }
+  async scanProfileStatus(_accountId: string): Promise<BrowserScanStatus> {
+    void _accountId;
+    throw new Error("scan is not used by these tests");
+  }
+  async scanProfileResult(_accountId: string): Promise<BrowserScanResult | null> {
     void _accountId;
     return null;
   }

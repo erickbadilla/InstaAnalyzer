@@ -6,6 +6,9 @@ import type {
   BrowserCollectResult,
   BrowserCollectStatus,
   BrowserProfileStore,
+  BrowserScanOptions,
+  BrowserScanResult,
+  BrowserScanStatus,
   BrowserSessionPort,
   BrowserSessionState,
   DMInboxScanOptions,
@@ -93,6 +96,55 @@ export class UnavailableBrowserSession implements BrowserSessionPort, BrowserPro
   }
 
   async collectResult(accountId: string): Promise<BrowserCollectResult | null> {
+    void accountId;
+    return null;
+  }
+
+  async scanProfile(
+    accountId: string,
+    username: string,
+    _options: BrowserScanOptions = {},
+  ): Promise<BrowserScanStatus> {
+    void accountId;
+    void username;
+    void _options;
+    return {
+      state: "error",
+      message: this.message,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      username: null,
+      isPrivate: null,
+      followersTotal: null,
+      followingTotal: null,
+      followers: null,
+      following: null,
+      reason: null,
+      restrictedKind: null,
+    };
+  }
+
+  async scanProfileStatus(accountId: string): Promise<BrowserScanStatus> {
+    void accountId;
+    return {
+      state: "error",
+      message: this.message,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      username: null,
+      isPrivate: null,
+      followersTotal: null,
+      followingTotal: null,
+      followers: null,
+      following: null,
+      reason: null,
+      restrictedKind: null,
+    };
+  }
+
+  async scanProfileResult(accountId: string): Promise<BrowserScanResult | null> {
     void accountId;
     return null;
   }

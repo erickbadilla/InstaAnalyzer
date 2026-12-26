@@ -22,6 +22,12 @@ import type {
   RelationshipSnapshot,
   StoryMedia,
   StoryTrayHit,
+  TrackedEntryKind,
+  TrackedScanAttempt,
+  TrackedScanFailureReason,
+  TrackedSnapshot,
+  TrackedSnapshotEntry,
+  TrackedTarget,
 } from "@instaanalyzer/domain";
 
 // ---------------------------------------------------------------------------
@@ -361,6 +367,85 @@ export interface BrowserCollectOptions {
    * absent, the agent detects the logged-in identity from the session.
    */
   username?: string;
+}
+
+/**
+ * The hard-stop classification when a tracked scan hit a restriction screen
+ * (spec `account-tracking`: challenge / rate-limit hard-stop, never auto-
+ * retry). A subset of the failure-reason enum — the two restriction kinds.
+ */
+export type BrowserScanRestrictedKind = "challenge" | "rate_limited";
+
+export type BrowserScanState =
+  | "idle"
+  | "running"
+  | "done"
+  | "not_logged_in"
+  | "restricted"
+  | "error";
+
+/**
+ * Live status of a tracked-target scan (spec `account-tracking`). Mirrors
+ * `BrowserCollectStatus`: counts are present while the scan runs; `fresh` is
+ * true only when this call started a new run (a repeat call on an already-
+ * completed job reports the stored result, so the application does not ingest
+ * the same result twice).
+ */
+export interface BrowserScanStatus {
+  state: BrowserScanState;
+  /** Non-sensitive, user-actionable explanation for non-done states. */
+  message: string | null;
+  /** Set when `state` is terminal: true if the caller started a new run. */
+  fresh: boolean;
+  startedAt: string | null;
+  jobId: number | null;
+  /** The target username being scanned. */
+  username: string | null;
+  /** The observed privacy state (null = not observed; design D10). */
+  isPrivate: boolean | null;
+  /** The profile header's counts (visible even on private profiles). */
+  followersTotal: number | null;
+  followingTotal: number | null;
+  /** Rows read so far (live while the scan runs). */
+  followers: number | null;
+  following: number | null;
+  /** The honest reason the scan did not fully succeed (null = success). */
+  reason: TrackedScanFailureReason | null;
+  /** The hard-stop classification when `state` is "restricted". */
+  restrictedKind: BrowserScanRestrictedKind | null;
+}
+
+/**
+ * The full result of a completed (or hard-stopped) tracked scan. Carries the
+ * OBSERVED facts + the honest `reason`; the application maps them to the
+ * snapshot rules (design D4). The signed avatar URLs never cross this
+ * boundary — only the local cache keys (design D9).
+ */
+export interface BrowserScanResult {
+  jobId: number;
+  username: string;
+  /** The observed privacy state (null = not observed; design D10). */
+  isPrivate: boolean | null;
+  /** The profile header's counts, when the page revealed them. */
+  followersTotal: number | null;
+  followingTotal: number | null;
+  /** The captured member lists (null = not captured). */
+  followers: CollectedList | null;
+  following: CollectedList | null;
+  /** Whether each list was captured completely (validated against the total). */
+  followersCaptured: boolean;
+  followingCaptured: boolean;
+  /** The honest reason the scan did not fully succeed (null = success). */
+  reason: TrackedScanFailureReason | null;
+  /** The hard-stop classification when the scan state is "restricted". */
+  restrictedKind: BrowserScanRestrictedKind | null;
+  /** When the scan started (the capture time of the resulting snapshot). */
+  capturedAt: string;
+}
+
+export interface BrowserScanOptions {
+  /** Force a new run even if one already completed. */
+  force?: boolean;
 }
 
 /** The kind of external action a supervised run performs (spec §12/§13.5/§12.6). */
@@ -847,6 +932,84 @@ export interface DMReadResult {
   readonly message: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// Account tracking (spec `account-tracking`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Persistence for tracked third-party targets and their scan data (spec
+ * `account-tracking`). Targets, snapshots, entries, and attempts are
+ * strictly account-scoped: every listing is filtered by the owning account,
+ * and deleting the account cascades (FK) through the whole tree. The
+ * by-id getters are NOT account-scoped — callers resolve the target first
+ * and verify `target.accountId` before reading its snapshots/attempts.
+ */
+export interface TrackingRepository {
+  /**
+   * Creates a target. Duplicate rejection is per account: the UNIQUE
+   * (account_id, username) constraint refuses a second target with the same
+   * normalized username — callers check {@link getByUsername} first and
+   * report the existing target (spec: "no second target is created").
+   */
+  create(target: TrackedTarget): Promise<TrackedTarget>;
+  getById(id: string): Promise<TrackedTarget | null>;
+  /** All targets of one account, oldest first (the tracking module's list). */
+  listByAccount(accountId: string): Promise<TrackedTarget[]>;
+  /**
+   * Exact username lookup within one account (the duplicate-add check).
+   * Usernames are stored normalized (lowercased), so the comparison is
+   * case-insensitive by construction.
+   */
+  getByUsername(accountId: string, username: string): Promise<TrackedTarget | null>;
+  /** Persists the mutable fields (the `is_private` refresh, design D10). */
+  update(target: TrackedTarget): Promise<TrackedTarget>;
+  /** Deletes a target; its snapshots, entries, and attempts cascade. */
+  delete(id: string): Promise<void>;
+
+  /** Creates an immutable snapshot for a target. */
+  createSnapshot(snapshot: TrackedSnapshot): Promise<TrackedSnapshot>;
+  getSnapshot(id: string): Promise<TrackedSnapshot | null>;
+  /** All snapshots of one target, newest first (the trend's series). */
+  listSnapshotsByTarget(targetId: string, limit?: number): Promise<TrackedSnapshot[]>;
+  /**
+   * The two most recent snapshots of one target, newest first — the
+   * movement pair (spec: fewer than two snapshots yields an empty view).
+   */
+  latestTwoSnapshotsByTarget(targetId: string): Promise<TrackedSnapshot[]>;
+  /** Bulk-inserts a snapshot's member entries. */
+  insertSnapshotEntries(
+    snapshotId: string,
+    entries: readonly TrackedSnapshotEntry[],
+  ): Promise<void>;
+  /** All entries of a snapshot, optionally one kind. */
+  listSnapshotEntries(
+    snapshotId: string,
+    kind?: TrackedEntryKind,
+  ): Promise<TrackedSnapshotEntry[]>;
+  /**
+   * Paged listing of one snapshot's member entries for a single kind — the
+   * captured member list's data source (the detail view's tabs + pagination +
+   * search). Search is a case-insensitive substring match on the captured
+   * username OR the profile's display name (the identity store), mirroring the
+   * own-account relationship view. Rows are ordered by username, then profile
+   * id (a stable tie-break).
+   */
+  listSnapshotMembersPage(
+    snapshotId: string,
+    kind: TrackedEntryKind,
+    query: {
+      searchTerm?: string;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: TrackedSnapshotEntry[]; total: number }>;
+
+  /** Records one scan attempt (every attempt, success or failure). */
+  createScanAttempt(attempt: TrackedScanAttempt): Promise<TrackedScanAttempt>;
+  /** All attempts of one target, newest first (the scan history). */
+  listScanAttemptsByTarget(targetId: string, limit?: number): Promise<TrackedScanAttempt[]>;
+}
+
 export interface BrowserSessionPort {
   launch(accountId: string): Promise<BrowserSessionState>;
   close(accountId: string): Promise<BrowserSessionState>;
@@ -865,6 +1028,24 @@ export interface BrowserSessionPort {
   collectStatus(accountId: string): Promise<BrowserCollectStatus>;
   /** Fetch the full people lists of the latest completed collection. */
   collectResult(accountId: string): Promise<BrowserCollectResult | null>;
+  /**
+   * Starts a tracked-target scan in the account's browser (spec
+   * `account-tracking`): navigates to the target's profile, reads the header
+   * counts, and opens the followers/following lists the same way a person
+   * would — read-only and human-paced. A tracked background job mirroring
+   * `collect` (start → poll → ingest exactly once). A challenge/rate-limit
+   * hard-stops the run (never auto-retry); the result carries the honest
+   * reason. The application enforces the browser gate before calling this.
+   */
+  scanProfile(
+    accountId: string,
+    username: string,
+    options?: BrowserScanOptions,
+  ): Promise<BrowserScanStatus>;
+  /** Poll the current tracked-scan status for an account. */
+  scanProfileStatus(accountId: string): Promise<BrowserScanStatus>;
+  /** Fetch the full result of the latest completed (or hard-stopped) scan. */
+  scanProfileResult(accountId: string): Promise<BrowserScanResult | null>;
   /**
    * Starts a supervised action run in the account's visible browser
    * (spec §12.2/§16.3): the user's own session performs each action with

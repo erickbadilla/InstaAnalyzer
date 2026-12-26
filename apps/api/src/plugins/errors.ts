@@ -59,6 +59,9 @@ const APPLICATION_ERROR_STATUS: Record<ApplicationErrorCode, number> = {
   REMOTE_ACCESS_NOT_AVAILABLE: 409,
   REMOTE_ACCESS_SERVE_FAILED: 502,
   PUSH_SUBSCRIPTION_INVALID: 400,
+  TRACKED_TARGET_NOT_FOUND: 404,
+  TRACKED_SNAPSHOT_NOT_FOUND: 404,
+  TRACKED_SCAN_FAILED: 502,
 };
 
 function mapApplicationError(error: ApplicationError): MappedError {

@@ -169,6 +169,7 @@ test("More opens a sheet with the remaining destinations and navigates from it",
   expect(sheetHrefs).toEqual([
     "#/snapshots",
     "#/movement",
+    "#/tracking",
     "#/blocked",
     "#/active-stories",
     "#/stories",

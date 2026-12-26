@@ -30,6 +30,13 @@ never sees or touches them.
   resumable operation history with honest verification levels — done by you in the browser, or by a
   supervised run you start and can stop.
 - **Saved privacy groups** — reusable story exclusion / inclusion / Close Friends lists.
+- **Account tracking** — track third-party accounts (a competitor, a public figure) end to end: add
+  a target, scan it in the visible browser, and capture an immutable snapshot of its follower and
+  following counts — and, when Instagram allows, the member lists. See movement (who was gained or
+  lost since the last scan) and a count trend over time. When Instagram walls the lists (a private
+  account, a rate limit), the scan degrades honestly to a counts-only snapshot and logs the reason —
+  it never fabricates a success. Tracked data stays separate from your own account's data and never
+  feeds an unfollow or block operation.
 - **Active-stories scan** — a read-only scan of the home feed's stories tray shows which people you
   follow have active stories right now, with new (unseen) stories marked and listed first. The
   result is an ephemeral snapshot (held for the session only — re-scan to refresh), and selected
@@ -208,7 +215,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1039 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1166 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
@@ -255,13 +262,14 @@ packages/shared    Ids and time helpers
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 26 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 27 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
   operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
   the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
   license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023),
-  experimental silent story viewing (ADR 0024), experimental silent DM reading (ADR 0025), and
-  opt-in remote access via `tailscale serve` (ADR 0026).
+  experimental silent story viewing (ADR 0024), experimental silent DM reading (ADR 0025),
+  opt-in remote access via `tailscale serve` (ADR 0026), and third-party account tracking
+  (ADR 0027).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

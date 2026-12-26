@@ -171,6 +171,7 @@ erDiagram
   accounts ||--o{ import_history : has
   accounts ||--o{ story_media : has
   accounts ||--o{ dm_messages : has
+  accounts ||--o{ tracked_targets : has
   paired_devices ||--o{ push_subscriptions : has
   instagram_profiles ||--o{ relationship_entries : "referenced by"
   relationship_snapshots ||--o{ relationship_entries : contains
@@ -178,6 +179,10 @@ erDiagram
   privacy_lists ||--o{ privacy_list_members : contains
   operations ||--o{ operation_items : contains
   instagram_profiles ||--o{ operation_items : "target of"
+  tracked_targets ||--o{ tracked_snapshots : has
+  tracked_targets ||--o{ tracked_scan_attempts : has
+  tracked_snapshots ||--o{ tracked_snapshot_entries : contains
+  instagram_profiles ||--o{ tracked_snapshot_entries : "referenced by"
 
   accounts {
     text id PK
@@ -273,6 +278,39 @@ erDiagram
     text created_at
     text updated_at
   }
+  tracked_targets {
+    text id PK
+    text account_id FK
+    text username "normalized — UNIQUE(account_id, username) is the duplicate-add rejection"
+    text added_from "own_follower | own_following | manual"
+    int is_private "privacy state observed at the last scan — refreshed per scan (design D10)"
+    text created_at
+    text updated_at
+  }
+  tracked_snapshots {
+    text id PK
+    text target_id FK
+    text captured_at
+    int follower_count
+    int following_count
+    text followers_status "scanned | partial | not_scannable"
+    text following_status "scanned | partial | not_scannable"
+    text created_at
+  }
+  tracked_snapshot_entries {
+    text snapshot_id FK
+    text profile_id FK
+    text username "as captured"
+    text kind "follower | following"
+  }
+  tracked_scan_attempts {
+    text id PK
+    text target_id FK
+    text started_at
+    text finished_at
+    text outcome "success | partial | failed"
+    text reason "private_account | rate_limited | challenge | not_found | incomplete — never a signed URL or page content"
+  }
 ```
 
 Notes:
@@ -314,6 +352,19 @@ Notes:
   is the subscription identity — re-subscribing the same endpoint UPDATES the row (a browser may
   rotate its keys). `p256dh`/`auth` are per-subscription encryption material the push service needs
   to deliver to that device, not app secrets.
+- `tracked_targets` / `tracked_snapshots` / `tracked_snapshot_entries` / `tracked_scan_attempts`
+  (account tracking, ADR 0027) are **orthogonal tables** — tracked third-party data is structurally
+  separate from own-account data (no own-account query gains a "not tracked" filter). A target's
+  `is_private` flag is the privacy state **observed at the last scan** (refreshed per scan, design
+  D10); the scan path is driven by the observed wall, never the stored flag. Snapshots are immutable
+  captures with a per-list status (`scanned` | `partial` | `not_scannable`): a walled/rate-limited target still
+  yields a **counts-only** snapshot (the header counts are a complete read), a list that ends short
+  of its header total (the platform's lazy-load hard cap) is stored as **partial** with the rows it
+  could read, and **every** attempt lands in `tracked_scan_attempts` with a non-sensitive
+  reason (never a signed URL or page content). Tracked entries reference `instagram_profiles`
+  (`RESTRICT`) and upsert into it as collect does; avatars reuse the collect avatar cache (the
+  `profile_pic_url` local serve reference below). Deleting an account cascades the targets (and
+  their snapshots / entries / attempts) in one transaction.
 - `instagram_profiles.profile_pic_url` holds a **local serve reference** for browser-collected
   profiles (`/api/avatars/<username>.webp`): the collect run downloads each picture server-side at
   capture time (before the signed fbcdn URL expires) into the avatar cache (`<dataDir>/avatars/`,

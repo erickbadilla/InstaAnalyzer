@@ -34,10 +34,10 @@ requirements live in small per-capability specs, pending work lives as change pr
 
 Run `bunx openspec list --specs` for the live inventory. Current capabilities:
 
-`analytics` · `api-security` · `auth-sessions` · `block-unblock` · `browser-agent` · `cli` ·
-`close-friends` · `dashboard` · `data-collection` · `database` · `dm-reading` · `follower-movement` ·
-`mobile-pwa` · `operations` · `remote-access` · `story-privacy` · `story-tray-scan` · `story-viewing` ·
-`testing` · `unfollow`
+`account-tracking` · `analytics` · `api-security` · `auth-sessions` · `block-unblock` ·
+`browser-agent` · `cli` · `close-friends` · `dashboard` · `data-collection` · `database` ·
+`dm-reading` · `follower-movement` · `mobile-pwa` · `operations` · `remote-access` ·
+`story-privacy` · `story-tray-scan` · `story-viewing` · `testing` · `unfollow`
 
 Each is `openspec/specs/<capability>/spec.md` — a Purpose, SHALL requirements, and
 WHEN/THEN scenarios. **Read the one for your area, not the whole tree.**

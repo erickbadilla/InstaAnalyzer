@@ -718,6 +718,200 @@ export const dmReadingResultSchema = t.Object({
 export type DmReadingResultDto = Static<typeof dmReadingResultSchema>;
 
 // ---------------------------------------------------------------------------
+// Account tracking (spec `account-tracking`)
+// ---------------------------------------------------------------------------
+
+/**
+ * A tracked third-party target. `isPrivate` is the privacy state observed at
+ * the last scan (null = never scanned; design D10). `addedFrom` is the
+ * provenance the spec records.
+ */
+export const trackedTargetSchema = t.Object({
+  id: t.String(),
+  accountId: t.String(),
+  username: t.String(),
+  addedFrom: t.UnionEnum(["own_follower", "own_following", "manual"]),
+  isPrivate: t.Union([t.Boolean(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type TrackedTargetDto = Static<typeof trackedTargetSchema>;
+
+/** The add-target result: the target + whether it was newly created. */
+export const addTrackedTargetResultSchema = t.Object({
+  target: trackedTargetSchema,
+  /** False when the username was already a target (the existing one is reported). */
+  created: t.Boolean(),
+});
+export type AddTrackedTargetResultDto = Static<typeof addTrackedTargetResultSchema>;
+
+/**
+ * An immutable per-target snapshot. Each list carries its own scan status:
+ * `scanned` (the member list was captured completely), `partial` (the list
+ * was captured only partially — the platform's list modal lazy-loads a hard
+ * cap of rows, so a bigger list can never be read completely; the rows that
+ * WERE read are stored), or `not_scannable` (walled / blocked — the attempt
+ * log carries the precise reason).
+ */
+export const trackedSnapshotSchema = t.Object({
+  id: t.String(),
+  targetId: t.String(),
+  capturedAt: t.String(),
+  followerCount: t.Number(),
+  followingCount: t.Number(),
+  followersStatus: t.UnionEnum(["scanned", "partial", "not_scannable"]),
+  followingStatus: t.UnionEnum(["scanned", "partial", "not_scannable"]),
+  createdAt: t.String(),
+});
+export type TrackedSnapshotDto = Static<typeof trackedSnapshotSchema>;
+
+/** The honest failure reasons (a subset of the domain enum; null = success). */
+export const trackedScanFailureReasonSchema = t.UnionEnum([
+  "private_account",
+  "rate_limited",
+  "challenge",
+  "not_found",
+  "incomplete",
+]);
+export type TrackedScanFailureReasonDto = Static<typeof trackedScanFailureReasonSchema>;
+
+/** One scan attempt — every attempt lands in the log, success or failure. */
+export const trackedScanAttemptSchema = t.Object({
+  id: t.String(),
+  targetId: t.String(),
+  startedAt: t.String(),
+  finishedAt: t.String(),
+  outcome: t.UnionEnum(["success", "partial", "failed"]),
+  reason: t.Union([trackedScanFailureReasonSchema, t.Null()]),
+});
+export type TrackedScanAttemptDto = Static<typeof trackedScanAttemptSchema>;
+
+/**
+ * A target enriched with its latest persisted state — the dashboard's target
+ * list shows the latest counts (from the latest snapshot) and the last-scan
+ * status (from the latest attempt, including a failed scan's reason). Both
+ * are null until the first scan stores them.
+ */
+export const trackedTargetSummarySchema = t.Object({
+  target: trackedTargetSchema,
+  latestSnapshot: t.Union([trackedSnapshotSchema, t.Null()]),
+  latestAttempt: t.Union([trackedScanAttemptSchema, t.Null()]),
+});
+export type TrackedTargetSummaryDto = Static<typeof trackedTargetSummarySchema>;
+
+/**
+ * Live status of a tracked-target scan (mirrors `browserCollectStatusSchema`).
+ * `reason` is the honest reason the scan did not fully succeed; `restrictedKind`
+ * classifies a hard-stop.
+ */
+export const trackedScanStatusSchema = t.Object({
+  state: t.UnionEnum(["idle", "running", "done", "not_logged_in", "restricted", "error"]),
+  message: t.Union([t.String(), t.Null()]),
+  fresh: t.Boolean(),
+  startedAt: t.Union([t.String(), t.Null()]),
+  jobId: t.Union([t.Number(), t.Null()]),
+  username: t.Union([t.String(), t.Null()]),
+  isPrivate: t.Union([t.Boolean(), t.Null()]),
+  followersTotal: t.Union([t.Number(), t.Null()]),
+  followingTotal: t.Union([t.Number(), t.Null()]),
+  followers: t.Union([t.Number(), t.Null()]),
+  following: t.Union([t.Number(), t.Null()]),
+  reason: t.Union([trackedScanFailureReasonSchema, t.Null()]),
+  restrictedKind: t.Union([t.UnionEnum(["challenge", "rate_limited"]), t.Null()]),
+});
+export type TrackedScanStatusDto = Static<typeof trackedScanStatusSchema>;
+
+/**
+ * The scan result: the live status + the stored snapshot (when the outcome
+ * persisted one) + the logged attempt. `fresh` is false when the scan had
+ * already completed (nothing re-ingested).
+ */
+export const trackedScanResultSchema = t.Object({
+  fresh: t.Boolean(),
+  status: trackedScanStatusSchema,
+  snapshot: t.Union([trackedSnapshotSchema, t.Null()]),
+  attempt: t.Union([trackedScanAttemptSchema, t.Null()]),
+});
+export type TrackedScanResultDto = Static<typeof trackedScanResultSchema>;
+
+/**
+ * One profile in a tracked movement list, enriched with the identity store:
+ * the display name + the LOCAL avatar serve reference (`/api/avatars/...`) the
+ * gained/lost lists render — never a signed CDN URL (design D9).
+ */
+export const trackedMovementProfileRowSchema = t.Object({
+  profileId: t.String(),
+  username: t.Union([t.String(), t.Null()]),
+  displayName: t.Union([t.String(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
+});
+export type TrackedMovementProfileRowDto = Static<typeof trackedMovementProfileRowSchema>;
+
+/**
+ * Gained and lost rows for one relationship direction. `scannable` is false
+ * when the member lists were not captured (counts-only / walled): the empty
+ * lists must NOT be read as "no movement" — the count deltas carry the signal.
+ */
+export const trackedMovementKindSchema = t.Object({
+  gained: t.Array(trackedMovementProfileRowSchema),
+  lost: t.Array(trackedMovementProfileRowSchema),
+  scannable: t.Boolean(),
+});
+export type TrackedMovementKindDto = Static<typeof trackedMovementKindSchema>;
+
+/**
+ * The on-demand movement view for one tracked target (design D2): the two most
+ * recent snapshots, the per-kind gained/lost diff (profile-id keyed, so a
+ * rename is not movement), and the count deltas.
+ */
+export const trackedMovementSchema = t.Object({
+  targetId: t.String(),
+  hasPair: t.Boolean(),
+  newer: t.Union([trackedSnapshotSchema, t.Null()]),
+  older: t.Union([trackedSnapshotSchema, t.Null()]),
+  followers: trackedMovementKindSchema,
+  following: trackedMovementKindSchema,
+  followerDelta: t.Number(),
+  followingDelta: t.Number(),
+});
+export type TrackedMovementDto = Static<typeof trackedMovementSchema>;
+
+/** One point of a target's count trend (a snapshot's counts). */
+export const trackedTrendPointSchema = t.Object({
+  snapshotId: t.String(),
+  capturedAt: t.String(),
+  followerCount: t.Number(),
+  followingCount: t.Number(),
+});
+export type TrackedTrendPointDto = Static<typeof trackedTrendPointSchema>;
+
+/**
+ * One captured member of a snapshot's list, enriched with the identity store:
+ * the display name + the LOCAL avatar serve reference (`/api/avatars/...`) the
+ * member row renders — never a signed CDN URL (design D9). The same row shape
+ * as a movement row.
+ */
+export const trackedSnapshotMemberRowSchema = t.Object({
+  profileId: t.String(),
+  username: t.Union([t.String(), t.Null()]),
+  displayName: t.Union([t.String(), t.Null()]),
+  profilePicUrl: t.Union([t.String(), t.Null()]),
+});
+export type TrackedSnapshotMemberRowDto = Static<typeof trackedSnapshotMemberRowSchema>;
+
+/**
+ * One page of a snapshot's captured member list: the snapshot (carries the
+ * per-list scan status — a `not_scannable` list has no rows), the total
+ * matching rows (the pagination's denominator), and the page's rows.
+ */
+export const trackedSnapshotMembersSchema = t.Object({
+  snapshot: trackedSnapshotSchema,
+  total: t.Number(),
+  rows: t.Array(trackedSnapshotMemberRowSchema),
+});
+export type TrackedSnapshotMembersDto = Static<typeof trackedSnapshotMembersSchema>;
+
+// ---------------------------------------------------------------------------
 // Remote access (spec `remote-access`)
 // ---------------------------------------------------------------------------
 

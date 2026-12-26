@@ -704,6 +704,122 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_push_subscriptions_device ON push_subscriptions (device_id);
     `,
   },
+  {
+    // Account tracking (spec `account-tracking`): four new tables for
+    // third-party targets — the target itself (owned by one of the user's
+    // accounts, FK CASCADE), its immutable snapshots (per-list scan status:
+    // `scanned` = member list captured, `not_scannable` = walled/blocked/
+    // short — design D4), the snapshot's member entries (FK to the global
+    // identity store, RESTRICT like relationship_entries), and the scan
+    // attempt log (every attempt, with a non-sensitive reason when it did
+    // not fully succeed). The UNIQUE (account_id, username) on targets is
+    // the duplicate-add rejection (usernames are stored normalized).
+    // Additive only — no existing table changes.
+    version: 14,
+    name: "account_tracking",
+    up: `
+      CREATE TABLE tracked_targets (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        username TEXT NOT NULL,
+        added_from TEXT NOT NULL CHECK (added_from IN ('own_follower', 'own_following', 'manual')),
+        is_private INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (account_id, username)
+      );
+      CREATE INDEX idx_tracked_targets_account ON tracked_targets (account_id);
+
+      CREATE TABLE tracked_snapshots (
+        id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL REFERENCES tracked_targets (id) ON DELETE CASCADE,
+        captured_at TEXT NOT NULL,
+        follower_count INTEGER NOT NULL,
+        following_count INTEGER NOT NULL,
+        followers_status TEXT NOT NULL CHECK (followers_status IN ('scanned', 'not_scannable')),
+        following_status TEXT NOT NULL CHECK (following_status IN ('scanned', 'not_scannable')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_tracked_snapshots_target ON tracked_snapshots (target_id, captured_at DESC);
+
+      CREATE TABLE tracked_snapshot_entries (
+        snapshot_id TEXT NOT NULL REFERENCES tracked_snapshots (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('follower', 'following')),
+        PRIMARY KEY (snapshot_id, profile_id, kind),
+        UNIQUE (snapshot_id, kind, username)
+      );
+      CREATE INDEX idx_tracked_entries_snapshot_kind ON tracked_snapshot_entries (snapshot_id, kind);
+
+      CREATE TABLE tracked_scan_attempts (
+        id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL REFERENCES tracked_targets (id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('success', 'partial', 'failed')),
+        reason TEXT CHECK (reason IN ('private_account', 'rate_limited', 'challenge', 'not_found', 'incomplete')),
+        CHECK (outcome = 'success' OR reason IS NOT NULL)
+      );
+      CREATE INDEX idx_tracked_attempts_target ON tracked_scan_attempts (target_id, started_at DESC);
+    `,
+  },
+  {
+    // Partial list capture (spec `account-tracking`): the platform's list
+    // modal lazy-loads a HARD cap of rows (~1500–1650, live census
+    // 2026-12-24), so a list larger than the cap can never be read
+    // completely. A short-but-non-empty list is now stored as a `partial`
+    // list (the rows that WERE read) instead of being discarded. SQLite
+    // cannot widen a CHECK in place, so `tracked_snapshots` is rebuilt (the
+    // migration-3 pattern) to add 'partial' to the two status lists.
+    // `tracked_snapshot_entries` FKs to `tracked_snapshots`, so the child is
+    // staged and rebuilt around the parent (drop child → rebuild parent →
+    // recreate child) — the migration-3 dependency order.
+    version: 15,
+    name: "tracked_snapshot_partial_status",
+    up: `
+      CREATE TABLE tracked_snapshot_entries_data (
+        snapshot_id TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL
+      );
+      INSERT INTO tracked_snapshot_entries_data
+        SELECT snapshot_id, profile_id, username, kind FROM tracked_snapshot_entries;
+      DROP TABLE tracked_snapshot_entries;
+
+      CREATE TABLE tracked_snapshots_new (
+        id TEXT PRIMARY KEY,
+        target_id TEXT NOT NULL REFERENCES tracked_targets (id) ON DELETE CASCADE,
+        captured_at TEXT NOT NULL,
+        follower_count INTEGER NOT NULL,
+        following_count INTEGER NOT NULL,
+        followers_status TEXT NOT NULL CHECK (followers_status IN ('scanned', 'partial', 'not_scannable')),
+        following_status TEXT NOT NULL CHECK (following_status IN ('scanned', 'partial', 'not_scannable')),
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO tracked_snapshots_new
+        SELECT id, target_id, captured_at, follower_count, following_count,
+               followers_status, following_status, created_at
+        FROM tracked_snapshots;
+      DROP TABLE tracked_snapshots;
+      ALTER TABLE tracked_snapshots_new RENAME TO tracked_snapshots;
+      CREATE INDEX idx_tracked_snapshots_target ON tracked_snapshots (target_id, captured_at DESC);
+
+      CREATE TABLE tracked_snapshot_entries (
+        snapshot_id TEXT NOT NULL REFERENCES tracked_snapshots (id) ON DELETE CASCADE,
+        profile_id TEXT NOT NULL REFERENCES instagram_profiles (id) ON DELETE RESTRICT,
+        username TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('follower', 'following')),
+        PRIMARY KEY (snapshot_id, profile_id, kind),
+        UNIQUE (snapshot_id, kind, username)
+      );
+      INSERT INTO tracked_snapshot_entries
+        SELECT snapshot_id, profile_id, username, kind FROM tracked_snapshot_entries_data;
+      DROP TABLE tracked_snapshot_entries_data;
+      CREATE INDEX idx_tracked_entries_snapshot_kind ON tracked_snapshot_entries (snapshot_id, kind);
+    `,
+  },
 ];
 
 /**

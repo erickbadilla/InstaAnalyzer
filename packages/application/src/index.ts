@@ -13,6 +13,11 @@ export type {
   BrowserCollectResult,
   BrowserCollectState,
   BrowserCollectStatus,
+  BrowserScanOptions,
+  BrowserScanResult,
+  BrowserScanRestrictedKind,
+  BrowserScanState,
+  BrowserScanStatus,
   BrowserFollowState,
   BrowserSessionPort,
   BrowserSessionState,
@@ -62,6 +67,7 @@ export type {
   TailscaleServeResult,
   TailscaleState,
   TailscaleStatus,
+  TrackingRepository,
   UnitOfWork,
   VapidKeyPair,
 } from "./ports";
@@ -91,6 +97,31 @@ export type {
   CollectFromBrowserCommand,
   CollectFromBrowserResult,
 } from "./use-cases/browser-collect";
+export {
+  AddTrackedTargetUseCase,
+  GetTrackedMovementUseCase,
+  GetTrackedSnapshotMembersUseCase,
+  GetTrackedTrendUseCase,
+  ListTrackedScanAttemptsUseCase,
+  ListTrackedSnapshotsUseCase,
+  ListTrackedTargetsUseCase,
+  RemoveTrackedTargetUseCase,
+  ScanTargetUseCase,
+} from "./use-cases/tracking";
+export type {
+  AddTrackedTargetCommand,
+  AddTrackedTargetResult,
+  GetTrackedSnapshotMembersCommand,
+  ScanTargetCommand,
+  ScanTargetResult,
+  TrackedMovement,
+  TrackedMovementKindResult,
+  TrackedMovementProfileRow,
+  TrackedSnapshotMemberRow,
+  TrackedSnapshotMembersResult,
+  TrackedTargetSummary,
+  TrackedTrendPoint,
+} from "./use-cases/tracking";
 export {
   CompareSnapshotsUseCase,
   GetRelationshipAnalysisUseCase,

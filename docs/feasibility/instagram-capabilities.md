@@ -734,6 +734,109 @@ null, never fabricated). The viewer renders an Instagram-style audio card (play/
 bars + duration label) backed by the local temp file via the unchanged `/:id/file` endpoint; a
 neutral placeholder when the amplitudes are absent (the card still plays).
 
+### 5.10 Third-party profile scans — private wall, not-found, and list modals (web)
+
+**Live-verified 2026-12-23** (probe `packages/infrastructure/job-tmp/tracking-probe.mjs`,
+gitignored; report metadata in `job-tmp/tracking-probe-out/report.json`). Targets: a public
+profile (`instagram`), a private profile the session does NOT follow, a private profile it
+DOES follow, and a deliberately nonexistent username. Visible session, read-only — the only
+clicks are the read gestures a person makes (opening list modals via their counts). Change
+`add-account-tracking`. The agent had only ever scanned the user's OWN profile before this.
+
+**A third-party PUBLIC profile header renders the SAME combined stat form as the own profile**
+("8,692 posts | 684M followers | 191 following" — number+label in one element), so the
+existing header-count reader works unchanged. Hydration ~0.9–2.5s after `domcontentloaded`
+(bounded poll, never one-shot — same rule as every other live page).
+
+**The PRIVATE WALL reads "This profile is private"** (NOT "This account is private" — the
+own-profile wording differs) followed by "Follow to see their photos and videos." The header
+counts ARE visible on the wall (78 followers / 1,334 following / 15 posts on the probed
+target) — a counts-only snapshot is a complete read. The followers count element still exists
+at a clickable position, but clicking it opens NOTHING (the list is walled) — the wall is
+detected by the TEXT, not by a failed click.
+
+**A PRIVATE target the session FOLLOWS has NO wall text and BOTH list modals open with rows**
+(lazy-loaded, ~12 rows rendered initially) — its lists ARE scannable. The scan path is
+therefore driven by the OBSERVED wall (text present / modal opens), never by a stored privacy
+flag: a followed private target takes the full-list route.
+
+**The profile's user-data GraphQL query carries the target's TRUE `is_private` flag** — census
+2026-12-25 (probe `job-tmp/probe-privacy.mjs`, gitignored; artifacts in the session temp dir).
+The followed-private target (`isgaste`) reads `data.user.is_private: true` with
+`friendship_status.following: true`; the public control (`instagram`) reads `false` at the same
+`.data.user` path. This is the authoritative privacy signal, independent of the follow state —
+the wall text alone cannot detect a followed-private target (it sees "no wall"). The response
+rides `/api/graphql` with content-type `text/javascript` (Instagram wraps GraphQL in JS), so it
+must be matched BY URL, not content-type. The page fires MANY other GraphQL queries (timeline,
+highlights, suggested users) that also mention the username, so the match is the response whose
+TOP-LEVEL `data.user.username` equals the target. The page HTML's single `is_private` occurrence
+is the VIEWER's own account — never the target's. The scan reads this during navigation
+(`captureProfilePrivacy`), so a followed-private target reports its ACTUAL privacy; the scan path
+is still driven by the observed wall (the lists are captured for a followed-private target), and
+a missing signal falls back honestly to the wall-based result (never fabricated).
+
+**Third-party list-modal rows carry the same structure as the own profile's** (new top-level
+body child, inner card `role="dialog"`, title "Followers"/"Following"; avatar link + username
+link + action button), but the action button reads "Follow" (or "Following" when already
+followed) — NOT "Remove" (that is the own-followers-list button). Row avatars ride
+`instagram.ffon1-1.fna.fbcdn.net` — inside the avatar cache's `.fbcdn.net` allowlist, so the
+existing collect-time avatar capture (design D9) works for third-party rows unchanged.
+
+**A LARGE list lazy-loads only a few rows per scroll** (observed in a live scan 2026-12-23: a
+target with a 2306-row following list loaded ~3 rows per scroll-to-bottom, so one full pass needs
+~770 scroll iterations, and the lazy loading can pause for seconds mid-list without being
+exhausted). The scan's scroll bound must accommodate large lists, and a pass that ends on the
+iteration cap must not retry (re-opening restarts from the top and cannot catch up) — a stall end
+still retries.
+
+**A VERY large list hits a HARD per-dialog-session lazy-load cap (~1500–1650 rows)** — census
+2026-12-24, two live probes (`job-tmp/probe-following.mjs`, `job-tmp/probe-reopen.mjs`) on the
+same 2306-row following list. The DOM genuinely holds only that many rows: `scrollHeight` grows
+in lockstep with the rendered row count (the list is **NOT virtualized** — there is no hidden
+backlog to scroll into). The stall is a **hard cap, not a trigger or a transient pause**: a scroll
+nudge (up + back) does NOT resume it, a 2-minute wait does NOT resume it, and a **re-open re-feeds
+to ~the SAME stall point** (1573 rows vs the first pass's 1580) — the accumulated union never
+grows across re-opens. **No retry strategy can exceed the cap through this modal.** The scan
+therefore treats a RETRY pass that adds NO new rows as a hard cap and ends the retry loop (the
+re-open re-feeds the same rows; further retries are futile) — analogous to the iteration-cap skip.
+A transient stall still retries (the union grows on the fresh pass). The capped capture is reported
+honestly (`metTotal: false` → `reason: "incomplete"`), never a fabricated full list.
+
+**The scan skips the wasted re-scroll retry with a cheap resume-test** — the hard-cap confirmation
+above costs a full blind re-scroll (~6 min on a 2300-row list) before the no-growth check can fire.
+Because a hard cap never resumes on a scroll nudge or a wait (census above), the SCAN path now runs
+a bounded scroll-nudge + wait probe (`resumeProbe`, `COLLECT.resumeProbeIterations` = 8, scaled by
+the collect delay) BEFORE committing to the re-scroll: no growth within the budget → the hard cap,
+so the retry is skipped (it cannot grow the union); growth → a transient pause, so the retry
+proceeds as before. This cuts a capped list's confirmation from ~6 min to seconds. The probe is
+gated to the SCAN path (`opts.resumeTest`): the own-account COLLECT path keeps the unconditional
+retry, because a wrongly-skipped transient stall there is a hard **error**, while a scan's worst
+case is an honest `partial` capture.
+
+**The cap is SERVER-SIDE, not a DOM-rendering limit** — census 2026-12-24, network-level probe
+(`job-tmp/probe-gql3.mjs`, same 2,307-row following list). The list lazy-loads via the REST
+endpoint `GET /api/v1/friendships/<user_id>/following/?max_id=<cursor>` (~12 users/page,
+`application/json`, a `users[]` array) — **NOT GraphQL** (the `/api/graphql` traffic during a scan
+is unrelated: quick-promo / credential queries). The server paginated cleanly to `max_id=2304`
+(≈ the 2,307 header total) across 194 responses, delivering 2,306 usernames — but only **1,569
+were UNIQUE** (737 were re-delivered duplicates). The DOM rendered exactly those 1,569 (the network
+unique count equals the DOM row count, to the row). **The server stops surfacing NEW users at
+~1,569 and re-delivers users it has already sent** — so the ~1500–1650 ceiling is a server-side
+limit on unique enumeration, not something the modal, the DOM, or the scroll hides. **No fetch
+strategy can exceed it:** intercepting the `/friendships/` responses yields the same 1,569 unique
+users as the DOM, and calling the endpoint directly hits the same wall (and would cross the
+"browser collect is the sole data path" boundary for zero gain). The partial-capture approach is
+therefore the optimal available behavior — confirmed by network evidence, not just assumed.
+
+**NOT FOUND renders fast (~0.4s):** title "Page not found • Instagram", body "Sorry, this page
+isn't available. The link you followed may be broken, or the page may have been removed. Go
+back to Instagram." No header counts; the URL stays `instagram.com/<username>/` (no redirect).
+Detected by the body text, not the HTTP status.
+
+**The rate-limit / "try again later" interstitial was NOT reachable** during this probe (no
+restriction occurred) — its detection stays a bounded-poll text fallback with the honest
+`rate_limited` reason; an unrecognized wall reports `incomplete`, never a fabricated success.
+
 ---
 
 ## 6. Platform automation restrictions (Q5)

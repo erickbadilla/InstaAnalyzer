@@ -19,6 +19,10 @@ import {
   type RelationshipEntryKind,
   type RelationshipSnapshot,
   type StoryMedia,
+  type TrackedScanAttempt,
+  type TrackedSnapshot,
+  type TrackedSnapshotEntry,
+  type TrackedTarget,
 } from "@instaanalyzer/domain";
 
 import type {
@@ -26,6 +30,8 @@ import type {
   BrowserActionStatus,
   BrowserCollectResult,
   BrowserCollectStatus,
+  BrowserScanResult,
+  BrowserScanStatus,
   BrowserSessionPort,
   BrowserSessionState,
   DMInboxScanResult,
@@ -47,6 +53,7 @@ import type {
   TailscaleClient,
   TailscaleServeResult,
   TailscaleStatus,
+  TrackingRepository,
   UnitOfWork,
   ImportRecordRepository,
   RelationshipManagementPort,
@@ -392,6 +399,151 @@ export class MemoryImportRecordRepository implements ImportRecordRepository {
       .sort((a, b) => b.importedAt.localeCompare(a.importedAt))
       .slice(0, limit);
   }
+}
+
+/**
+ * In-memory tracking store (spec `account-tracking`). Faithful to the SQLite
+ * semantics: the UNIQUE (account_id, username) duplicate rejection, the
+ * account-scoped listings, and the ORDER BY clauses (timestamps with an
+ * insertion-order tie-break, newest first for snapshots/attempts).
+ */
+export class MemoryTrackingRepository implements TrackingRepository {
+  private readonly targets = new Map<string, TrackedTarget>();
+  private readonly snapshots = new Map<string, TrackedSnapshot>();
+  private readonly entries: TrackedSnapshotEntry[] = [];
+  private readonly attempts: TrackedScanAttempt[] = [];
+
+  async create(target: TrackedTarget): Promise<TrackedTarget> {
+    const duplicate = await this.getByUsername(target.accountId, target.username);
+    if (duplicate) {
+      throw new Error(
+        `UNIQUE constraint failed: tracked_targets.account_id, tracked_targets.username`,
+      );
+    }
+    this.targets.set(target.id, target);
+    return target;
+  }
+  async getById(id: string): Promise<TrackedTarget | null> {
+    return this.targets.get(id) ?? null;
+  }
+  async listByAccount(accountId: string): Promise<TrackedTarget[]> {
+    // The Map preserves insertion order; the sort is stable, so same-
+    // timestamp ties keep creation order (the fake's stand-in for rowid).
+    return [...this.targets.values()]
+      .filter((t) => t.accountId === accountId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+  async getByUsername(accountId: string, username: string): Promise<TrackedTarget | null> {
+    const normalized = username.trim().toLowerCase();
+    for (const target of this.targets.values()) {
+      if (target.accountId === accountId && target.username === normalized) return target;
+    }
+    return null;
+  }
+  async update(target: TrackedTarget): Promise<TrackedTarget> {
+    this.targets.set(target.id, target);
+    return target;
+  }
+  async delete(id: string): Promise<void> {
+    this.targets.delete(id);
+    // Snapshots, entries, and attempts cascade (the FK chain).
+    for (const [snapshotId, snapshot] of this.snapshots) {
+      if (snapshot.targetId === id) this.snapshots.delete(snapshotId);
+    }
+    for (let i = this.entries.length - 1; i >= 0; i -= 1) {
+      const entry = this.entries[i]!;
+      const snapshot = this.snapshots.get(entry.snapshotId);
+      if (snapshot === undefined) this.entries.splice(i, 1);
+    }
+    for (let i = this.attempts.length - 1; i >= 0; i -= 1) {
+      if (this.attempts[i]!.targetId === id) this.attempts.splice(i, 1);
+    }
+  }
+
+  async createSnapshot(snapshot: TrackedSnapshot): Promise<TrackedSnapshot> {
+    this.snapshots.set(snapshot.id, snapshot);
+    return snapshot;
+  }
+  async getSnapshot(id: string): Promise<TrackedSnapshot | null> {
+    return this.snapshots.get(id) ?? null;
+  }
+  async listSnapshotsByTarget(targetId: string, limit = 50): Promise<TrackedSnapshot[]> {
+    return newestFirst(
+      [...this.snapshots.values()].filter((s) => s.targetId === targetId),
+      (s) => s.capturedAt,
+      limit,
+    );
+  }
+  async latestTwoSnapshotsByTarget(targetId: string): Promise<TrackedSnapshot[]> {
+    return this.listSnapshotsByTarget(targetId, 2);
+  }
+  async insertSnapshotEntries(
+    snapshotId: string,
+    entries: readonly TrackedSnapshotEntry[],
+  ): Promise<void> {
+    for (const entry of entries) {
+      this.entries.push({ ...entry, snapshotId });
+    }
+  }
+  async listSnapshotEntries(
+    snapshotId: string,
+    kind?: TrackedSnapshotEntry["kind"],
+  ): Promise<TrackedSnapshotEntry[]> {
+    return this.entries
+      .filter((e) => e.snapshotId === snapshotId && (kind === undefined || e.kind === kind))
+      .sort((a, b) => a.username.localeCompare(b.username));
+  }
+  async listSnapshotMembersPage(
+    snapshotId: string,
+    kind: TrackedSnapshotEntry["kind"],
+    query: {
+      searchTerm?: string;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ entries: TrackedSnapshotEntry[]; total: number }> {
+    // The fake mirrors the SQL repo's username-ordered, username-searched page
+    // (the display-name search is a SQL-only join, covered by the repo tests).
+    let matched = this.entries.filter((e) => e.snapshotId === snapshotId && e.kind === kind);
+    const term = query.searchTerm?.toLowerCase();
+    if (term) {
+      matched = matched.filter((e) => e.username.toLowerCase().includes(term));
+    }
+    matched = [...matched].sort(
+      (a, b) =>
+        a.username.toLowerCase().localeCompare(b.username.toLowerCase()) ||
+        a.profileId.localeCompare(b.profileId),
+    );
+    const total = matched.length;
+    return {
+      entries: matched.slice(query.offset, query.offset + query.limit),
+      total,
+    };
+  }
+
+  async createScanAttempt(attempt: TrackedScanAttempt): Promise<TrackedScanAttempt> {
+    this.attempts.push(attempt);
+    return attempt;
+  }
+  async listScanAttemptsByTarget(targetId: string, limit = 50): Promise<TrackedScanAttempt[]> {
+    return newestFirst(
+      this.attempts.filter((a) => a.targetId === targetId),
+      (a) => a.startedAt,
+      limit,
+    );
+  }
+}
+
+/** ORDER BY <timestamp> DESC with insertion order as the tie-break (rowid). */
+function newestFirst<T>(rows: T[], timestampOf: (row: T) => string, limit: number): T[] {
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort(
+      (a, b) =>
+        timestampOf(b.row).localeCompare(timestampOf(a.row)) || b.index - a.index,
+    )
+    .slice(0, limit)
+    .map(({ row }) => row);
 }
 
 export class MemorySettingsRepository implements SettingsRepository {
@@ -765,6 +917,15 @@ export class FakeStoryTrayBrowser implements BrowserSessionPort {
     throw new Error("not used");
   }
   async collectResult(): Promise<BrowserCollectResult | null> {
+    throw new Error("not used");
+  }
+  async scanProfile(): Promise<BrowserScanStatus> {
+    throw new Error("not used");
+  }
+  async scanProfileStatus(): Promise<BrowserScanStatus> {
+    throw new Error("not used");
+  }
+  async scanProfileResult(): Promise<BrowserScanResult | null> {
     throw new Error("not used");
   }
   async startActionRun(): Promise<BrowserActionStatus> {

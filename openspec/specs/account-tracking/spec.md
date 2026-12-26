@@ -1,4 +1,4 @@
-# Spec Delta
+# account-tracking Specification
 
 ## Purpose
 
@@ -7,7 +7,7 @@ followers and following lists in the user's visible browser session, storing imm
 per-target snapshots, and deriving movement, trend, and member-list statistics — reporting
 honestly when Instagram refuses to show a target's lists.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Adding a tracked target
 
@@ -35,10 +35,11 @@ same account SHALL NOT create a duplicate target.
 
 ### Requirement: Target privacy state refreshed on scan
 
-A target's privacy state SHALL be refreshed on every scan to the state observed at scan
-time — a target can flip between private and public. The observed state SHALL drive the
-scan path: a private target takes the counts-only route; a public target attempts full
-list scans.
+A target's privacy state SHALL be refreshed on every scan to the account's ACTUAL privacy —
+the profile's user-data GraphQL flag when the signal arrives, else the observed wall reading
+(a target can flip between private and public). The scan path stays driven by the OBSERVED
+wall, never the stored state: a followed-private target's lists are visible, yet its privacy
+state is still `private`.
 
 #### Scenario: Target becomes private
 
@@ -50,6 +51,13 @@ list scans.
 
 - **WHEN** a scan observes a previously private target is now public
 - **THEN** the privacy state is updated and the scan attempts the full lists
+
+#### Scenario: A followed-private target reports its actual privacy
+
+- **WHEN** a scan reaches a private target the session follows (no wall — its lists are
+  visible)
+- **THEN** the scan captures the full lists AND the privacy state is `private` (the
+  profile's user-data GraphQL flag, not the absent wall)
 
 ### Requirement: Target ownership and isolation
 
@@ -92,19 +100,22 @@ starting a scan.
 When a target's lists are scannable, a completed scan SHALL store an immutable snapshot
 with a capture timestamp, the header counts, and the full follower and following member
 lists (profile id + username as captured). Each list SHALL be validated against the
-header total the profile shows; a scan that ends short after retries SHALL NOT persist a
-truncated list snapshot.
+header total the profile shows; a list is `scanned` when the agent reports it captured
+within its extraction slack (a small list can render a row or two fewer than its header
+count — the count includes accounts the modal never renders).
 
 #### Scenario: Successful full scan
 
-- **WHEN** a scan of a public target completes with both lists matching their header
-  totals
+- **WHEN** a scan of a public target completes with both lists captured within their
+  extraction slack
 - **THEN** an immutable snapshot is stored with both member lists and the counts
 
-#### Scenario: Persistent shortfall
+#### Scenario: A list short beyond the slack is partial, never complete
 
-- **WHEN** a list scan is still short of the header total after retries
-- **THEN** the scan reports the list as incomplete and no truncated snapshot is stored
+- **WHEN** a list scan is still short of the header total beyond the agent's extraction
+  slack after retries
+- **THEN** the list is marked `partial` and the rows that WERE read are stored (see the
+  partial-list snapshot requirement) — never presented as a complete list
 
 ### Requirement: Avatars captured at scan time
 
@@ -159,6 +170,36 @@ count deltas, and SHALL NOT be presented as having member lists.
 - **WHEN** Instagram blocks the list scan after the header counts were read
 - **THEN** a counts-only snapshot is stored and the attempt is logged with the blocking
   reason
+
+### Requirement: Partial-list snapshot when a list can't be read completely
+
+A target's followers/following list can fall short of its header total for two reasons:
+Instagram doesn't always render every account it counts (at any list size), and very large
+lists hit the platform's read cap. When a list is short beyond the agent's extraction slack
+but has rows, the scan SHALL store those rows as a `partial` list. A `partial` list SHALL
+participate in count trends and deltas and SHALL NOT be presented as a complete member list.
+
+#### Scenario: A short list keeps its rows
+
+- **WHEN** a list scan ends short of the header total beyond the extraction slack with rows
+  read — Instagram didn't render every counted account, or the list hit the platform's read
+  cap
+- **THEN** a snapshot is stored with that list marked `partial`, its rows kept, and the
+  attempt logged with reason `incomplete`
+
+#### Scenario: A capped list is confirmed without a wasted re-scroll
+
+- **WHEN** a list stalls short of the header total and a bounded scroll-nudge probe shows
+  no growth (the hard cap)
+- **THEN** the scan skips the expensive re-scroll retry (it cannot grow the union) and
+  reports the capped capture — a transient pause that shows growth still retries
+
+#### Scenario: Partial list is not movement-scannable
+
+- **WHEN** the two most recent snapshots include a `partial` list
+- **THEN** the movement view reports the count deltas and marks that list's members as
+  not scannable — never a misleading gained/lost diff (a diff would miss everyone the
+  capture didn't reach)
 
 ### Requirement: Scan attempt log with honest failure reasons
 
@@ -228,6 +269,30 @@ chart.
 - **WHEN** the dashboard renders a target's trend
 - **THEN** points come from the target's snapshots as an inline SVG with hover/tap detail
 
+### Requirement: Browsing captured member lists
+
+The dashboard SHALL let the user browse the member lists a snapshot actually captured —
+the followers and following rows stored for ANY of the target's snapshots (not just the
+latest). The member list SHALL be paginated and searchable (by the captured username or
+the profile's display name), and each member row SHALL show the member's cached avatar
+(when present), display name, and a link to their Instagram profile.
+
+#### Scenario: Browse a snapshot's members
+
+- **WHEN** the user opens a target's detail view and picks a snapshot
+- **THEN** the captured followers/following rows are shown, paginated and searchable,
+  each with the member's cached avatar, display name, and profile link
+
+#### Scenario: A walled list is not scannable
+
+- **WHEN** the selected snapshot's list for a kind is `not_scannable`
+- **THEN** the member list reports it as not scannable — never as an empty list
+
+#### Scenario: A partial list keeps its rows
+
+- **WHEN** the selected snapshot's list for a kind is `partial`
+- **THEN** the rows that were read are shown, marked partial — never as a complete list
+
 ### Requirement: Tracking is read-only analysis
 
 Tracking SHALL NOT prepare or execute any account-changing operation on a target or its
@@ -245,9 +310,9 @@ reasons free of sensitive content.
 The dashboard SHALL provide a tracking module: a list of the account's targets with
 their latest counts and last-scan status, an add-target flow (picker from own
 followers/following plus manual username entry), and a per-target detail view with the
-movement card, count trend, gained/lost member lists (showing each member's cached
-avatar when present), and the scan attempt history. All module text SHALL be localized
-(English and Spanish).
+captured member lists (browsable per snapshot), the movement card, count trend,
+gained/lost member lists (showing each member's cached avatar when present), and the
+scan attempt history. All module text SHALL be localized (English and Spanish).
 
 #### Scenario: Target list
 
@@ -258,5 +323,5 @@ avatar when present), and the scan attempt history. All module text SHALL be loc
 #### Scenario: Target detail
 
 - **WHEN** the user opens a target's detail view
-- **THEN** it shows the movement card, the count trend, the gained/lost lists (or the
-  not-scannable state), and the scan history
+- **THEN** it shows the captured member lists (per snapshot), the movement card, the
+  count trend, the gained/lost lists (or the not-scannable state), and the scan history

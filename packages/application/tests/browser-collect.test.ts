@@ -9,6 +9,9 @@ import type {
   BrowserCollectResult,
   BrowserCollectStatus,
   BrowserProfileStore,
+  BrowserScanOptions,
+  BrowserScanResult,
+  BrowserScanStatus,
   BrowserSessionPort,
   BrowserSessionState,
   DMInboxScanResult,
@@ -130,6 +133,55 @@ class ScriptedBrowserSession implements BrowserSessionPort, BrowserProfileStore 
     void _accountId;
     this.calls.push("result");
     return this.result;
+  }
+
+  // Tracked scans are covered by the tracking tests; these stubs keep the fake
+  // conformant with the port (collection tests never start one).
+  async scanProfile(
+    _accountId: string,
+    _username: string,
+    _options: BrowserScanOptions = {},
+  ): Promise<BrowserScanStatus> {
+    void _accountId;
+    void _username;
+    void _options;
+    return {
+      state: "error",
+      message: "tracked scans are not used by these tests",
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      username: null,
+      isPrivate: null,
+      followersTotal: null,
+      followingTotal: null,
+      followers: null,
+      following: null,
+      reason: null,
+      restrictedKind: null,
+    };
+  }
+  async scanProfileStatus(_accountId: string): Promise<BrowserScanStatus> {
+    void _accountId;
+    return {
+      state: "idle",
+      message: null,
+      fresh: false,
+      startedAt: null,
+      jobId: null,
+      username: null,
+      isPrivate: null,
+      followersTotal: null,
+      followingTotal: null,
+      followers: null,
+      following: null,
+      reason: null,
+      restrictedKind: null,
+    };
+  }
+  async scanProfileResult(_accountId: string): Promise<BrowserScanResult | null> {
+    void _accountId;
+    return null;
   }
 
   // Action runs are covered in execute-operation.test.ts; these stubs keep the

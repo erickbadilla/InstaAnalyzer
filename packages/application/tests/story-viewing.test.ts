@@ -7,6 +7,8 @@ import {
   type BrowserActionStatus,
   type BrowserCollectResult,
   type BrowserCollectStatus,
+  type BrowserScanResult,
+  type BrowserScanStatus,
   type BrowserSessionPort,
   type BrowserSessionState,
   type DMInboxScanResult,
@@ -95,6 +97,15 @@ class ScriptedStoryBrowser implements BrowserSessionPort {
     throw new Error("not used");
   }
   async collectResult(): Promise<BrowserCollectResult | null> {
+    throw new Error("not used");
+  }
+  async scanProfile(): Promise<BrowserScanStatus> {
+    throw new Error("not used");
+  }
+  async scanProfileStatus(): Promise<BrowserScanStatus> {
+    throw new Error("not used");
+  }
+  async scanProfileResult(): Promise<BrowserScanResult | null> {
     throw new Error("not used");
   }
   async startActionRun(): Promise<BrowserActionStatus> {

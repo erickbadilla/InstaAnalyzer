@@ -7,6 +7,9 @@ import type {
   BrowserCollectOptions,
   BrowserCollectResult,
   BrowserCollectStatus,
+  BrowserScanOptions,
+  BrowserScanResult,
+  BrowserScanStatus,
   BrowserSessionPort,
   BrowserSessionState,
   DMInboxScanResult,
@@ -72,6 +75,24 @@ class ScriptedBrowser implements BrowserSessionPort {
     throw new Error("not used");
   }
   async collectResult(_accountId: string): Promise<BrowserCollectResult | null> {
+    void _accountId;
+    return null;
+  }
+  async scanProfile(
+    _accountId: string,
+    _username: string,
+    _options: BrowserScanOptions = {},
+  ): Promise<BrowserScanStatus> {
+    void _accountId;
+    void _username;
+    void _options;
+    throw new Error("not used");
+  }
+  async scanProfileStatus(_accountId: string): Promise<BrowserScanStatus> {
+    void _accountId;
+    throw new Error("not used");
+  }
+  async scanProfileResult(_accountId: string): Promise<BrowserScanResult | null> {
     void _accountId;
     return null;
   }

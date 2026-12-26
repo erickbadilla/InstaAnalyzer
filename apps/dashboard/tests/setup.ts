@@ -45,6 +45,17 @@ g.requestAnimationFrame = (cb: (time: number) => void) =>
   setTimeout(() => cb(performance.now()), 0);
 g.cancelAnimationFrame = (id: number) => clearTimeout(id);
 
+// happy-dom has no ResizeObserver; the TrendChart's measuring effect would
+// throw and unmount the whole tree. A no-op stub keeps the chart rendering
+// (width stays 0 → the legend-only fallback, which is fine for assertions).
+if (typeof g.ResizeObserver === "undefined") {
+  g.ResizeObserver = class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
+}
+
 // React 19 checks this flag for act() / createRoot test behavior.
 g.IS_REACT_ACT_ENVIRONMENT = true;
 

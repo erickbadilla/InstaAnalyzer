@@ -127,6 +127,7 @@ files are the bulk of the suite; drop the flag for a serial run.
 | Collect (followers / following / blocked) | implemented | `openspec/specs/data-collection/` | 0017 |
 | Analytics (views, relationship calcs) | implemented | `openspec/specs/analytics/` | — |
 | Follower movement | implemented | `openspec/specs/follower-movement/` | 0016 |
+| Account tracking (third-party targets) | implemented | `openspec/specs/account-tracking/` | 0027 |
 | Unfollow / remove-follower | implemented | `openspec/specs/unfollow/` | 0013 |
 | Story exclusion (`hideStory`) | implemented | `openspec/specs/story-privacy/` | 0013 |
 | Story inclusion (`includeStory`) | implemented | `openspec/specs/story-privacy/` | 0014 |

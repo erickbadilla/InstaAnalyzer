@@ -12,6 +12,7 @@ import type {
   SettingsRepository,
   SnapshotRepository,
   StoryMediaRepository,
+  TrackingRepository,
   UnitOfWork,
 } from "@instaanalyzer/application";
 
@@ -28,6 +29,7 @@ import { SqlitePushSubscriptionRepository } from "./push-subscription-repo";
 import { SqliteSettingsRepository } from "./settings-repo";
 import { SqliteSnapshotRepository } from "./snapshot-repo";
 import { SqliteStoryMediaRepository } from "./story-media-repo";
+import { SqliteTrackingRepository } from "./tracking-repo";
 import { SqliteUnitOfWork } from "./unit-of-work";
 
 export interface DatabaseContext {
@@ -46,6 +48,8 @@ export interface DatabaseContext {
   readonly pairedDevices: PairedDeviceRepository;
   /** Web Push subscriptions for paired devices (design D6). */
   readonly pushSubscriptions: PushSubscriptionRepository;
+  /** Tracked third-party targets, snapshots, and scan attempts (spec `account-tracking`). */
+  readonly tracking: TrackingRepository;
   /** Applies all pending migrations; idempotent. */
   migrate(): { applied: number };
   schemaVersion(): number;
@@ -74,6 +78,7 @@ export function createDatabaseContext(path: string): DatabaseContext {
     dmMessages: new SqliteDmMessageRepository(db),
     pairedDevices: new SqlitePairedDeviceRepository(db),
     pushSubscriptions: new SqlitePushSubscriptionRepository(db),
+    tracking: new SqliteTrackingRepository(db),
     migrate: () => migrate(db),
     schemaVersion: () => currentSchemaVersion(db),
     close: () => closeDatabase(db),
@@ -92,4 +97,5 @@ export { SqlitePushSubscriptionRepository } from "./push-subscription-repo";
 export { SqliteSettingsRepository } from "./settings-repo";
 export { SqliteSnapshotRepository } from "./snapshot-repo";
 export { SqliteStoryMediaRepository } from "./story-media-repo";
+export { SqliteTrackingRepository } from "./tracking-repo";
 export { SqliteUnitOfWork } from "./unit-of-work";

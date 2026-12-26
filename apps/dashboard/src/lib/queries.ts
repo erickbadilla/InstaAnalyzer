@@ -345,6 +345,230 @@ export function useMovementRows(p: {
 }
 
 // ---------------------------------------------------------------------------
+// Account tracking (spec `account-tracking`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The account's tracked targets, each enriched with its latest snapshot
+ * (the latest counts) and latest scan attempt (the last-scan status,
+ * including a failed scan's reason).
+ */
+export function useTrackedTargets(accountId: string | null) {
+  return useQuery({
+    queryKey: ["tracking", "targets", accountId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets", {
+          method: "GET",
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+/**
+ * Adds a tracked target — from the account's own followers/following
+ * (`own_follower` / `own_following`) or any username (`manual`). A duplicate
+ * add reports the existing target (`created: false`), never a second one.
+ */
+export function useAddTrackedTarget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      accountId: string;
+      username: string;
+      addedFrom: "own_follower" | "own_following" | "manual";
+    }) => call(api("/api/tracking/targets", { method: "POST", body: input })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tracking"] }),
+  });
+}
+
+/** Removes a tracked target (its snapshots, entries, and attempts cascade). */
+export function useRemoveTrackedTarget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; targetId: string }) =>
+      call(
+        api("/api/tracking/targets/:id", {
+          method: "DELETE",
+          params: { id: input.targetId },
+          query: { accountId: input.accountId },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["tracking"] }),
+  });
+}
+
+/**
+ * Starts a tracked-target scan. The POST stays open for the whole scan
+ * (minutes); the status query below polls for live counts while it is in
+ * flight. An honest scan outcome (private, not found, shortfall, hard-stop)
+ * is reported through the result + attempt log, never thrown.
+ */
+export function useScanTarget() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { accountId: string; targetId: string; force?: boolean }) =>
+      call(
+        api("/api/tracking/targets/:id/scan", {
+          method: "POST",
+          params: { id: input.targetId },
+          body: { accountId: input.accountId, force: input.force },
+        }),
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["tracking"] });
+      qc.invalidateQueries({ queryKey: ["browser", "scan"] });
+    },
+    onError: () => qc.invalidateQueries({ queryKey: ["browser", "scan"] }),
+  });
+}
+
+/**
+ * The live status of the account's tracked-target scan (the browser job is
+ * per-account). Polls while `enabled` — the screen enables it while a scan
+ * is in flight or the last reading was still `running`.
+ */
+export function useScanStatus(accountId: string | null, targetId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["browser", "scan", accountId, targetId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/scan", {
+          method: "GET",
+          params: { id: targetId! },
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: enabled && accountId !== null && targetId !== null,
+    refetchInterval: enabled ? 3_000 : false,
+    retry: false,
+  });
+}
+
+/** A target's scan attempts, newest first (the scan history). */
+export function useTrackedScanAttempts(accountId: string | null, targetId: string | null) {
+  return useQuery({
+    queryKey: ["tracking", "attempts", accountId, targetId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/attempts", {
+          method: "GET",
+          params: { id: targetId! },
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null && targetId !== null,
+  });
+}
+
+/**
+ * A target's on-demand movement view (design D2): the two most recent
+ * snapshots, the per-kind gained/lost diff, and the count deltas. Counts-only
+ * snapshots degrade to deltas + the not-scannable marker.
+ */
+export function useTrackedMovement(accountId: string | null, targetId: string | null) {
+  return useQuery({
+    queryKey: ["tracking", "movement", accountId, targetId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/movement", {
+          method: "GET",
+          params: { id: targetId! },
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null && targetId !== null,
+  });
+}
+
+/**
+ * A target's count trend: one point per snapshot, oldest → newest (the
+ * dashboard's inline SVG chart). Counts-only snapshots participate.
+ */
+export function useTrackedTrend(accountId: string | null, targetId: string | null) {
+  return useQuery({
+    queryKey: ["tracking", "trend", accountId, targetId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/trend", {
+          method: "GET",
+          params: { id: targetId! },
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null && targetId !== null,
+  });
+}
+
+/**
+ * A target's snapshots, newest first — the member-list card's snapshot picker
+ * (any snapshot from history is browsable, not just the latest).
+ */
+export function useTrackedSnapshots(accountId: string | null, targetId: string | null) {
+  return useQuery({
+    queryKey: ["tracking", "snapshots", accountId, targetId],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/snapshots", {
+          method: "GET",
+          params: { id: targetId! },
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null && targetId !== null,
+  });
+}
+
+export interface TrackedSnapshotMembersParams {
+  accountId: string | null;
+  targetId: string | null;
+  snapshotId: string | null;
+  /** Which captured list to page through. */
+  kind: "follower" | "following";
+  searchTerm?: string;
+  page: number;
+  pageSize?: number;
+}
+
+/**
+ * One page of a snapshot's captured member list (tabs + pagination + search).
+ * A `not_scannable` list has no rows; a `partial` list keeps its readable rows.
+ */
+export function useTrackedSnapshotMembers(p: TrackedSnapshotMembersParams) {
+  return useQuery({
+    queryKey: [
+      "tracking",
+      "members",
+      p.accountId,
+      p.targetId,
+      p.snapshotId,
+      p.kind,
+      p.searchTerm ?? "",
+      p.page,
+      p.pageSize ?? 25,
+    ],
+    queryFn: () =>
+      call(
+        api("/api/tracking/targets/:id/snapshots/:snapshotId/members", {
+          method: "GET",
+          params: { id: p.targetId!, snapshotId: p.snapshotId! },
+          query: {
+            accountId: p.accountId!,
+            kind: p.kind,
+            ...(p.searchTerm ? { searchTerm: p.searchTerm } : {}),
+            page: p.page,
+            ...(p.pageSize ? { pageSize: p.pageSize } : {}),
+          },
+        }),
+      ),
+    enabled: p.accountId !== null && p.targetId !== null && p.snapshotId !== null,
+    placeholderData: keepPreviousData,
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Operations
 // ---------------------------------------------------------------------------
 
