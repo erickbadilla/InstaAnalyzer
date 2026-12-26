@@ -848,14 +848,22 @@ export const trackedMovementProfileRowSchema = t.Object({
 export type TrackedMovementProfileRowDto = Static<typeof trackedMovementProfileRowSchema>;
 
 /**
- * Gained and lost rows for one relationship direction. `scannable` is false
- * when the member lists were not captured (counts-only / walled): the empty
- * lists must NOT be read as "no movement" — the count deltas carry the signal.
+ * Gained and lost rows for one relationship direction. `basis` labels what
+ * the diff is based on: `"complete"` (both lists scanned — definitive
+ * movement), `"captured"` (both have rows, at least one partial — NO member
+ * diff: two partial captures are arbitrary subsets, so the gained/lost lists
+ * are empty and the dashboard shows a partial-capture note + the
+ * captured-vs-total counts instead), or `"none"` (the member lists were not
+ * captured — counts-only / walled: the empty lists must NOT be read as "no
+ * movement", the count deltas carry the signal). `capturedCount` is the newer
+ * snapshot's captured row count for the kind (the dashboard pairs it with the
+ * snapshot's header total).
  */
 export const trackedMovementKindSchema = t.Object({
   gained: t.Array(trackedMovementProfileRowSchema),
   lost: t.Array(trackedMovementProfileRowSchema),
-  scannable: t.Boolean(),
+  basis: t.UnionEnum(["complete", "captured", "none"]),
+  capturedCount: t.Number(),
 });
 export type TrackedMovementKindDto = Static<typeof trackedMovementKindSchema>;
 

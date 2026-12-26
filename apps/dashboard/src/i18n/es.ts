@@ -604,6 +604,8 @@ export const es: Record<MsgKey, string> = {
   "tracking.movement.emptyLost.follower": "Sin seguidores perdidos desde el último escaneo",
   "tracking.movement.emptyGained.following": "Sin nuevos seguidos desde el último escaneo",
   "tracking.movement.emptyLost.following": "Sin seguidos perdidos desde el último escaneo",
+  "tracking.movement.partialCaptureNote":
+    "Esta lista se capturó solo parcialmente ({captured} de {total}), así que no se puede determinar de forma fiable qué cuentas son nuevas o se perdieron — consulta los miembros capturados arriba.",
   "tracking.detail.trendTitle": "Tendencia de cifras",
   "tracking.detail.noTrend": "Aún no hay instantáneas — escanea para iniciar la tendencia.",
   "tracking.members.title": "Miembros capturados",

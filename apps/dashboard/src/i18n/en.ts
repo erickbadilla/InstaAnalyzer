@@ -596,6 +596,8 @@ export const en = {
   "tracking.movement.emptyLost.follower": "No followers lost since the last scan",
   "tracking.movement.emptyGained.following": "No new follows since the last scan",
   "tracking.movement.emptyLost.following": "No follows lost since the last scan",
+  "tracking.movement.partialCaptureNote":
+    "This list was only partially captured ({captured} of {total}), so we can't reliably tell which accounts are new or lost — browse the captured members above.",
   "tracking.detail.trendTitle": "Count trend",
   "tracking.detail.noTrend": "No snapshots yet — scan to start the trend.",
   "tracking.members.title": "Captured members",

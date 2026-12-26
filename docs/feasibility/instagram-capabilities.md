@@ -828,6 +828,26 @@ users as the DOM, and calling the endpoint directly hits the same wall (and woul
 "browser collect is the sole data path" boundary for zero gain). The partial-capture approach is
 therefore the optimal available behavior — confirmed by network evidence, not just assumed.
 
+**SMALL lists (< ~1500) stall by a DIFFERENT mechanism — a per-open slice that multi-open
+accumulation converges** — census 2026-12-26, live probes on a small target (`anthony._.cantore`,
+83 followers / 97 following; read-only, visible window). The header total DISCRIMINATES the two
+stall mechanisms: at/above ~1500 the stall is the server-side unique-enumeration cap above (a
+re-open re-feeds the SAME rows, the union never grows); BELOW ~1500 the stall is a **per-open
+slice** — the modal lazy-loads a ~75-row prefix and then the bottom `role="progressbar"` spinner
+stalls forever, BUT the server **re-orders the list on every open**, so each re-open yields a
+DIFFERENT slice and the union across opens converges to the full list. Evidence: four re-opens of
+the 83-follower list grew the union 75 → 81 → 82 → 82 (82 = the 83 header total minus one
+unreachable row) — the union GROWS across re-opens, the opposite of the hard cap. The scan
+therefore rides small-list stalls with **multi-open accumulation**: `COLLECT.hardCapMinTotal`
+(1500) gates the resume-test to large lists only (a small capped list would misread the slice
+stall as a hard cap and skip the very retry that grows the union), and a small list re-opens up
+to `COLLECT.multiOpenMaxRetries` (8) times until an open adds nothing new (the existing no-growth
+check) or the union is fully loaded. A small list finishes definitively when
+`seen.size >= expectedTotal - (self ? 1 : 0)` — the collect path drops the viewer's own row, so
+its union maxes one below the header total; the scan path passes `self: null` (the viewer is not
+excluded). A fully-loaded small list reports a definitive `scanned` capture (reason `null`) — the
+movement basis the dashboard needs — instead of an honest-but-useless `partial`.
+
 **NOT FOUND renders fast (~0.4s):** title "Page not found • Instagram", body "Sorry, this page
 isn't available. The link you followed may be broken, or the page may have been removed. Go
 back to Instagram." No header counts; the URL stays `instagram.com/<username>/` (no redirect).

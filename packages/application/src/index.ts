@@ -115,6 +115,7 @@ export type {
   ScanTargetCommand,
   ScanTargetResult,
   TrackedMovement,
+  TrackedMovementBasis,
   TrackedMovementKindResult,
   TrackedMovementProfileRow,
   TrackedSnapshotMemberRow,

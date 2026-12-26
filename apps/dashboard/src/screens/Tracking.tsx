@@ -796,10 +796,13 @@ function SnapshotMembersCard({
 }
 
 /**
- * The target's movement card (spec `account-tracking`): the per-kind gained/lost
- * member lists (each member's cached avatar when present), or the count deltas +
- * the not-scannable state when the snapshots are counts-only. Derived on demand
- * from the two most recent snapshots (design D2) — never persisted.
+ * The target's movement card (spec `account-tracking`): the per-kind member
+ * lists (each member's cached avatar when present), labeled by the diff's
+ * basis — definitive "New / Lost" for scanned lists, an honest partial-capture
+ * note + the captured-vs-total counts (no member lists) when a list is
+ * partial, or the count deltas + the not-scannable state when the snapshots
+ * are counts-only. Derived on demand from the two most recent snapshots
+ * (design D2) — never persisted.
  */
 function MovementCard({ movement }: { movement: ReturnType<typeof useTrackedMovement> }) {
   const t = useT();
@@ -824,11 +827,13 @@ function MovementCard({ movement }: { movement: ReturnType<typeof useTrackedMove
             kind="follower"
             result={movement.data.followers}
             delta={movement.data.followerDelta}
+            total={movement.data.newer?.followerCount ?? 0}
           />
           <MovementKindSection
             kind="following"
             result={movement.data.following}
             delta={movement.data.followingDelta}
+            total={movement.data.newer?.followingCount ?? 0}
           />
         </div>
       )}
@@ -837,18 +842,25 @@ function MovementCard({ movement }: { movement: ReturnType<typeof useTrackedMove
 }
 
 /**
- * One relationship direction's gained/lost section. When the member lists were
- * not captured (counts-only), the empty lists are NOT presented as "no movement"
- * — the not-scannable note + the net delta carry the signal instead.
+ * One relationship direction's member section, labeled by the diff's basis
+ * (design D1/D4): `"complete"` → the definitive "New / Lost" member lists;
+ * `"captured"` → NO member lists (two partial captures are arbitrary subsets,
+ * so a diff would be false movement) — an honest partial-capture note + the
+ * captured-vs-total counts instead; `"none"` → the not-scannable note + the
+ * net delta carry the signal instead (the empty lists are NOT presented as
+ * "no movement").
  */
 function MovementKindSection({
   kind,
   result,
   delta,
+  total,
 }: {
   kind: "follower" | "following";
   result: TrackedMovementKindDto;
   delta: number;
+  /** The newer snapshot's header total for this kind (the captured-vs-total denominator). */
+  total: number;
 }) {
   const t = useT();
   const kindLabel = t(
@@ -869,7 +881,19 @@ function MovementKindSection({
         <strong>{kindLabel}</strong>
         <span className="faint small">{formatDelta(delta)}</span>
       </div>
-      {result.scannable ? (
+      {result.basis === "none" ? (
+        <p className="muted small">{t("tracking.movement.notScannable")}</p>
+      ) : result.basis === "captured" ? (
+        // Partial lists: no member diff (two partial captures are arbitrary
+        // subsets, so a diff would be false movement) — an honest note + the
+        // captured-vs-total counts instead (design D3/D4).
+        <p className="muted small">
+          {t("tracking.movement.partialCaptureNote", {
+            captured: result.capturedCount,
+            total,
+          })}
+        </p>
+      ) : (
         <div className="stack">
           <div className="stack">
             <span className="faint small">
@@ -892,8 +916,6 @@ function MovementKindSection({
             )}
           </div>
         </div>
-      ) : (
-        <p className="muted small">{t("tracking.movement.notScannable")}</p>
       )}
     </div>
   );

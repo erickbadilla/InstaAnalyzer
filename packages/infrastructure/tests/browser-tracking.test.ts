@@ -58,6 +58,9 @@ if (chromiumInstalled) {
     // Counts the FOLLOWING modal opens the capped-target fixture fires (see
     // FixtureRowOptions.trackModalOpens) — reset per test that asserts opens.
     let followingModalOpens = 0;
+    // Counts the FOLLOWERS modal opens the slice-target fixture fires — reset
+    // per test that asserts opens (the multi-open accumulation re-opens it).
+    let followersModalOpens = 0;
 
     beforeAll(async () => {
       root = await mkdtemp(join(tmpdir(), "igpm-tracking-test-"));
@@ -81,20 +84,70 @@ if (chromiumInstalled) {
       profilePages.notfoundtarget = notFoundFixture();
       profilePages.ratelimitedtarget = rateLimitFixture();
       profilePages.challengetarget = challengeFixture();
-      // A target whose FOLLOWING list hits the platform's server-side lazy-load
-      // cap: the header shows 13 but the modal only ever renders 6 (loadCap),
+      // A target whose FOLLOWING list hits the platform's server-side
+      // UNIQUE-ENUMERATION cap: the header shows 1500 (at/above
+      // COLLECT.hardCapMinTotal) but the modal only ever renders 6 (loadCap),
       // and a re-open re-feeds the same 6 (the fixture resets `loaded` on each
       // open). This is the hard-cap shape the scan's resume-test must detect —
       // it skips the wasted re-scroll retry (one modal open) and reports an
-      // honest `partial` capture. `trackModalOpens` fires a beacon per open so
-      // the server below counts them.
+      // honest `partial` capture. The list is fake-large on purpose: the
+      // resume-test is gated to lists at/above the cap, so a SMALL capped list
+      // would (correctly) skip the probe and ride the multi-open accumulation
+      // instead. `trackModalOpens` fires a beacon per open so the server below
+      // counts them.
       profilePages.captarget = profileFixture(
         "captarget",
         {
           followers: ["cap.follower"],
-          following: ["cap1", "cap2", "cap3", "cap4", "cap5", "cap6", "cap7", "cap8", "cap9", "cap10", "cap11", "cap12", "cap13"],
+          following: Array.from({ length: 1500 }, (_, i) => `cap${i + 1}`),
         },
         { textState: true, lazy: true, loadCap: 6, trackModalOpens: true },
+      );
+      // A target whose SMALL FOLLOWING list stalls below its total via the
+      // PER-OPEN SLICE mechanism (live probe 2026-12-26): the modal lazy-loads
+      // a prefix (loadCap 6 of 10) then stalls, but the server RE-ORDERS the
+      // list per open (rotatePerOpen 5), so each re-open yields a DIFFERENT
+      // slice and the union converges to the full list. This is the shape the
+      // scan's multi-open accumulation must ride — it re-opens (skipping the
+      // resume-test, which is gated to large lists) until the union is fully
+      // loaded, then reports a definitive `scanned` capture. The followers list
+      // is the sliced one; the following list is small and completes in one
+      // pass. `trackModalOpens` lets the test count the re-opens.
+      profilePages.slicetarget = profileFixture(
+        "slicetarget",
+        {
+          followers: Array.from({ length: 10 }, (_, i) => `slice${i + 1}`),
+          following: ["slice.following.one", "slice.following.two"],
+        },
+        { textState: true, trackModalOpens: true },
+        { lazy: true, loadCap: 6, rotatePerOpen: 5 },
+      );
+      // A target whose SMALL FOLLOWERS list is VIRTUALIZED (live observation
+      // 2026-12-26): the modal renders only a window of rows at a time, so
+      // scrolling shows a DIFFERENT window and earlier rows leave the DOM. The
+      // scan's per-window accumulation + incremental scroll must capture the
+      // whole list in ONE open (no re-opens). `trackModalOpens` counts opens.
+      profilePages.virtarget = profileFixture(
+        "virtarget",
+        {
+          followers: Array.from({ length: 12 }, (_, i) => `virt${i + 1}`),
+          following: ["virt.following.one", "virt.following.two"],
+        },
+        { textState: true, trackModalOpens: true },
+        { virtualize: 3 },
+      );
+      // A target whose followers list is VIRTUALIZED in the DOM (window of 3)
+      // but served COMPLETELY over GraphQL (gqlList 12). The DOM never renders
+      // rows 3..11; the GraphQL capture must fill them — proving the network
+      // source completes the capture the virtualized DOM cannot.
+      profilePages.gqltarget = profileFixture(
+        "gqltarget",
+        {
+          followers: Array.from({ length: 12 }, (_, i) => `followersuser${i}`),
+          following: ["gql.following.one"],
+        },
+        { textState: true, trackModalOpens: true },
+        { virtualize: 3, gqlList: 12 },
       );
       // The home page the scan parks on after each run (and the launch URL).
       profilePages.home =
@@ -107,6 +160,7 @@ if (chromiumInstalled) {
         if (pathname === "/__igpm-modal-open") {
           const m = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("m");
           if (m === "followingModal") followingModalOpens += 1;
+          if (m === "followersModal") followersModalOpens += 1;
           res.writeHead(204);
           res.end();
           return;
@@ -116,6 +170,31 @@ if (chromiumInstalled) {
         // the TRUE is_private flag. The agent matches on data.user.username.
         if (pathname === "/api/graphql") {
           const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+          // GRAPHQL LIST SOURCE (FixtureRowOptions.gqlList): serve paginated
+          // edge_followed_by pages so the agent's GraphQL capture is exercised.
+          const kind = params.get("kind");
+          if (kind) {
+            const total = Number(params.get("total") || 0);
+            const cursor = Number(params.get("cursor") || 0);
+            const edges = [];
+            for (let i = cursor; i < Math.min(cursor + 25, total); i++) {
+              edges.push({ node: { username: kind + "user" + i } });
+            }
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                data: {
+                  user: {
+                    edge_followed_by: {
+                      edges,
+                      page_info: { has_next_page: cursor + 25 < total },
+                    },
+                  },
+                },
+              }),
+            );
+            return;
+          }
           const u = params.get("u") ?? "";
           const isPrivate = params.get("private") === "1";
           res.writeHead(200, { "content-type": "application/json" });
@@ -300,7 +379,7 @@ if (chromiumInstalled) {
       expect(result!.followers!.people.length).toBe(130);
     }, 60_000);
 
-    test("a hard-capped list skips the wasted re-scroll retry (resume-test)", async () => {
+    test("a large hard-capped list skips the wasted re-scroll retry (resume-test)", async () => {
       // The resume-test (scan path): when a list stalls BELOW the header total
       // and a bounded scroll-nudge probe shows NO growth, the stall is the
       // platform's server-side lazy-load cap — a re-open re-feeds the same rows
@@ -308,6 +387,9 @@ if (chromiumInstalled) {
       // SKIPPED and the capped capture is reported honestly. The fixture's
       // `trackModalOpens` beacon lets us count modal opens: the capped FOLLOWING
       // list must be opened ONCE (retry skipped), not twice (the old behavior).
+      // The list is fake-large (1500, at/above COLLECT.hardCapMinTotal) on
+      // purpose: the resume-test is gated to lists at/above the unique-
+      // enumeration cap, so only a large capped list exercises it.
       followingModalOpens = 0;
       await session.launch("acc-cap");
       const started = await session.scanProfile("acc-cap", "captarget");
@@ -315,9 +397,9 @@ if (chromiumInstalled) {
 
       const status = await pollScan(session, "acc-cap");
       expect(status.state).toBe("done");
-      // The header counts are read; the FOLLOWING list is capped (6 of 13).
+      // The header counts are read; the FOLLOWING list is capped (6 of 1500).
       expect(status.followersTotal).toBe(1);
-      expect(status.followingTotal).toBe(13);
+      expect(status.followingTotal).toBe(1500);
       expect(status.reason).toBe("incomplete");
 
       const result = await session.scanProfileResult("acc-cap");
@@ -335,6 +417,66 @@ if (chromiumInstalled) {
       // rows.) The followers list is a separate modal, opened once as usual.
       expect(followingModalOpens).toBe(1);
     }, 60_000);
+
+    test("a small sliced list accumulates across re-opens to a definitive capture", async () => {
+      // The per-open slice mechanism (live probe 2026-12-26): a SMALL list
+      // (below COLLECT.hardCapMinTotal) stalls below its header total — the
+      // modal lazy-loads a prefix then the bottom spinner never resumes. But
+      // the server re-orders the list per open, so each re-open yields a
+      // DIFFERENT slice and the union converges to the full list. The scan rides
+      // this with MULTI-OPEN ACCUMULATION: it skips the resume-test (gated to
+      // large lists — it would misread the slice stall as a hard cap and skip
+      // the very retry that grows the union) and re-opens until the union is
+      // fully loaded, then reports a definitive `scanned` capture (reason null)
+      // — the movement basis the dashboard needs.
+      followersModalOpens = 0;
+      await session.launch("acc-slice");
+      const started = await session.scanProfile("acc-slice", "slicetarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-slice");
+      expect(status.state).toBe("done");
+      // Full success — the sliced followers list converged to its total.
+      expect(status.reason).toBeNull();
+      expect(status.followersTotal).toBe(10);
+      expect(status.followingTotal).toBe(2);
+
+      const result = await session.scanProfileResult("acc-slice");
+      expect(result).not.toBeNull();
+      // The union across re-opens reached all 10 followers — a definitive
+      // capture, never a fabricated success and never an honest `partial`.
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.length).toBe(10);
+
+      // Multi-open accumulation happened: the sliced followers list was opened
+      // MORE THAN ONCE (the first open captured only the 6-row prefix; the
+      // re-open added the rest). With these parameters it converges in 2 opens.
+      expect(followersModalOpens).toBeGreaterThanOrEqual(2);
+    }, 60_000);
+
+    test("the GraphQL capture fills rows the virtualized DOM never rendered", async () => {
+      // The network-truth source: the list modal paginates over GraphQL, and the
+      // agent intercepts those responses. Here the DOM is virtualized (window of
+      // 3) so it never renders rows 3..11; the GraphQL pages serve all 12 and the
+      // capture must union them in — completing what the DOM cannot.
+      await session.launch("acc-gql");
+      const started = await session.scanProfile("acc-gql", "gqltarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-gql");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull();
+
+      const result = await session.scanProfileResult("acc-gql");
+      expect(result).not.toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      // All 12 captured — the GraphQL pages filled the rows the virtualized DOM
+      // (window of 3) never rendered.
+      expect(result!.followers!.people.length).toBe(12);
+    }, 60_000);
+
+
 
     test("a private target yields a counts-only read (reason private_account)", async () => {
       await session.launch("acc-priv");

@@ -587,18 +587,33 @@ export interface TrackedMovementProfileRow {
   readonly profilePicUrl: string | null;
 }
 
+/**
+ * What a kind's member diff is based on (design D1):
+ * - `"complete"` — both snapshots' lists were scanned: definitive movement
+ *   (the gained/lost diff is a real record of follows/unfollows).
+ * - `"captured"` — both have rows but at least one is `partial`: NO member
+ *   diff — two partial captures are arbitrary subsets of the same list, so
+ *   diffing them is false movement. The gained/lost lists are empty; the card
+ *   shows the count deltas + a partial-capture note + the captured-vs-total
+ *   counts (`capturedCount`) instead.
+ * - `"none"` — at least one list has no rows (counts-only / walled / blocked):
+ *   the gained/lost lists are empty and must NOT be presented as "no
+ *   movement" — the count deltas carry the signal instead (spec: counts-only
+ *   snapshots SHALL NOT be presented as having member lists).
+ */
+export type TrackedMovementBasis = "complete" | "captured" | "none";
+
 /** Gained and lost rows for one relationship direction. */
 export interface TrackedMovementKindResult {
   readonly gained: TrackedMovementProfileRow[];
   readonly lost: TrackedMovementProfileRow[];
+  readonly basis: TrackedMovementBasis;
   /**
-   * False when either snapshot's member list for this kind was NOT captured
-   * (counts-only / walled / blocked): the gained/lost lists are empty and must
-   * NOT be presented as "no movement" — the count deltas carry the signal
-   * instead (spec: counts-only snapshots SHALL NOT be presented as having
-   * member lists).
+   * The newer snapshot's captured row count for this kind (0 when it has no
+   * rows for it) — the dashboard pairs it with the snapshot's header total so
+   * the user can judge how much of the list the diff covers.
    */
-  readonly scannable: boolean;
+  readonly capturedCount: number;
 }
 
 /**
@@ -672,9 +687,14 @@ function trackedMovementRow(
  * Computes a target's movement on demand from its two most recent snapshots
  * (spec `account-tracking`, design D2): the per-kind diff reuses the domain's
  * `diffSnapshots` + `canonicalizeEntryIds` (profile-id keyed, so a rename is
- * not movement). Counts-only snapshots produce empty member maps — the view
- * reports the count deltas and marks the member lists not scannable instead
- * of presenting an empty diff as "no movement".
+ * not movement). The member diff is computed ONLY when both lists are `scanned`
+ * (basis `"complete"` — definitive movement). A kind with at least one `partial`
+ * list gets basis `"captured"` — NO member diff (two partial captures are
+ * arbitrary subsets, so diffing them is false movement); the gained/lost lists
+ * are empty and the card shows the count deltas + a partial-capture note + the
+ * captured-vs-total counts instead. A kind whose list has no rows on either side
+ * gets basis `"none"` — the view reports the count deltas instead of presenting
+ * an empty diff as "no movement".
  */
 export class GetTrackedMovementUseCase {
   constructor(
@@ -702,8 +722,8 @@ export class GetTrackedMovementUseCase {
         hasPair: false,
         newer: newer ?? null,
         older: null,
-        followers: { gained: [], lost: [], scannable: false },
-        following: { gained: [], lost: [], scannable: false },
+        followers: { gained: [], lost: [], basis: "none", capturedCount: 0 },
+        following: { gained: [], lost: [], basis: "none", capturedCount: 0 },
         followerDelta: 0,
         followingDelta: 0,
       };
@@ -712,24 +732,25 @@ export class GetTrackedMovementUseCase {
     const followerDelta = newer.followerCount - older.followerCount;
     const followingDelta = newer.followingCount - older.followingCount;
 
-    // A kind's member lists are only meaningful when BOTH snapshots captured
-    // them. A counts-only (or walled/blocked) snapshot has an empty member
-    // map; diffing it would report everyone as gained/lost — misleading. The
-    // count deltas carry the signal instead (spec: counts-only snapshots
-    // SHALL NOT be presented as having member lists).
-    const followersScannable =
-      newer.followersStatus === "scanned" && older.followersStatus === "scanned";
-    const followingScannable =
-      newer.followingStatus === "scanned" && older.followingStatus === "scanned";
+    // The per-kind basis from the two list statuses (design D1): the member
+    // diff is computed only when both lists were scanned (`"complete"` —
+    // definitive). `"captured"` (at least one partial) gets NO member diff —
+    // two partial captures are arbitrary subsets, so diffing them is false
+    // movement; the card shows the count deltas + a partial-capture note + the
+    // captured-vs-total counts instead. A counts-only (or walled/blocked) list
+    // has no rows (`"none"`); the count deltas carry the signal (spec:
+    // counts-only snapshots SHALL NOT be presented as having member lists).
+    const followersBasis = movementBasis(newer.followersStatus, older.followersStatus);
+    const followingBasis = movementBasis(newer.followingStatus, older.followingStatus);
 
-    if (!followersScannable && !followingScannable) {
+    if (followersBasis === "none" && followingBasis === "none") {
       return {
         targetId,
         hasPair: true,
         newer,
         older,
-        followers: { gained: [], lost: [], scannable: false },
-        following: { gained: [], lost: [], scannable: false },
+        followers: { gained: [], lost: [], basis: "none", capturedCount: 0 },
+        following: { gained: [], lost: [], basis: "none", capturedCount: 0 },
         followerDelta,
         followingDelta,
       };
@@ -753,12 +774,12 @@ export class GetTrackedMovementUseCase {
     const olderFollowing = buildTrackedKindMap(olderEntries, "following");
 
     const emptyDiff = { gained: [], lost: [], unchanged: [] };
-    const followerDiff = followersScannable
-      ? diffSnapshots(olderFollowers, newerFollowers)
-      : emptyDiff;
-    const followingDiff = followingScannable
-      ? diffSnapshots(olderFollowing, newerFollowing)
-      : emptyDiff;
+    // The member diff is computed ONLY for a fully-scanned kind (basis
+    // "complete"); "captured" and "none" get the empty diff (design D2/D3).
+    const followerDiff =
+      followersBasis === "complete" ? diffSnapshots(olderFollowers, newerFollowers) : emptyDiff;
+    const followingDiff =
+      followingBasis === "complete" ? diffSnapshots(olderFollowing, newerFollowing) : emptyDiff;
 
     const allIds = [
       ...new Set([
@@ -782,10 +803,9 @@ export class GetTrackedMovementUseCase {
         gained: followerDiff.gained.map((id) =>
           trackedMovementRow(id, newerFollowers, olderFollowers, profiles),
         ),
-        lost: followerDiff.lost.map((id) =>
-          trackedMovementRow(id, newerFollowers, olderFollowers, profiles),
-        ),
-        scannable: followersScannable,
+        lost: followerDiff.lost.map((id) => trackedMovementRow(id, newerFollowers, olderFollowers, profiles)),
+        basis: followersBasis,
+        capturedCount: newerFollowers.size,
       },
       following: {
         gained: followingDiff.gained.map((id) =>
@@ -794,12 +814,30 @@ export class GetTrackedMovementUseCase {
         lost: followingDiff.lost.map((id) =>
           trackedMovementRow(id, newerFollowing, olderFollowing, profiles),
         ),
-        scannable: followingScannable,
+        basis: followingBasis,
+        capturedCount: newerFollowing.size,
       },
       followerDelta,
       followingDelta,
     };
   }
+}
+
+/**
+ * The per-kind movement basis from the two snapshots' list statuses (design
+ * D1): either `not_scannable` → `"none"` (no member diff — the count deltas
+ * carry the signal); both `scanned` → `"complete"` (definitive movement);
+ * both have rows with at least one `partial` → `"captured"` (NO member diff —
+ * two partial captures are arbitrary subsets, so diffing them is false
+ * movement; the card shows coverage instead).
+ */
+function movementBasis(
+  newerStatus: TrackedListStatus,
+  olderStatus: TrackedListStatus,
+): TrackedMovementBasis {
+  if (newerStatus === "not_scannable" || olderStatus === "not_scannable") return "none";
+  if (newerStatus === "scanned" && olderStatus === "scanned") return "complete";
+  return "captured";
 }
 
 /**

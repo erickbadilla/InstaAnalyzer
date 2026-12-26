@@ -1038,11 +1038,16 @@ describe("GetTrackedMovementUseCase", () => {
     ).execute("acc1", target.id);
 
     expect(movement.hasPair).toBe(true);
-    expect(movement.followers.scannable).toBe(true);
+    // Both lists scanned → the diff is definitive movement (basis "complete").
+    expect(movement.followers.basis).toBe("complete");
     expect(movement.followers.gained.map((r) => r.username)).toEqual(["dave"]);
     expect(movement.followers.lost.map((r) => r.username)).toEqual(["bob"]);
+    expect(movement.following.basis).toBe("complete");
     expect(movement.following.gained.map((r) => r.username)).toEqual(["eve"]);
     expect(movement.following.lost).toHaveLength(0);
+    // The newer snapshot's captured row counts (2 followers, 2 following).
+    expect(movement.followers.capturedCount).toBe(2);
+    expect(movement.following.capturedCount).toBe(2);
     // The count deltas (newer − older).
     expect(movement.followerDelta).toBe(0);
     expect(movement.followingDelta).toBe(1);
@@ -1083,6 +1088,7 @@ describe("GetTrackedMovementUseCase", () => {
       ctx.profiles,
     ).execute("acc1", target.id);
 
+    expect(movement.followers.basis).toBe("complete");
     expect(movement.followers.gained).toHaveLength(0);
     expect(movement.followers.lost).toHaveLength(0);
     expect(movement.followerDelta).toBe(0);
@@ -1112,9 +1118,11 @@ describe("GetTrackedMovementUseCase", () => {
     ).execute("acc1", target.id);
 
     expect(movement.hasPair).toBe(true);
-    // The member lists are NOT presented (empty + the not-scannable marker)...
-    expect(movement.followers.scannable).toBe(false);
-    expect(movement.following.scannable).toBe(false);
+    // The member lists are NOT presented (empty + the not-scannable basis)...
+    expect(movement.followers.basis).toBe("none");
+    expect(movement.following.basis).toBe("none");
+    expect(movement.followers.capturedCount).toBe(0);
+    expect(movement.following.capturedCount).toBe(0);
     expect(movement.followers.gained).toHaveLength(0);
     expect(movement.followers.lost).toHaveLength(0);
     // ...the count deltas carry the signal instead.
@@ -1149,18 +1157,20 @@ describe("GetTrackedMovementUseCase", () => {
 
     // Diffing a scanned list against an empty one would read "everyone lost" —
     // misleading. The counts carry the signal instead.
-    expect(movement.followers.scannable).toBe(false);
+    expect(movement.followers.basis).toBe("none");
     expect(movement.followers.gained).toHaveLength(0);
     expect(movement.followers.lost).toHaveLength(0);
     expect(movement.followerDelta).toBe(1);
   });
 
-  test("a partial list is not scannable for movement — only the count delta", async () => {
+  test("a partial list yields no member diff (basis captured, coverage only)", async () => {
     const ctx = setup(new ScriptedScanBrowser());
     const target = await seedTarget(ctx);
     // Both snapshots carry a PARTIAL following list (the platform hard cap):
-    // the rows are stored, but a diff would miss everyone beyond the cap —
-    // misleading. The count delta carries the signal instead.
+    // the rows are stored, but two partial captures are arbitrary subsets of
+    // the same list, so diffing them is false movement — the member diff is
+    // WITHHELD (empty gained/lost). The count deltas remain the definitive
+    // signal; the capturedCount feeds the dashboard's coverage note.
     await ctx.tracking.createSnapshot(
       snap("snap1", target.id, "2026-01-01T00:00:00.000Z", { followers: 2, following: 100 }, {
         followers: "scanned",
@@ -1170,6 +1180,8 @@ describe("GetTrackedMovementUseCase", () => {
     await ctx.tracking.insertSnapshotEntries("snap1", [
       entry("snap1", "un:alice", "alice", "follower"),
       entry("snap1", "un:bob", "bob", "follower"),
+      entry("snap1", "un:carol", "carol", "following"),
+      entry("snap1", "un:dave", "dave", "following"),
     ]);
     await ctx.tracking.createSnapshot(
       snap("snap2", target.id, "2026-02-01T00:00:00.000Z", { followers: 2, following: 120 }, {
@@ -1180,6 +1192,8 @@ describe("GetTrackedMovementUseCase", () => {
     await ctx.tracking.insertSnapshotEntries("snap2", [
       entry("snap2", "un:alice", "alice", "follower"),
       entry("snap2", "un:bob", "bob", "follower"),
+      entry("snap2", "un:carol", "carol", "following"),
+      entry("snap2", "un:eve", "eve", "following"),
     ]);
 
     const movement = await new GetTrackedMovementUseCase(
@@ -1188,15 +1202,62 @@ describe("GetTrackedMovementUseCase", () => {
       ctx.profiles,
     ).execute("acc1", target.id);
 
-    // The followers list is scanned in both → scannable (no movement here).
-    // The following list is partial → NOT scannable (a diff would be
-    // misleading); the count delta carries the signal.
-    expect(movement.followers.scannable).toBe(true);
+    // The followers list is scanned in both → definitive (basis "complete").
+    expect(movement.followers.basis).toBe("complete");
     expect(movement.followers.gained).toHaveLength(0);
-    expect(movement.following.scannable).toBe(false);
+    // The following list is partial in both → basis "captured" with NO member
+    // diff (dave/eve are NOT reported — two partial captures are arbitrary
+    // subsets, so a diff would be false movement).
+    expect(movement.following.basis).toBe("captured");
     expect(movement.following.gained).toHaveLength(0);
     expect(movement.following.lost).toHaveLength(0);
+    // The newer snapshot's captured row count (2 following rows captured of
+    // the 120 counted — the dashboard pairs it with the header total).
+    expect(movement.following.capturedCount).toBe(2);
     expect(movement.followingDelta).toBe(20);
+  });
+
+  test("a scanned + partial pair is also coverage-only (no member diff)", async () => {
+    const ctx = setup(new ScriptedScanBrowser());
+    const target = await seedTarget(ctx);
+    // The older list hit the platform cap (partial); the newer one shrank
+    // below the cap and was read completely (scanned). At least one list is
+    // partial → basis "captured" with NO member diff (two partial captures
+    // are arbitrary subsets, so a diff would be false movement).
+    await ctx.tracking.createSnapshot(
+      snap("snap1", target.id, "2026-01-01T00:00:00.000Z", { followers: 2, following: 1600 }, {
+        followers: "scanned",
+        following: "partial",
+      }),
+    );
+    await ctx.tracking.insertSnapshotEntries("snap1", [
+      entry("snap1", "un:alice", "alice", "follower"),
+      entry("snap1", "un:bob", "bob", "follower"),
+      entry("snap1", "un:carol", "carol", "following"),
+    ]);
+    await ctx.tracking.createSnapshot(
+      snap("snap2", target.id, "2026-02-01T00:00:00.000Z", { followers: 2, following: 1400 }, {
+        followers: "scanned",
+        following: "scanned",
+      }),
+    );
+    await ctx.tracking.insertSnapshotEntries("snap2", [
+      entry("snap2", "un:alice", "alice", "follower"),
+      entry("snap2", "un:bob", "bob", "follower"),
+      entry("snap2", "un:eve", "eve", "following"),
+    ]);
+
+    const movement = await new GetTrackedMovementUseCase(
+      ctx.accounts,
+      ctx.tracking,
+      ctx.profiles,
+    ).execute("acc1", target.id);
+
+    expect(movement.followers.basis).toBe("complete");
+    expect(movement.following.basis).toBe("captured");
+    expect(movement.following.gained).toHaveLength(0);
+    expect(movement.following.lost).toHaveLength(0);
+    expect(movement.following.capturedCount).toBe(1);
   });
 
   test("fewer than two snapshots yields an empty view", async () => {

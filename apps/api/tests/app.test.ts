@@ -2218,15 +2218,127 @@ describe("tracking API", () => {
     expect(response.status).toBe(200);
     const body = await readJson(response);
     expect(body.hasPair).toBe(true);
-    expect(body.followers.scannable).toBe(true);
+    // Both lists scanned → the diff is definitive movement (basis "complete").
+    expect(body.followers.basis).toBe("complete");
     expect(body.followers.gained.map((r: LooseJson) => r.username)).toEqual(["dave"]);
     expect(body.followers.lost.map((r: LooseJson) => r.username)).toEqual(["bob"]);
+    // The newer snapshot's captured row count (2 followers).
+    expect(body.followers.capturedCount).toBe(2);
     // The gained row carries the identity store's avatar reference + display name.
     const dave = body.followers.gained.find((r: LooseJson) => r.username === "dave");
     expect(dave.profilePicUrl).toBe("/api/avatars/dave.webp");
     expect(dave.displayName).toBe("Dave");
     expect(body.followerDelta).toBe(0);
     expect(body.followingDelta).toBe(0);
+  });
+
+  test("movement reports the coverage-only shape for partial lists", async () => {
+    const { app, db } = await makeApp();
+    const account = await createAccountFixture(app);
+    const added = await request(app, "POST", "/api/tracking/targets", {
+      json: { accountId: account.id, username: "target", addedFrom: "manual" },
+    });
+    const targetId = (await readJson(added)).target.id as string;
+
+    // Two snapshots with a PARTIAL following list (the platform hard cap):
+    // the rows are stored, but two partial captures are arbitrary subsets, so
+    // the endpoint reports basis "captured" with EMPTY gained/lost (no member
+    // diff) + the newer snapshot's captured count. The entries' profile_id FKs
+    // into instagram_profiles, so the members are seeded there first (as the
+    // scan ingest does).
+    await db.profiles.upsertMany([
+      {
+        id: "un:alice",
+        username: "alice",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:bob",
+        username: "bob",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:carol",
+        username: "carol",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "un:eve",
+        username: "eve",
+        displayName: null,
+        profilePicUrl: null,
+        isPrivate: null,
+        lastSeenAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap1",
+      targetId,
+      capturedAt: "2026-01-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 1600,
+      followersStatus: "scanned",
+      followingStatus: "partial",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap1", [
+      { snapshotId: "snap1", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap1", profileId: "un:bob", username: "bob", kind: "follower" },
+      { snapshotId: "snap1", profileId: "un:carol", username: "carol", kind: "following" },
+    ]);
+    await db.tracking.createSnapshot({
+      id: "snap2",
+      targetId,
+      capturedAt: "2026-02-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 1400,
+      followersStatus: "scanned",
+      followingStatus: "scanned",
+      createdAt: "2026-02-01T00:00:00.000Z",
+    });
+    await db.tracking.insertSnapshotEntries("snap2", [
+      { snapshotId: "snap2", profileId: "un:alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap2", profileId: "un:bob", username: "bob", kind: "follower" },
+      { snapshotId: "snap2", profileId: "un:eve", username: "eve", kind: "following" },
+    ]);
+
+    const response = await request(
+      app,
+      "GET",
+      `/api/tracking/targets/${targetId}/movement?accountId=${account.id}`,
+    );
+    expect(response.status).toBe(200);
+    const body = await readJson(response);
+    expect(body.hasPair).toBe(true);
+    // The followers list is scanned in both → definitive; the following list
+    // is partial in the older snapshot → basis "captured" with NO member diff
+    // (eve/carol are NOT reported — two partial captures are arbitrary
+    // subsets, so a diff would be false movement).
+    expect(body.followers.basis).toBe("complete");
+    expect(body.following.basis).toBe("captured");
+    expect(body.following.gained).toHaveLength(0);
+    expect(body.following.lost).toHaveLength(0);
+    // The newer snapshot's captured row count (1 following row).
+    expect(body.following.capturedCount).toBe(1);
+    expect(body.followerDelta).toBe(0);
+    expect(body.followingDelta).toBe(-200);
   });
 
   test("movement reports the counts-only shape (deltas + not-scannable)", async () => {
@@ -2267,9 +2379,11 @@ describe("tracking API", () => {
     expect(response.status).toBe(200);
     const body = await readJson(response);
     expect(body.hasPair).toBe(true);
-    // The member lists are NOT presented (empty + the not-scannable marker)...
-    expect(body.followers.scannable).toBe(false);
-    expect(body.following.scannable).toBe(false);
+    // The member lists are NOT presented (empty + the not-scannable basis)...
+    expect(body.followers.basis).toBe("none");
+    expect(body.following.basis).toBe("none");
+    expect(body.followers.capturedCount).toBe(0);
+    expect(body.following.capturedCount).toBe(0);
     expect(body.followers.gained).toHaveLength(0);
     expect(body.followers.lost).toHaveLength(0);
     // ...the count deltas carry the signal instead.

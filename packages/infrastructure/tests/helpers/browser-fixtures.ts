@@ -63,6 +63,30 @@ export interface FixtureRowOptions {
    */
   loadCap?: number;
   /**
+   * PER-OPEN SLICE (live probe 2026-12-26): the server RE-ORDERS the list per
+   * open, so each open yields a DIFFERENT slice. `rotatePerOpen` rotates the
+   * list by that many positions per open; combined with `loadCap` (a prefix),
+   * each open renders a different slice and the union across opens converges to
+   * the full list — the small-list stall the scan's multi-open accumulation
+   * must ride. Unset (0) = the deterministic re-feed the hard-cap simulation
+   * relies on (a re-open re-feeds the SAME rows).
+   */
+  rotatePerOpen?: number;
+  /**
+   * VIRTUALIZED LIST (live observation 2026-12-26): the modal renders only a
+   * WINDOW of rows at a time (spacers reflect the full height), so scrolling
+   * shows a DIFFERENT window and earlier rows leave the DOM. `virtualize` is
+   * the window size in rows. The scan's per-window accumulation + incremental
+   * scroll must capture the whole list in ONE open. Unset = all rows rendered.
+   */
+  virtualize?: number;
+  /**
+   * GRAPHQL LIST SOURCE: the modal fetches paginated `edge_followed_by` pages
+   * from `/api/graphql` as it opens (the network truth the agent intercepts).
+   * `gqlList` is the total row count served. Used to test the GraphQL capture.
+   */
+  gqlList?: number;
+  /**
    * The avatar `<img>` src for every row. When unset the fixture renders a
    * query-less fake CDN URL (the probed layout's host family); the avatar
    * collect test points it at the local fixture server (loopback http).
@@ -122,6 +146,9 @@ export function profileFixture(
       noButton: extra.noButton ?? base.noButton ?? [],
       lazy: extra.lazy ?? base.lazy ?? false,
       loadCap: extra.loadCap ?? base.loadCap ?? null,
+      rotatePerOpen: extra.rotatePerOpen ?? base.rotatePerOpen ?? 0,
+      virtualize: extra.virtualize ?? base.virtualize ?? null,
+      gqlList: extra.gqlList ?? base.gqlList ?? null,
       avatarSrc: extra.avatarSrc ?? base.avatarSrc ?? null,
     });
   return `<!doctype html><html><head><title>Fixture Profile</title></head>
@@ -182,15 +209,27 @@ export function profileFixture(
       (action ? '<div style="flex:none">' + action + "</div>" : "");
     return row;
   }
+  // Per-modal-id open counter (for rotatePerOpen — the per-open slice).
+  const modalOpenCounts = {};
   function openModal(id, all, o) {
     if (PAGE_OPTS.trackModalOpens) {
       // Beacon so the test's fixture server can count modal opens (see
       // FixtureRowOptions.trackModalOpens). Fire-and-forget; a 404 is fine.
       fetch("/__igpm-modal-open?m=" + encodeURIComponent(id)).catch(() => {});
     }
+    // PER-OPEN SLICE (live probe 2026-12-26): the server RE-ORDERS the list per
+    // open, so each open yields a DIFFERENT slice. rotatePerOpen rotates the
+    // list by that many positions per open; with loadCap (a prefix) each open
+    // renders a different slice and the union converges to the full list.
+    // Unset (0) = the deterministic re-feed the hard-cap simulation relies on.
+    modalOpenCounts[id] = (modalOpenCounts[id] || 0) + 1;
+    const rot = o.rotatePerOpen
+      ? ((((modalOpenCounts[id] - 1) * o.rotatePerOpen) % all.length) + all.length) % all.length
+      : 0;
+    const rows = rot === 0 ? all : all.slice(rot).concat(all.slice(0, rot));
     const old = document.getElementById(id);
     if (old) old.remove();
-    let loaded = o.lazy ? 2 : all.length;
+    let loaded = o.lazy ? 2 : rows.length;
     const d = document.createElement("div");
     d.id = id;
     d.setAttribute("role", "dialog");
@@ -201,9 +240,45 @@ export function profileFixture(
     // The live modal carries a "Followers" / "Following" title; the agent
     // reads it to detect a click that drifted to the neighboring count.
     const title = id === "followersModal" ? "Followers" : "Following";
+    // GRAPHQL LIST SOURCE: fetch paginated pages as the modal opens; the agent
+    // intercepts these responses (network truth) to fill the capture.
+    if (o.gqlList) {
+      const kind = id === "followersModal" ? "followers" : "following";
+      const total = o.gqlList;
+      (async () => {
+        for (let cursor = 0; cursor < total; cursor += 25) {
+          await fetch(
+            "/api/graphql?u=" + encodeURIComponent(id) + "&kind=" + kind + "&total=" + total + "&cursor=" + cursor,
+          ).catch(() => {});
+        }
+      })();
+    }
+    // VIRTUALIZED: render only a window of rows (spacers reflect the full
+    // height); each scroll re-renders the window at the new offset. The agent's
+    // incremental scroll + per-window union must capture all rows in one open.
+    if (o.virtualize) {
+      const rowH = 120; // matches makeRow's min-height
+      const win = o.virtualize;
+      const renderWindow = () => {
+        const start = Math.max(0, Math.floor(d.scrollTop / rowH));
+        d.innerHTML = "<h2>" + title + "</h2>";
+        const top = document.createElement("div");
+        top.style.height = start * rowH + "px";
+        d.appendChild(top);
+        for (let i = start; i < Math.min(start + win, rows.length); i++) {
+          d.appendChild(makeRow(rows[i], i, o));
+        }
+        const bot = document.createElement("div");
+        bot.style.height = Math.max(0, rows.length - start - win) * rowH + "px";
+        d.appendChild(bot);
+      };
+      renderWindow();
+      d.addEventListener("scroll", renderWindow);
+      return;
+    }
     function render() {
       d.innerHTML = '<h2>' + title + '</h2>';
-      for (let i = 0; i < Math.min(loaded, all.length); i++) d.appendChild(makeRow(all[i], i, o));
+      for (let i = 0; i < Math.min(loaded, rows.length); i++) d.appendChild(makeRow(rows[i], i, o));
       if (o.withRemove) {
         for (const b of d.querySelectorAll("button[data-u]")) {
           b.addEventListener("click", () => {
@@ -236,7 +311,7 @@ export function profileFixture(
       // count even if the list has more — simulates a lazy-load stall. The
       // serialized value is null when unset (Math.min(null, n) coerces to 0,
       // so the != null check is load-bearing here).
-      const maxLoad = o.loadCap != null ? Math.min(o.loadCap, all.length) : all.length;
+      const maxLoad = o.loadCap != null ? Math.min(o.loadCap, rows.length) : rows.length;
       if (o.lazy && loaded < maxLoad) {
         loaded = Math.min(maxLoad, loaded + 2);
         render();

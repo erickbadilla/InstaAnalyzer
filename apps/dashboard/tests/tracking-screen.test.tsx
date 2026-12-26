@@ -94,7 +94,7 @@ const olderSnapshot = {
   followingCount: 340,
 };
 
-/** A full-list movement view: one gained + one lost follower. */
+/** A full-list movement view: one gained + one lost follower (basis complete). */
 const movementFull = {
   targetId: "tgt-1",
   hasPair: true,
@@ -112,9 +112,32 @@ const movementFull = {
     lost: [
       { profileId: "un:oldfan", username: "oldfan", displayName: null, profilePicUrl: null },
     ],
-    scannable: true,
+    basis: "complete" as const,
+    capturedCount: 120,
   },
-  following: { gained: [], lost: [], scannable: true },
+  following: { gained: [], lost: [], basis: "complete" as const, capturedCount: 340 },
+  followerDelta: 2,
+  followingDelta: 0,
+};
+
+/** A captured movement view: partial lists — coverage note only, no member lists. */
+const movementCaptured = {
+  targetId: "tgt-1",
+  hasPair: true,
+  newer: {
+    ...snapshot,
+    followersStatus: "partial" as const,
+    followingStatus: "partial" as const,
+  },
+  older: {
+    ...olderSnapshot,
+    followersStatus: "partial" as const,
+    followingStatus: "partial" as const,
+  },
+  // Partial lists → the use case withholds the member diff (empty gained/lost);
+  // the card shows the partial-capture note + the captured-vs-total counts.
+  followers: { gained: [], lost: [], basis: "captured" as const, capturedCount: 118 },
+  following: { gained: [], lost: [], basis: "captured" as const, capturedCount: 330 },
   followerDelta: 2,
   followingDelta: 0,
 };
@@ -134,8 +157,8 @@ const movementCountsOnly = {
     followersStatus: "not_scannable" as const,
     followingStatus: "not_scannable" as const,
   },
-  followers: { gained: [], lost: [], scannable: false },
-  following: { gained: [], lost: [], scannable: false },
+  followers: { gained: [], lost: [], basis: "none" as const, capturedCount: 0 },
+  following: { gained: [], lost: [], basis: "none" as const, capturedCount: 0 },
   followerDelta: 20,
   followingDelta: 0,
 };
@@ -459,6 +482,43 @@ test("the movement card shows the gained/lost members with their avatars", async
   expect(screen.getByText("New Fan")).toBeTruthy();
   // The net follower delta (+2).
   expect(screen.getByText("+2")).toBeTruthy();
+  // Both lists scanned → the definitive "New / Lost" labels (never the
+  // partial-capture note, which is reserved for partial lists).
+  expect(screen.getByText(/New followers \(1\)/)).toBeTruthy();
+  expect(screen.getByText(/Lost followers \(1\)/)).toBeTruthy();
+  expect(screen.queryByText(/only partially captured/)).toBeNull();
+});
+
+test("the movement card shows the partial-capture note for partial lists", async () => {
+  // Both lists partial (the platform hard cap): the member diff is WITHHELD
+  // (two partial captures are arbitrary subsets, so a diff would be false
+  // movement) — the card shows the partial-capture note + the captured-vs-total
+  // counts, never "not scannable", never member lists, never definitive
+  // "New / Lost" wording.
+  movementResponse = movementCaptured;
+  const { restore } = installFetchMock(route);
+  restoreFetch = restore;
+
+  renderTracking("tgt-1");
+
+  expect(await screen.findByText("@competitor")).toBeTruthy();
+  expect(screen.getByText("Movement")).toBeTruthy();
+  // The movement query is async — await the card's content, then the
+  // partial-capture note (once per kind section) with the coverage counts.
+  const notes = await screen.findAllByText(/only partially captured/);
+  expect(notes.length).toBe(2);
+  expect(screen.getByText(/118 of 120/)).toBeTruthy();
+  expect(screen.getByText(/330 of 340/)).toBeTruthy();
+  // NO member lists: no Included/Excluded labels, no definitive New/Lost
+  // labels, no member rows.
+  expect(screen.queryByText(/Included followers/)).toBeNull();
+  expect(screen.queryByText(/Excluded followers/)).toBeNull();
+  expect(screen.queryByText(/New followers/)).toBeNull();
+  expect(screen.queryByText(/Lost followers/)).toBeNull();
+  expect(screen.queryByText("@newfan")).toBeNull();
+  expect(screen.queryByText("@newfollow")).toBeNull();
+  // NOT the not-scannable marker (that's the counts-only state).
+  expect(screen.queryByText(/Member movement cannot be determined/)).toBeNull();
 });
 
 test("the movement card shows the not-scannable state for counts-only snapshots", async () => {

@@ -196,10 +196,8 @@ participate in count trends and deltas and SHALL NOT be presented as a complete 
 
 #### Scenario: Partial list is not movement-scannable
 
-- **WHEN** the two most recent snapshots include a `partial` list
-- **THEN** the movement view reports the count deltas and marks that list's members as
-  not scannable — never a misleading gained/lost diff (a diff would miss everyone the
-  capture didn't reach)
+- **WHEN** the two most recent snapshots include a `partial` list with rows
+- **THEN** the movement view does not present a gained/lost member diff for that list — the stored rows stay browsable in the member-list card, and the movement view reports the count deltas + a partial-capture note + the captured-vs-total counts instead
 
 ### Requirement: Scan attempt log with honest failure reasons
 
@@ -235,11 +233,7 @@ visible window and re-scans explicitly.
 
 ### Requirement: Movement derivation for a target
 
-The movement view for a target SHALL be computed on demand from its two most recent
-snapshots, per kind — followers and following separately — reporting gained and lost
-members by name (profile-id keyed, so a rename is not movement). Fewer than two
-snapshots yields an empty view. When the snapshots are counts-only, the view SHALL
-report the count deltas and state that member lists are not scannable.
+The movement view for a target SHALL be computed on demand from its two most recent snapshots, per kind — followers and following separately — reporting gained and lost members by name (profile-id keyed, so a rename is not movement). Fewer than two snapshots yields an empty view. Counts-only snapshots SHALL report the count deltas and mark member lists not scannable. A `partial` list yields NO member diff — the count deltas, a partial-capture note, and the captured-vs-total counts are shown.
 
 #### Scenario: Named movement
 
@@ -254,8 +248,13 @@ report the count deltas and state that member lists are not scannable.
 #### Scenario: Counts-only movement
 
 - **WHEN** the two most recent snapshots are counts-only
-- **THEN** the view reports the follower/following count deltas and marks member lists
-  as not scannable
+- **THEN** the view reports the follower/following count deltas and marks member lists as not scannable
+
+#### Scenario: Partial list yields coverage only, no member diff
+
+- **WHEN** the two most recent snapshots both have rows for a kind but at least one list is `partial`
+- **THEN** the view reports the count deltas and an honest partial-capture note with the captured-vs-total counts — and NO gained/lost member lists (two partial captures are arbitrary subsets of the same list, so a member diff would be false movement)
+- **AND** the view points the user to the captured members browsable above, never presenting a member diff as a definitive record of follows/unfollows
 
 ### Requirement: Count trend for a target
 

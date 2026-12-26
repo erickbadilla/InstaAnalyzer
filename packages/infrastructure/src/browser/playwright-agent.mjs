@@ -84,6 +84,22 @@
  *    a ~6-min re-scroll to seconds. The own-account COLLECT path keeps the
  *    unconditional retry (a wrongly-skipped transient stall there is a hard
  *    error; a scan's worst case is an honest `partial`).
+ *  - A SECOND, opposite stall mechanism lives BELOW that cap (live probe
+ *    2026-12-26, an 83-follower target — read-only, visible window): a SMALL
+ *    list lazy-loads a ~75-row prefix and then the bottom `role="progressbar"`
+ *    spinner stalls FOREVER — a 75s wait and scroll nudges (incremental,
+ *    up-then-down) never resume it, so it looks exactly like a hard cap. But a
+ *    re-open is the fix, not the problem: the server RE-ORDERS the list per
+ *    open, so each re-open yields a DIFFERENT ~75-row slice (the first rows are
+ *    stable, the tail varies), and the UNION across opens converges to the full
+ *    list — 82 of 83 in 4 opens (75 → +6 → +1 → +0). So below the cap the scan
+ *    does MULTI-OPEN ACCUMULATION: it re-opens and accumulates the union until
+ *    an open adds NOTHING (the hard-cap check ends it — the server has surfaced
+ *    every member it will), instead of skipping the retry. The resume-test is
+ *    gated to lists at/above `COLLECT.hardCapMinTotal` (1500): below it the
+ *    probe would misread the slice stall as a hard cap and skip the very retry
+ *    that grows the union. The two mechanisms are told apart by the header
+ *    total — the unique-enumeration cap (~1569) cannot bind a smaller list.
  *
  * Consequence for clicking: clicks that must hit Instagram's real handlers
  * (the header count, the row Remove button) are performed with Playwright's
@@ -758,6 +774,29 @@ const COLLECT = {
    * a few seconds in production. See `resumeProbe`.
    */
   resumeProbeIterations: 8,
+  /**
+   * The header total at/above which a below-total stall is the server-side
+   * UNIQUE-ENUMERATION cap (census 2026-12-24: the server stops surfacing new
+   * users at ~1569 and re-delivers duplicates, so a re-open re-feeds the same
+   * rows and the resume-test may skip the wasted re-scroll). BELOW this total
+   * the cap cannot bind, and a below-total stall is the PER-OPEN SLICE
+   * mechanism (live probe 2026-12-26, an 83-follower target): the modal
+   * lazy-loads a ~75-row prefix, then the bottom spinner stalls forever (a
+   * 75s wait + scroll nudges never resume it) — but the server RE-ORDERS the
+   * list per open, so each re-open yields a DIFFERENT ~75-row slice and the
+   * union across opens converges to the full list (82 of 83 in 4 opens). So
+   * below this total the scan re-opens and accumulates the union instead of
+   * skipping the retry — see `collectListModal`'s multi-open accumulation.
+   */
+  hardCapMinTotal: 1_500,
+  /**
+   * Re-open budget for the slice mechanism (lists below `hardCapMinTotal`):
+   * the union accumulates across re-opens until an open adds NOTHING (the
+   * hard-cap check ends the loop — the server has surfaced every member it
+   * will) or this budget is spent. An upper bound, not a target: a list that
+   * converges in 3 opens stops there. `maxListMs` is the wall-clock backstop.
+   */
+  multiOpenMaxRetries: 8,
   /**
    * Per-call time bound (shared across the retry passes — `started` is set
    * before the retry loop). 8 min was too tight for a large list: the 2306-row
@@ -2071,6 +2110,8 @@ const DIALOG_SCROLL = () => {
   return false;
 };
 
+
+
 /**
  * In-page modal geometry diagnostic (serialized into the browser; read-only).
  * Reports the open list modal's scroll container so a scan shortfall can be
@@ -2210,10 +2251,80 @@ async function resumeProbe(session, opts) {
  * window) sets it, and the other tab's loop checks it each iteration and
  * breaks promptly — its partial rows are then discarded, never imported.
  */
+/**
+ * Structural shape of a JSON value — key names + type names, depth-capped — a
+ * secret-free diagnostic that reveals WHERE list data lives without dumping a
+ * value. Arrays show the shape of their first element + length; objects show
+ * every key's shape; primitives show their type name. Used by the list-modal
+ * GraphQL shape diagnostic (IGPM_LIST_GQL_DIAG) to tune the extractor from the
+ * live shape instead of guessing it.
+ */
+function describeJsonShape(value, depth = 0, maxDepth = 7) {
+  if (depth >= maxDepth) return "…";
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return "[" + describeJsonShape(value[0], depth + 1, maxDepth) + "]x" + value.length;
+  }
+  if (typeof value === "object") {
+    const parts = [];
+    for (const key of Object.keys(value)) {
+      parts.push(key + ":" + describeJsonShape(value[key], depth + 1, maxDepth));
+    }
+    return "{" + parts.join(",") + "}";
+  }
+  return typeof value;
+}
+
+/**
+ * Extract follower/following usernames from a captured GraphQL response (the
+ * list modal paginates over GraphQL; the responses are the network truth).
+ * RESTRICTED to the known list containers so it never over-collects unrelated
+ * usernames from the same payload:
+ *   - `data.user.edge_followed_by` / `data.user.edge_follow` (edges[].node)
+ *   - `data.xdt_api__v1__friends__{followers,following}` (edges[] / array)
+ * Returns the usernames in page order. An empty array means this response was
+ * not a list page (the caller keeps the DOM fallback).
+ */
+function extractListUsersFromJson(json) {
+  const usernames = [];
+  const seen = new Set();
+  const pushNode = (node) => {
+    if (!node || typeof node !== "object") return;
+    const u = node.username;
+    if (typeof u === "string" && u !== "" && !seen.has(u)) {
+      seen.add(u);
+      usernames.push(u);
+    }
+  };
+  const pushEdges = (container) => {
+    if (!container || typeof container !== "object") return;
+    const edges = Array.isArray(container) ? container : container.edges;
+    if (Array.isArray(edges)) for (const e of edges) pushNode(e && e.node ? e.node : e);
+  };
+  const data = json && typeof json === "object" && json.data ? json.data : json;
+  if (!data || typeof data !== "object") return { usernames };
+  const user = data.user && typeof data.user === "object" ? data.user : null;
+  if (user) {
+    pushEdges(user.edge_followed_by); // followers
+    pushEdges(user.edge_follow); // following
+  }
+  for (const key of Object.keys(data)) {
+    if (/friends__(followers|following)/.test(key)) pushEdges(data[key]);
+  }
+  return { usernames };
+}
+
 async function collectListModal(session, self, label, opts) {
   const started = Date.now();
   const expectedTotal = opts.expectedTotal ?? null;
-  const maxRetries = opts.maxRetries ?? 2;
+  // Two distinct below-total stall mechanisms (see COLLECT.hardCapMinTotal):
+  // at/above the server's unique-enumeration cap a re-open re-feeds the same
+  // rows (the resume-test skips the wasted re-scroll); BELOW it the stall is
+  // the per-open slice mechanism — the server re-orders the list per open, so
+  // re-opening accumulates a growing union that converges to the full list.
+  const canHardCap = expectedTotal !== null && expectedTotal >= COLLECT.hardCapMinTotal;
+  const maxRetries = opts.maxRetries ?? (canHardCap ? 2 : COLLECT.multiOpenMaxRetries);
   // The CDN-host allowlist for the row avatar <img> src (design D5). Tests
   // override it via the collect args (the fixture server is loopback http);
   // production uses the Instagram CDN suffixes.
@@ -2225,6 +2336,171 @@ async function collectListModal(session, self, label, opts) {
         Math.random() *
           ((opts.delayMaxMs ?? COLLECT.delayMaxMs) - (opts.delayMinMs ?? COLLECT.delayMinMs)),
     );
+
+  // GraphQL capture (the reliable source): the list modal paginates over
+  // GraphQL, so intercepting its responses yields the FULL pages (network
+  // truth) instead of fighting a virtualized DOM. The DOM scrape below stays
+  // the fallback — if the capture yields nothing, the scan behaves as before.
+  const gqlSeen = new Map();
+  const gqlPromises = [];
+  // Shape diagnostic (IGPM_LIST_GQL_DIAG=1): reveal the live list-modal GraphQL
+  // shape from data — the URL + extraction count per response, and the
+  // structural shape of the first few data-bearing responses (whether or not
+  // the extractor recognized them). Secret-free: structure + counts, never a
+  // value. Inert in normal operation.
+  const gqlDiag = process.env.IGPM_LIST_GQL_DIAG === "1";
+  let gqlShapeCount = 0;
+  let friendshipsShapeCount = 0;
+  const onListGql = (response) => {
+    if (!/api\/graphql/i.test(response.url())) return;
+    gqlPromises.push(
+      response
+        .json()
+        .then((json) => {
+          const usernames = extractListUsersFromJson(json).usernames;
+          for (const u of usernames) {
+            if (!gqlSeen.has(u)) gqlSeen.set(u, u);
+          }
+          if (gqlDiag) {
+            const url = response.url().split("?")[0];
+            process.stderr.write(`[list-gql] ${url} extracted=${usernames.length}\n`);
+            // Log the shape of any response that LOOKS list-related (carries a
+            // username / follow / friends container) — whether or not the
+            // extractor recognized it — so the live shape is visible even when
+            // it arrives after the first few responses. Capped to avoid flooding.
+            if (gqlShapeCount < 3 && /username|edge_followed_by|edge_follow|friends__|followed_by/i.test(JSON.stringify(json))) {
+              gqlShapeCount += 1;
+              process.stderr.write(
+                `[list-gql] shape#${gqlShapeCount} ${describeJsonShape(json).slice(0, 6000)}\n`,
+              );
+            }
+          }
+        })
+        .catch(() => {}),
+    );
+  };
+  session.page.on("response", onListGql);
+
+  // REST list capture (the network truth — live census 2026-12-26): the list
+  // modal paginates over /api/v1/friendships/{userId}/{followers,following}/,
+  // each page ~12 users with username/full_name/profile_pic_url and a
+  // next_max_id cursor. Intercepting those responses yields the FULL pages
+  // instead of fighting a virtualized DOM. Filtered to the current list
+  // (label). The DOM scrape stays the fallback — if the capture yields nothing,
+  // the scan behaves as before. avatarUrl is left null (the DOM rows carry the
+  // avatar; a signed profile_pic_url must never ride a row — security §13).
+  const restSeen = new Map();
+  const restPromises = [];
+  // Pagination state from the captured pages (the modal's own end-of-list
+  // signal). `restSawEnd` is true once ANY captured page reports has_more=false
+  // — that page was the last, so the modal has surfaced every member. It is the
+  // authoritative completion signal (the DOM row count is a virtualized window,
+  // not the list length). `restHasMore`/`restMaxId` mirror the most recent page
+  // for diagnostics.
+  let restSawEnd = false;
+  let restHasMore = null;
+  let restMaxId = null;
+  const restListRe = new RegExp(`/api/v1/friendships/\\d+/${label}(?:/|\\?|$)`);
+  const onFriendshipsList = (response) => {
+    if (!restListRe.test(response.url())) return;
+    restPromises.push(
+      response
+        .json()
+        .then((json) => {
+          const users = Array.isArray(json && json.users) ? json.users : [];
+          if (json && typeof json === "object") {
+            if (typeof json.has_more === "boolean") {
+              restHasMore = json.has_more;
+              if (!json.has_more) restSawEnd = true;
+            }
+            if (json.next_max_id !== undefined && json.next_max_id !== null) {
+              restMaxId = json.next_max_id;
+            }
+          }
+          if (gqlDiag) {
+            process.stderr.write(
+              `[rest-capture] ${response.url().split("?")[0]} users=${users.length} ` +
+                `has_more=${restHasMore} next_max_id=${restMaxId} sawEnd=${restSawEnd}\n`,
+            );
+          }
+          for (const u of users) {
+            if (!u || typeof u !== "object") continue;
+            const username = u.username;
+            if (typeof username !== "string" || username === "") continue;
+            if (!restSeen.has(username)) {
+              restSeen.set(username, {
+                username,
+                displayName:
+                  typeof u.full_name === "string" && u.full_name !== "" ? u.full_name : null,
+                following: null,
+                avatarUrl: null,
+              });
+            }
+          }
+        })
+        .catch(() => {}),
+    );
+  };
+  session.page.on("response", onFriendshipsList);
+
+  // Broad network diagnostic (IGPM_LIST_GQL_DIAG=1): log EVERY xhr/fetch
+  // response during the list-modal window — method, resource type, status, and
+  // the URL with the query string stripped (signed media URLs live in the
+  // query, so stripping it keeps this secret-free). This reveals where the list
+  // modal's "load more" data actually rides when it is NOT a /api/graphql
+  // response. fbcdn/cdninstagram paths are redacted (the path IS the signed
+  // token there). Inert in normal operation.
+  const onListNet = (response) => {
+    if (!gqlDiag) return;
+    try {
+      const request = response.request();
+      const type = request.resourceType();
+      if (type !== "xhr" && type !== "fetch") return;
+      let url = response.url().split("?")[0];
+      if (/fbcdn\.net|cdninstagram\.com/.test(url)) {
+        try {
+          url = `${new URL(url).host}/[redacted-media]`;
+        } catch {
+          url = "[redacted-media]";
+        }
+      }
+      process.stderr.write(`[list-net] ${request.method()} ${type} ${response.status()} ${url}\n`);
+    } catch {
+      // best-effort diagnostic
+    }
+  };
+  session.page.on("response", onListNet);
+
+  // REST list-body diagnostic (IGPM_LIST_GQL_DIAG=1): the list modal paginates
+  // over /api/v1/friendships/{userId}/{followers,following}/ (the network
+  // truth). Capture those response bodies and log the structural shape + the
+  // user count + the pagination cursor, so the extractor can be tuned from the
+  // live shape. Secret-free: structure + counts + cursor, never a username.
+  const onFriendships = (response) => {
+    if (!gqlDiag) return;
+    if (!/\/api\/v1\/friendships\/\d+\/(followers|following)\/?/.test(response.url())) return;
+    response
+      .json()
+      .then((json) => {
+        const users = Array.isArray(json && json.users) ? json.users : [];
+        const cursor =
+          (json && (json.next_max_id ?? json.max_id ?? json.cursor)) ??
+          (json && json.page_info && json.page_info.end_cursor) ??
+          "?";
+        process.stderr.write(
+          `[friendships] ${response.url().split("?")[0]} users=${users.length} ` +
+            `big_list=${json && json.big_list} cursor=${String(cursor).slice(0, 40)}\n`,
+        );
+        if (friendshipsShapeCount < 2) {
+          friendshipsShapeCount += 1;
+          process.stderr.write(
+            `[friendships] shape#${friendshipsShapeCount} ${describeJsonShape(json).slice(0, 4000)}\n`,
+          );
+        }
+      })
+      .catch(() => {});
+  };
+  session.page.on("response", onFriendships);
 
   // Click the count to open the list modal — a TRUSTED mouse click at the
   // label's center (a synthetic element.click() silently failed on the live
@@ -2322,6 +2598,11 @@ async function collectListModal(session, self, label, opts) {
     // Iterations actually run this pass — used to tell an iteration-cap end
     // (the list was still growing) from a stall end (see `endedOnCap` below).
     let iterationsDone = 0;
+    // `restSawEnd` is a PER-WINDOW signal (the modal's has_more=false ends the
+    // current ~75-row slice, not the whole list — the server re-orders per open
+    // and each re-open yields a different slice). Reset it so this pass's scroll
+    // loop stops when ITS window is fully fetched, not a previous pass's.
+    restSawEnd = false;
 
     for (let i = 0; i < COLLECT.maxScrollIterations; i++) {
       iterationsDone = i + 1;
@@ -2370,6 +2651,11 @@ async function collectListModal(session, self, label, opts) {
       // rendered rows reach it, stop scrolling instead of waiting out the
       // stable-count heuristic.
       if (expectedTotal !== null && count >= expectedTotal) break;
+      // The current window is fully fetched (the modal reported has_more=false
+      // for this slice): stop scrolling — the remaining iterations would be
+      // no-growth. The next pass re-opens the modal for a DIFFERENT slice (the
+      // server re-orders per open), so the union keeps growing across passes.
+      if (restSawEnd) break;
       if (count === prev) {
         stable += 1;
         // Below the header total (and with rows present) a stable count is a
@@ -2417,6 +2703,16 @@ async function collectListModal(session, self, label, opts) {
       if (!seen.has(person.username)) seen.set(person.username, person);
     }
 
+    // Drain the REST capture and union it into the running set: the friendships
+    // pages are the network truth, and the virtualized DOM can render a window
+    // short of them. A REST-only user is added only when the DOM missed it, so
+    // the DOM's richer rows (avatar) are kept. This also keeps the hard-cap /
+    // finish-line checks below keyed to the network truth, not just the DOM.
+    await Promise.allSettled(restPromises);
+    for (const [u, person] of restSeen) {
+      if (!seen.has(u)) seen.set(u, person);
+    }
+
     // Per-pass diagnostic (always on, secret-free): accumulated count vs the
     // header total + the modal's scroll geometry. See the `scanDiag` note above
     // for how to read a shortfall from `scrollH` vs `captured`.
@@ -2424,22 +2720,31 @@ async function collectListModal(session, self, label, opts) {
       const endDiag = await session.page.evaluate(DIALOG_DIAG).catch(() => null);
       process.stderr.write(
         `[scan] ${label} pass=${attempt} captured=${seen.size} expected=${expectedTotal ?? "?"} ` +
+          `rest=${restSeen.size} sawEnd=${restSawEnd} ` +
           `scrollH=${endDiag?.scrollHeight ?? "?"} top=${endDiag?.scrollTop ?? "?"} ` +
           `elapsedMs=${Date.now() - started}\n`,
       );
     }
 
-    // Resume-test (scan path only — `opts.resumeTest`): before committing to
-    // the expensive full re-scroll retry below, probe whether the stall is the
-    // hard cap. Census 2026-12-24: a hard-cap stall never resumes on a scroll
-    // nudge or a wait, and a re-open re-feeds the same rows — so a bounded
-    // nudge + wait that shows NO growth is a cheap, reliable discriminator and
-    // the retry is skipped (it cannot grow the union). A transient pause that
-    // clears on the nudge shows growth and the retry proceeds as before. The
-    // own-account collect path keeps the unconditional retry: a wrongly-skipped
-    // transient stall there is a hard error, while a scan's worst case is an
-    // honest `partial` capture — so the probe is gated to the scan.
-    if (opts.resumeTest && !endedOnCap && isShort(seen.size) && attempt < maxRetries) {
+    // Resume-test (scan path only — `opts.resumeTest`, and only where the hard
+    // cap can bind — `canHardCap`): before committing to the expensive full
+    // re-scroll retry below, probe whether the stall is the hard cap. Census
+    // 2026-12-24: a hard-cap stall never resumes on a scroll nudge or a wait,
+    // and a re-open re-feeds the same rows — so a bounded nudge + wait that
+    // shows NO growth is a cheap, reliable discriminator and the retry is
+    // skipped (it cannot grow the union). A transient pause that clears on the
+    // nudge shows growth and the retry proceeds as before. The own-account
+    // collect path keeps the unconditional retry: a wrongly-skipped transient
+    // stall there is a hard error, while a scan's worst case is an honest
+    // `partial` capture — so the probe is gated to the scan.
+    //
+    // The probe is ALSO gated to `canHardCap` (lists at/above the unique-
+    // enumeration cap). Below it the stall is the per-open slice mechanism
+    // (probe 2026-12-26): the probe would see no growth and misclassify it as
+    // a hard cap, skipping the retry — but a re-open yields a DIFFERENT slice,
+    // so the retry is exactly what grows the union. Small lists therefore skip
+    // the probe and fall through to the multi-open accumulation below.
+    if (opts.resumeTest && canHardCap && !endedOnCap && isShort(seen.size) && attempt < maxRetries) {
       const resumed = await resumeProbe(session, {
         self,
         avatarHostSuffixes: avatarSuffixes,
@@ -2464,14 +2769,37 @@ async function collectListModal(session, self, label, opts) {
     // A pass that ended on the ITERATION CAP is excluded: the list was still
     // growing, and re-opening restarts from the top (it cannot catch up), so
     // the retry would only burn budget — the captured rows stand as-is.
-    // A RETRY pass that added NO new rows is excluded too: the lazy-load cap is
-    // per-dialog-session AND per-row-position (live probe #2, 2026-12-24 — a
-    // re-open climbed back to ~the same stall point, the union never grew), so
-    // further retries cannot grow the union. Stop and report the capped capture.
-    // A transient stall clears on the fresh pass (the union grows), so this only
-    // fires for a genuine hard cap.
+    // A RETRY pass that added NO new rows is excluded too: for a list at/above
+    // the unique-enumeration cap the lazy-load limit is per-dialog-session AND
+    // per-row-position (live probe #2, 2026-12-24 — a re-open climbed back to
+    // ~the same stall point, the union never grew), so further retries cannot
+    // grow the union. Stop and report the capped capture. A transient stall
+    // clears on the fresh pass (the union grows), so this only fires for a
+    // genuine hard cap.
+    //
+    // For a list BELOW the cap (the slice mechanism, probe 2026-12-26) this
+    // same loop IS the multi-open accumulation: each re-open yields a different
+    // ~75-row slice, the union grows across opens, and the hard-cap check ends
+    // it the moment an open adds nothing (the server has surfaced every member
+    // it will). So small lists do NOT stop at "close enough" (the -2 slack) —
+    // they open until the union converges, capturing the last reachable
+    // members. Large lists keep the finish-line break (a re-open cannot grow a
+    // capped union, so stopping at the total is correct and cheap).
     const hardCap = attempt >= 1 && seen.size <= seenSizeBefore;
-    if (!isShort(seen.size) || attempt >= maxRetries || endedOnCap || hardCap) break;
+    const complete = !isShort(seen.size);
+    // Multi-open applies only to a KNOWN small total (the slice mechanism). An
+    // unknown total keeps the original finish-line break (no retry — the list's
+    // size is unknown, so a re-open cannot be reasoned about).
+    const multiOpen = expectedTotal !== null && !canHardCap;
+    // The small-list finish line is FULLY LOADED, not "close enough" (the -2
+    // slack): the union has reached the header total — minus the viewer on the
+    // self-excluding collect path, whose rows drop `self` (so its union maxes
+    // one below the total). A fully-loaded small list stops here instead of
+    // burning a second open; a short one keeps opening (the hard-cap check ends
+    // it the moment an open adds nothing).
+    const fullyLoaded = expectedTotal !== null && seen.size >= expectedTotal - (self ? 1 : 0);
+    const finishLine = multiOpen ? fullyLoaded : complete;
+    if (finishLine || attempt >= maxRetries || endedOnCap || hardCap) break;
     await closeDialog(session);
     await delay();
     const reLocated = await locate();
@@ -2484,10 +2812,46 @@ async function collectListModal(session, self, label, opts) {
     }
   }
 
+  // Drain in-flight GraphQL captures and union them into the running set: the
+  // captured pages are the network truth and fill the rows the virtualized DOM
+  // never rendered. DOM rows (richer: display name / avatar) are kept too.
+  await Promise.allSettled(gqlPromises);
+  for (const [u] of gqlSeen) {
+    if (!seen.has(u)) {
+      seen.set(u, { username: u, displayName: null, following: null, avatarUrl: null });
+    }
+  }
+  // Drain the REST list capture (the friendships pages — the live network
+  // truth) and union it in: a REST-only user is added only when the DOM missed
+  // it, so the DOM's richer rows (avatar) are kept.
+  await Promise.allSettled(restPromises);
+  for (const [u, person] of restSeen) {
+    if (!seen.has(u)) seen.set(u, person);
+  }
+  if (gqlDiag) {
+    process.stderr.write(
+      `[scan] ${label} rest-capture done: restSeen=${restSeen.size} seen=${seen.size} ` +
+        `sawEnd=${restSawEnd} hasMore=${restHasMore} maxId=${restMaxId}\n`,
+    );
+  }
+  session.page.off("response", onListGql);
+  session.page.off("response", onFriendshipsList);
+  session.page.off("response", onListNet);
+  session.page.off("response", onFriendships);
+
   // The union of every pass (the last pass alone when no retry happened).
   people = Array.from(seen.values()).slice(0, COLLECT.maxPeople);
   const capturedCount = people.length;
-  const metTotal = expectedTotal === null ? null : !isShort(capturedCount);
+  // `metTotal` is the agent's honest "did we capture the full list?" report.
+  // It is true when the capture is within the 2-row slack of the header total
+  // — AND when it does not EXCEED the header total. An over-capture (more rows
+  // than the header says exist) means the DOM scrape grabbed rows that are not
+  // list members (a suggested-users section, a stale dialog, a re-sort race):
+  // the capture is NOT trustworthy, so it is reported as not-met (the
+  // application marks the list `partial`). The header total is the platform's
+  // own count; exceeding it is a red flag, never a success.
+  const metTotal =
+    expectedTotal === null ? null : !isShort(capturedCount) && capturedCount <= expectedTotal + 2;
 
   return {
     people,
