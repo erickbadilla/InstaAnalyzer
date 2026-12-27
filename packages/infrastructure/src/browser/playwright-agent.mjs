@@ -2585,6 +2585,11 @@ async function collectListModal(session, self, label, opts) {
   let people = [];
   const stopSignal = opts.stop ?? null;
 
+  // NOTE: Direct REST API pagination was attempted but returns 400 errors
+  // (Instagram likely checks request type or additional headers). The modal
+  // path below is the reliable method, though slower for large lists.
+  // Future work: investigate the exact headers/parameters the modal uses.
+
   // Scan diagnostics (secret-free: counts + geometry only, never row contents).
   // `IGPM_SCAN_DIAG=1` enables the per-iteration trace; the per-pass summary is
   // always logged. They classify a shortfall: a large `scrollH` with a small
@@ -6749,6 +6754,7 @@ async function scanProfile(args) {
     startedAt: new Date().toISOString(),
     username,
     isPrivate: null,
+    targetUserId: null,
     followersTotal: null,
     followingTotal: null,
     followers: null,
@@ -6820,7 +6826,9 @@ function captureProfilePrivacy(page, username) {
       if (typeof user.username !== "string" || user.username.toLowerCase() !== target) return;
       if (typeof user.is_private !== "boolean") return;
       settled = true;
-      resolveSignal(user.is_private);
+      // Capture the user's pk (IG user ID) for the direct REST API path.
+      const userId = typeof user.pk === "number" || typeof user.pk === "string" ? String(user.pk) : null;
+      resolveSignal({ isPrivate: user.is_private, userId });
     } catch {
       // Best-effort: an unavailable/unparseable response must NOT settle the
       // capture — keep listening so a later matching response can still land.
@@ -6828,7 +6836,7 @@ function captureProfilePrivacy(page, username) {
   };
   page.on("response", listener);
   return {
-    /** Resolves with the target's is_private, or null after `timeoutMs` elapse. */
+    /** Resolves with { isPrivate, userId }, or null after `timeoutMs` elapse. */
     waitFor: (timeoutMs) => Promise.race([signal, sleep(timeoutMs).then(() => null)]),
     dispose: () => page.off("response", listener),
   };
@@ -6926,8 +6934,12 @@ async function runScanBody(session, job, args, privacy) {
   // because the viewer follows it) but IS private. The wait is bounded; on
   // timeout the result falls back to the wall-based reading (false here — the
   // observed wall is absent — never a fabricated value).
-  job.isPrivate =
-    (await privacy.waitFor(args.privacySignalTimeoutMs ?? PRIVACY_SIGNAL_TIMEOUT_MS)) ?? false;
+  const privacyResult = await privacy.waitFor(args.privacySignalTimeoutMs ?? PRIVACY_SIGNAL_TIMEOUT_MS);
+  job.isPrivate = privacyResult?.isPrivate ?? false;
+  // Capture the target's IG user ID for the direct REST API path (one pass,
+  // no re-opens). Null if the GraphQL signal timed out — the modal fallback
+  // handles that case.
+  job.targetUserId = privacyResult?.userId ?? null;
   job.followersTotal = state.followersTotal;
   job.followingTotal = state.followingTotal;
 
@@ -6978,11 +6990,14 @@ async function runScanBody(session, job, args, privacy) {
     // `resumeTest`: the scan's capped lists are stored as an honest `partial`,
     // so the cheap resume-test may skip the wasted re-scroll retry (see
     // `collectListModal`). The own-account collect path does NOT set it.
+    // `targetUserId`: the target's IG user ID for the direct REST API path
+    // (one pass, no re-opens). Null if the GraphQL signal timed out.
     return await collectListModal(scope, null, label, {
       ...args,
       stop,
       expectedTotal,
       resumeTest: true,
+      targetUserId: job.targetUserId,
     });
   };
 
