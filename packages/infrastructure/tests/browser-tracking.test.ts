@@ -677,6 +677,69 @@ if (chromiumInstalled) {
       expect(followingModalOpens).toBeGreaterThan(0);
     }, 60_000);
 
+    test("a cap-bound large list captures via the fast path and is accepted on no_convergence (no modal)", async () => {
+      // The cap-bound fast path (ADR 0028 amendment): a list AT/ABOVE the
+      // unique-enumeration cap (header total >= COLLECT.hardCapMinTotal) runs
+      // the direct API fast path too — the server-side cap binds the modal the
+      // same way (live census 2026-12-28: a 2312-following list took ~297s via
+      // the modal and captured the same cap). metTotal is unreachable above the
+      // cap for ANY method, so the run is accepted when it CONVERGES
+      // (no_convergence — a re-open added nothing: the server surfaced every
+      // member it will) and stored as an honest `partial` (reason `incomplete`)
+      // — the modal NEVER opens. The fixture server simulates the cap: it
+      // serves 120 of the 1500 header users; the deterministic cursor
+      // pagination re-feeds the same 120 on the second open → no_convergence.
+      const headerTotal = 1500; // at/above COLLECT.hardCapMinTotal
+      const served = Array.from({ length: 120 }, (_, i) => `capbound${i + 1}`);
+      friendshipsData = {
+        "54321": {
+          followers: ["capbound.follower"],
+          following: served, // the server's unique-enumeration cap: 120 of 1500
+        },
+      };
+      friendshipsHits = 0;
+      followersModalOpens = 0;
+      followingModalOpens = 0;
+      profilePages.capboundtarget = profileFixture(
+        "capboundtarget",
+        {
+          followers: ["capbound.follower"],
+          following: Array.from({ length: headerTotal }, (_, i) => `capbound${i + 1}`),
+        },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "54321" },
+        },
+      );
+
+      await session.launch("acc-capbound");
+      const started = await session.scanProfile("acc-capbound", "capboundtarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-capbound");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBe("incomplete"); // the cap-bound capture is an honest `partial`
+      expect(status.followersTotal).toBe(1);
+      expect(status.followingTotal).toBe(headerTotal);
+
+      const result = await session.scanProfileResult("acc-capbound");
+      expect(result).not.toBeNull();
+      // The followers list (1 row) reaches its total via the fast path; the
+      // cap-bound following list is captured to the server's cap — not the
+      // header total — and reported as not captured (never a fabricated success).
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(false);
+      expect(result!.following!.people.length).toBe(120);
+      expect(result!.reason).toBe("incomplete");
+
+      // The fast path ran and the modals were NEVER opened — the modal would
+      // hit the same cap (the fast path is a pure optimization).
+      expect(friendshipsHits).toBeGreaterThan(0);
+      expect(followersModalOpens).toBe(0);
+      expect(followingModalOpens).toBe(0);
+    }, 60_000);
+
 
 
     test("a private target yields a counts-only read (reason private_account)", async () => {

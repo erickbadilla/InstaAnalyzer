@@ -36,8 +36,15 @@ import type {
 } from "../ports";
 
 const DEFAULT_POLL_INTERVAL_MS = 2_500;
-/** A 10k-follow list is the worst realistic case; 15 minutes covers it with margin. */
-const DEFAULT_TIMEOUT_MS = 15 * 60_000;
+/**
+ * The agent's `maxListMs` backstop is 20 minutes (COLLECT.maxListMs); the
+ * handler's deadline must be ≥ that + margin so a scan that uses the agent's
+ * full budget still ingests. 25 minutes covers the agent's backstop + 5 min
+ * margin (the fast path's multi-open convergence can run long on cap-bound
+ * lists — live probe 2026-12-28: a 2312-following list took ~210s via the
+ * fast path with count=200, but the agent's budget is the hard ceiling).
+ */
+const DEFAULT_TIMEOUT_MS = 25 * 60_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 

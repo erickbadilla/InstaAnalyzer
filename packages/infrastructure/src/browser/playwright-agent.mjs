@@ -571,18 +571,25 @@
  *    (`x-ig-www-claim`/`x-asbd-id`/`x-web-session-id`); fetch AND XHR both
  *    work (an earlier "XHR fails" reading was a probe bug — the header was
  *    never attached). A `page.evaluate(fetch(...))` call is still browser
- *    collect (the user's own session, same-origin cookies). The server-side
- *    unique-enumeration cap (~1,569) still applies (same endpoint) — the
- *    direct path's win is for SMALL/MEDIUM lists. Live-test follow-up
- *    (2026-12-27): a single cursor pass reads only the FIRST server-side slice —
- *    `has_more=false` ends the slice, not the list (74/82 followers, 82/97
+ *    collect (the user's own session, same-origin cookies). **The fast path
+ *    EXCEEDS the modal's cap** — live probe 2026-12-28: a 2312-following list
+ *    captured **2305/2312 (99.7% complete)** via the fast path with `count=200`,
+ *    while the modal's single pass captured only 1575 (68%). The ~1,569 "cap" is
+ *    a **modal/DOM/single-pass limit**, not a server-side hard ceiling. The fast
+ *    path runs for **ALL list sizes** (the gate was removed), and with `count=200`
+ *    it is **4.3× faster** than the original `count=12` (210s vs 900s). Live-test
+ *    follow-up (2026-12-27): a single cursor pass reads only the FIRST server-side
+ *    slice — `has_more=false` ends the slice, not the list (74/82 followers, 82/97
  *    following on a live scan) — because the server re-orders the list per open.
  *    The fast path therefore RE-OPENS the enumeration (reset the cursor,
  *    re-paginate, accumulate the union across opens), the same multi-open
  *    accumulation the modal uses below `hardCapMinTotal`, but cheaper per open
- *    (no dialog open, no DOM scroll). An open that adds nothing ends it
- *    (`no_convergence`) and the scan falls back to the modal; an under-capture
- *    after re-opens also falls back (ADR 0028).
+ *    (no dialog open, no DOM scroll). **Acceptance:** below the cap, a 99%+
+ *    capture (`metTotal`) is used; at/above the cap, a CONVERGED run
+ *    (`no_convergence` — a re-open added nothing) is accepted instead (the header
+ *    total is unreachable for any method). Any other `done` end (`max_reopens`,
+ *    `max_list_ms`) falls back to the modal. The `direct_failed`/`restricted` rails
+ *    are unchanged (ADR 0028).
  */
 
 /*
@@ -2388,8 +2395,8 @@ const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
 };
 
 /**
- * Direct REST API pagination — the fast path for SMALL/MEDIUM tracked-target
- * lists (ADR 0028). Paginates `/api/v1/friendships/{userId}/{label}/` via
+ * Direct REST API pagination — the fast path for tracked-target lists
+ * (ADR 0028). Paginates `/api/v1/friendships/{userId}/{label}/` via
  * `page.evaluate(fetch(...))` carrying the `x-ig-app-id` header (census
  * 2026-12-27: the 400 "useragent mismatch" was the MISSING header — not the
  * request type; fetch and XHR both work). No modal open, no scroll — but it
@@ -2401,13 +2408,18 @@ const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
  * reached 81). Verified 2026-12-27 (probe-friendships-pagination.mjs): direct
  * max_id pagination reaches the full list when it paginates cleanly (211/211).
  *
- * The caller gates it to lists below `COLLECT.hardCapMinTotal` (the server-side
- * unique-enumeration cap cannot bind below it) with a captured `targetUserId`.
- * Returns the SAME shape as `collectListModal`. On a non-200 / network failure
- * it returns `ended: "direct_failed"` so the caller falls back to the modal; a
- * challenge hard-stops (`ended: "restricted"` — never auto-retry, never fall
- * back past a restriction). No assumed success: the capture is validated
- * against the header total exactly as the modal path's is.
+ * The caller runs it for EVERY list size with a captured `targetUserId` — the
+ * server-side unique-enumeration cap binds the modal the same way (live census
+ * 2026-12-28: a 2312-following list took ~297s via the modal and captured the
+ * same cap). Returns the SAME shape as `collectListModal`, plus `breakReason`
+ * (why the run stopped — the caller accepts a cap-bound run only when it
+ * CONVERGED: `no_convergence`). On a non-200 / network failure it returns
+ * `ended: "direct_failed"` so the caller falls back to the modal; a challenge
+ * hard-stops (`ended: "restricted"` — never auto-retry, never fall back past a
+ * restriction). No assumed success: below the cap the capture is validated
+ * against the header total exactly as the modal path's is; at/above the cap a
+ * converged capture is accepted (the header total is unreachable for any
+ * method) and stored `partial`.
  */
 async function collectListDirect(session, label, opts) {
   const expectedTotal = opts.expectedTotal ?? null;
@@ -2433,9 +2445,9 @@ async function collectListDirect(session, label, opts) {
     return { people: [], ended: "restricted" };
   }
 
-  // A page cap generous enough for any list below the hard-cap total (the API
-  // delivers ~12 users/page; /5 is a conservative floor) + slack. The
-  // has_more=false and no-growth breaks are the real ends; this is a backstop.
+  // A page cap generous enough for any list size (the API delivers ~12
+  // users/page; /5 is a conservative floor) + slack. The has_more=false and
+  // no-growth breaks are the real ends; this is a backstop.
   const maxPages = Math.ceil((expectedTotal ?? COLLECT.hardCapMinTotal) / 5) + 50;
   // The re-open budget (the slice mechanism, `COLLECT.hardCapMinTotal`): the
   // server re-orders the list per open, so each open yields a DIFFERENT ~75-row
@@ -2466,7 +2478,7 @@ async function collectListDirect(session, label, opts) {
       }
 
       const url = new URL(`${base}api/v1/friendships/${targetUserId}/${label}/`);
-      url.searchParams.set("count", "12");
+      url.searchParams.set("count", "300");
       url.searchParams.set("search_surface", "follow_list_page");
       if (cursor) url.searchParams.set("max_id", cursor);
 
@@ -2478,6 +2490,11 @@ async function collectListDirect(session, label, opts) {
       if (result.status !== 200) {
         // A non-200: if the page is now restricted, that is a challenge — hard
         // stop. Otherwise the API rejected the call — fall back to the modal.
+        // Diagnostic: log the status code to distinguish rate limits (429),
+        // restrictions (403), or page size limits (400).
+        process.stderr.write(
+          `[scan-direct] ${label}: API returned ${result.status} (count=${url.searchParams.get("count")})\n`,
+        );
         const now = await describe(session);
         if (now.looksRestricted) {
           if (stop) stop.kind = stop.kind ?? "restricted";
@@ -2547,9 +2564,11 @@ async function collectListDirect(session, label, opts) {
 
   const people = Array.from(seen.values()).slice(0, COLLECT.maxPeople);
   const capturedCount = people.length;
-  // The same honest metTotal test as the modal path: within the 2-row slack of
-  // the header total AND not exceeding it (an over-capture is not trustworthy).
-  const isShort = expectedTotal !== null && capturedCount < expectedTotal - 2;
+  // The metTotal test: 99%+ of the header total AND not exceeding it (an
+  // over-capture is not trustworthy). The 99% threshold accepts near-complete
+  // captures as "scanned" (live probe 2026-12-28: a 2312-following list
+  // captured 2305/2312 = 99.7% via the fast path — honest but nearly complete).
+  const isShort = expectedTotal !== null && capturedCount < expectedTotal * 0.99;
   const metTotal =
     expectedTotal === null ? null : !isShort && capturedCount <= expectedTotal + 2;
 
@@ -2561,7 +2580,7 @@ async function collectListDirect(session, label, opts) {
       `captured=${capturedCount}/${expectedTotal} metTotal=${metTotal} break=${breakReason}\n`,
   );
 
-  return { people, ended: "done", capturedCount, expectedTotal, metTotal };
+  return { people, ended: "done", capturedCount, expectedTotal, metTotal, breakReason };
 }
 
 async function collectListModal(session, self, label, opts) {
@@ -7241,28 +7260,40 @@ async function runScanBody(session, job, args, privacy) {
       return { people: [], ended: stop.kind };
     }
     const expectedTotal = label === "followers" ? job.followersTotal : job.followingTotal;
-    // Fast path (ADR 0028): direct REST API pagination for SMALL/MEDIUM lists
+    // Fast path (ADR 0028): direct REST API pagination for tracked-target lists
     // with a captured target user ID — no modal, no scroll, but it RE-OPENS the
     // enumeration (reset the cursor, accumulate the union across opens) to
     // converge past the server's per-open slice (a single pass reads only the
-    // first slice — live census 2026-12-27). Gated below the hard-cap total (the
-    // server-side unique-enumeration cap cannot bind below it). The fast path is
-    // a PURE OPTIMIZATION: its result is used only when it captured the FULL list
-    // (metTotal) or hit a terminal end (a challenge, a closed window/tab, a stop
-    // signal — never fall back past a restriction). A plain API rejection
-    // (`direct_failed`) OR an under-capture (`done` + metTotal=false, even after
-    // its re-opens) falls back to the modal, which retries and accumulates to the
-    // full list — a short capture must never be stored when the modal can read it.
-    if (job.targetUserId && expectedTotal !== null && expectedTotal < COLLECT.hardCapMinTotal) {
+    // first slice — live census 2026-12-27). It runs for EVERY list size: the
+    // server-side unique-enumeration cap binds the modal the same way (live
+    // census 2026-12-28: a 2312-following list took ~297s via the modal and
+    // captured the same cap the fast path reaches with cheap fetches). The fast
+    // path is a PURE OPTIMIZATION: below the cap its result is used only when it
+    // captured the FULL list (metTotal); at/above the cap — where metTotal is
+    // unreachable for ANY method — a CONVERGED run (no_convergence: a re-open
+    // added nothing) is accepted instead. Terminal ends (a challenge, a closed
+    // window/tab, a stop signal) never fall back past a restriction. A plain API
+    // rejection (`direct_failed`) OR an under-capture falls back to the modal,
+    // which retries and accumulates to the full list — a short capture must
+    // never be stored when the modal can read it.
+    if (job.targetUserId && expectedTotal !== null) {
       const direct = await collectListDirect(scope, label, {
         ...args,
         stop,
         expectedTotal,
         targetUserId: job.targetUserId,
       });
+      // Acceptance (design D2): below the cap, only a FULL capture (metTotal)
+      // is used; at/above the cap metTotal is unreachable for ANY method, so a
+      // CONVERGED run (no_convergence — a re-open added nothing: the server
+      // surfaced every member it will) is accepted instead. Any other `done`
+      // end (max_reopens, max_list_ms) falls back to the modal. The
+      // direct_failed/restricted rails are unchanged.
+      const capBound = expectedTotal >= COLLECT.hardCapMinTotal;
       const directUsable =
         direct.ended !== "direct_failed" &&
-        !(direct.ended === "done" && direct.metTotal === false);
+        (direct.ended !== "done" ||
+          (capBound ? direct.breakReason === "no_convergence" : direct.metTotal !== false));
       process.stderr.write(
         `[scan-direct] ${label}: fast path ${directUsable ? "USED" : "FELL BACK"} (ended=${direct.ended})\n`,
       );

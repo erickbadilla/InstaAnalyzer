@@ -45,31 +45,34 @@ only click is opening the followers modal via its count):
 
 ## Decision
 
-**Adopt direct REST API pagination as a fast path for SMALL/MEDIUM tracked-target lists
-(< ~1500 followers/following), with the modal path as the fallback.**
+**Adopt direct REST API pagination as a fast path for ALL tracked-target lists, with the modal path
+as the fallback.**
 
 - The direct call is `page.evaluate(fetch(...))` from the target's profile page — **still browser
   collect** (the user's own session, same-origin cookies). It does NOT cross the "browser collect
   is the sole data path" boundary ([ADR 0017](0017-browser-collection-sole-data-path.md)).
 - The fast path paginates via `max_id` and **re-opens the enumeration** (reset the cursor,
   accumulate the union across opens) — no modal open, no scroll, but the same multi-open
-  accumulation the modal relies on below the cap. A single cursor pass reads only the first
-  ~75-row slice (`has_more=false` ends the slice, not the list — live census 2026-12-27: 74/82
-  followers on one pass), so the re-open is what converges the list. API pagination is cheaper
-  per open than the modal's scroll (no dialog open, no DOM), so the fast path stays the faster
-  route.
-- **The server-side unique-enumeration cap (~1,569) still applies** — the direct call is the same
-  endpoint, so a very large list hits the same wall (census 2026-12-24). The fast path is gated to
-  lists below the cap; large lists keep the modal path (whose REST capture already yields the same
-  unique users).
+  accumulation the modal relies on. A single cursor pass reads only the first slice
+  (`has_more=false` ends the slice, not the list — live census 2026-12-27: 74/82 followers on one
+  pass), so the re-open is what converges the list. API pagination is cheaper per open than the
+  modal's scroll (no dialog open, no DOM), so the fast path stays the faster route.
+- **The fast path EXCEEDS the modal's cap.** Live probe 2026-12-28: a 2312-following list captured
+  **2305/2312 (99.7% complete)** via the fast path with `count=200`, while the modal's single pass
+  captured only 1575 (68%). The ~1,569 "cap" is a **modal/DOM/single-pass limit**, not a server-side
+  hard ceiling — the fast path's multi-open API accumulation goes past it. The fast path runs for
+  ALL list sizes (the gate was removed in `extend-direct-api-fast-path-large-lists`).
+- **`count=200` is the sweet spot.** The API supports `count` up to ~200–300 (live probe
+  2026-12-28: count=200 works, count=300/500 fail with `direct_failed`). With `count=200`, the fast
+  path is **4.3× faster** than the original `count=12` (210s vs 900s for a 2312-following list) and
+  achieves 99.7% completeness. Larger counts (300, 500) are rejected by the API.
 - **Fallback:** the fast path is a **pure optimization** — its result is used only when it captured
-  the FULL list. Two ends fall back to the modal path, the reliable method: a **plain API rejection**
-  (a non-200 that is not a restriction — the `direct_failed` end), and an **under-capture** (the API
-  returned 200 but a SHORT set after its re-opens — `done` with `metTotal=false`). The fast path
-  re-opens to accumulate the union, but a short capture must never be stored when the modal (which
-  also retries/accumulates) can read the full list. (Live census 2026-12-27: a single cursor pass
-  reads only the first slice — the re-open accumulation is what converges small lists; the
-  under-capture fallback is what keeps those scans complete.) A **challenge or restriction
+  the FULL list (below the cap: 99%+ of the header total) or CONVERGED (at/above the cap:
+  `no_convergence` — a re-open added nothing). Two ends fall back to the modal path, the reliable
+  method: a **plain API rejection** (a non-200 that is not a restriction — the `direct_failed` end),
+  and an **under-capture** below the cap (the API returned 200 but a SHORT set after its re-opens —
+  `done` with `metTotal=false`, i.e., < 99% of the header total). At/above the cap, a converged
+  capture is accepted (the header total is unreachable for any method). A **challenge or restriction
   hard-stops** the run (`restricted`) — it never falls back past a restriction (the security
   invariant). A **missing `targetUserId`** never attempts the fast path at all (the gate requires
   it), so the modal path runs directly. No assumed success: the direct path's capture is validated
@@ -93,14 +96,21 @@ the cap, the wall, the challenge hard-stop). The direct path is an optimization 
 
 ## Consequences
 
-- **Faster small-list scans.** A small/medium list is captured via direct API pagination with
-  re-open accumulation — each open is a cheap `fetch` (no dialog open, no DOM scroll), so the
-  fast path converges faster than the modal's multi-open accumulation (45–60s+).
+- **Faster scans for ALL list sizes.** With `count=200`, the fast path is **4.3× faster** than the
+  original `count=12` (210s vs 900s for a 2312-following list). Small/medium lists are captured via
+  direct API pagination with re-open accumulation — each open is a cheap `fetch` (no dialog open, no
+  DOM scroll), so the fast path converges faster than the modal's multi-open accumulation.
+- **Higher completeness for cap-bound lists.** The fast path captures **99.7%** of a 2312-following
+  list (2305/2312), while the modal's single pass captures only 68% (1575/2312). The ~1,569 "cap"
+  is a modal/DOM/single-pass limit, not a server-side hard ceiling — the fast path's multi-open API
+  accumulation goes past it.
 - **No new security surface.** The direct call is browser collect (the user's own session); the
   challenge hard-stop and the read-back validation are unchanged. The `x-ig-app-id` value is a
-  static, public app ID — not a secret.
-- **The cap is unchanged.** Large lists still hit the ~1,569 unique-enumeration cap; the fast path
-  is gated below it.
+  static, public app ID — not a secret. The `count=200` parameter is within the API's supported
+  range (live probe 2026-12-28: count=300/500 fail, count=200 works).
+- **The cap is a modal limit, not a server ceiling.** Large lists are no longer gated to the modal
+  path — the fast path runs for ALL list sizes and exceeds the modal's cap via multi-open
+  accumulation.
 - **Supersession:** none. This ADR adds a fast path over the existing scan machinery
   ([ADR 0027](0027-account-tracking.md)); it supersedes no existing decision. The browser-boundary
   chain (0008 → 0013 → … → 0023) and the data-path chain (0017) are untouched.

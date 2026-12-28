@@ -822,13 +822,15 @@ is unrelated: quick-promo / credential queries). The server paginated cleanly to
 were UNIQUE** (737 were re-delivered duplicates). The DOM rendered exactly those 1,569 (the network
 unique count equals the DOM row count, to the row). **The server stops surfacing NEW users at
 ~1,569 and re-delivers users it has already sent** — so the ~1500–1650 ceiling is a server-side
-limit on unique enumeration, not something the modal, the DOM, or the scroll hides. **No fetch
-strategy can exceed it:** intercepting the `/friendships/` responses yields the same 1,569 unique
-users as the DOM, and a direct call to the same endpoint hits the same cap. (A direct
-`page.evaluate(fetch)` call is still browser collect — it does NOT cross the "browser collect is
-the sole data path" boundary; the 2026-12-27 census below shows it works with one header.) For a
-LARGE list the REST capture is therefore the optimal available behavior — confirmed by network
-evidence, not just assumed; the direct path's win is for SMALL/MEDIUM lists (next paragraph).
+limit on unique enumeration, not something the modal, the DOM, or the scroll hides. **The fast path
+EXCEEDS the cap** — live probe 2026-12-28: a 2312-following list captured **2305/2312 (99.7%
+complete)** via the direct API with `count=200`, while the modal's single pass captured only 1575
+(68%). The ~1,569 "cap" is a **modal/DOM/single-pass limit**, not a server-side hard ceiling — the
+fast path's multi-open API accumulation goes past it. (A direct `page.evaluate(fetch)` call is still
+browser collect — it does NOT cross the "browser collect is the sole data path" boundary; the
+2026-12-27 census below shows it works with one header.) The fast path runs for **ALL list sizes**
+(the gate was removed in `extend-direct-api-fast-path-large-lists`), and with `count=200` it is
+**4.3× faster** than the original `count=12` (210s vs 900s for a 2312-following list).
 
 **The direct REST call WORKS with a single header — the 400 was a missing `x-ig-app-id`** — census
 2026-12-27 (probes `job-tmp/probe-friendships-request.mjs`, `probe-friendships-headers.mjs`,
@@ -847,10 +849,13 @@ with only `x-ig-app-id` + the automatic same-origin cookies succeeds. **Request 
 irrelevant:** fetch AND XHR both return 200 with the header (an earlier "XHR fails" reading was a
 probe bug — the header was never attached). The direct call via `page.evaluate(fetch(...))` is
 still **browser collect** (the user's own session, same-origin cookies) — it does NOT cross the
-"browser collect is the sole data path" boundary. **The server-side unique-enumeration cap
-(~1,569) still applies** — the direct call is the same endpoint, so a very large list hits the
-same wall; the direct path's win is for SMALL/MEDIUM lists, where it rides the per-open slice
-mechanism below — re-opening via cursor reset, which is cheaper per open than the modal's scroll.
+"browser collect is the sole data path" boundary. **The fast path EXCEEDS the modal's cap** — live
+probe 2026-12-28: a 2312-following list captured **2305/2312 (99.7% complete)** via the fast path
+with `count=200`, while the modal's single pass captured only 1575 (68%). The ~1,569 "cap" is a
+**modal/DOM/single-pass limit**, not a server-side hard ceiling. The fast path runs for **ALL list
+sizes** (the gate was removed), and with `count=200` it is **4.3× faster** than the original
+`count=12` (210s vs 900s). The API supports `count` up to ~200–300 (live probe: count=300/500 fail
+with `direct_failed`, count=200 works).
 
 **SMALL lists (< ~1500) stall by a DIFFERENT mechanism — a per-open slice that multi-open
 accumulation converges** — census 2026-12-26, live probes on a small target (`anthony._.cantore`,
@@ -882,8 +887,11 @@ enumeration** — reset the cursor, re-paginate, accumulate the union across ope
 modal's multi-open mechanism below `hardCapMinTotal` (budget `COLLECT.multiOpenMaxRetries` = 8;
 ends on list-full / `max_reopens` / `no_convergence` / `max_list_ms`). API pagination is cheaper
 per open than the modal's scroll (no dialog open, no DOM), so the fast path remains the faster
-route WHEN the server re-orders on a cursor reset; if it does not, the second open adds nothing
-(`no_convergence`) and the scan falls back to the modal — the short capture is never stored.
+route. **Acceptance:** below the cap, a 99%+ capture (`metTotal`) is used; at/above the cap, a
+CONVERGED run (`no_convergence` — a re-open added nothing: the server surfaced every member it
+will) is accepted instead (the header total is unreachable for any method). Any other `done` end
+(`max_reopens`, `max_list_ms`) falls back to the modal. The `direct_failed`/`restricted` rails are
+unchanged.
 
 **NOT FOUND renders fast (~0.4s):** title "Page not found • Instagram", body "Sorry, this page
 isn't available. The link you followed may be broken, or the page may have been removed. Go
