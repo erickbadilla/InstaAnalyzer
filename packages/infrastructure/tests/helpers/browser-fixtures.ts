@@ -107,9 +107,12 @@ export interface FixtureRowOptions {
    * target's TRUE `is_private` flag. The test server answers with the option's
    * value. This is the followed-private shape: NO wall text (the viewer
    * follows the target, so its lists are visible) but the account IS private.
-   * Fire-and-forget; a server that does not handle the path simply 404s it.
+   * `userId` (optional) is the target's IG user id (`user.pk`) — the direct-API
+   * fast path's key (ADR 0028); the server echoes it back so the agent captures
+   * `targetUserId`. Fire-and-forget; a server that does not handle the path
+   * simply 404s it.
    */
-  privacySignal?: { isPrivate: boolean };
+  privacySignal?: { isPrivate: boolean; userId?: string };
 }
 
 /**
@@ -372,13 +375,18 @@ export function profileFixture(
     // The profile's user-data GraphQL query (census 2026-12-25): the page
     // fetches /api/graphql carrying the target's own user object with the
     // TRUE is_private flag. The fixture server answers with the option's
-    // value; the agent matches on data.user.username === target. Fire-and-
-    // forget — a server that does not handle the path simply 404s it.
+    // value; the agent matches on data.user.username === target. The pk param
+    // (the target's user id, ADR 0028) rides the query when the option carries
+    // it — the server echoes it back so the agent captures targetUserId.
+    // Fire-and-forget — a server that does not handle the path simply 404s it.
     fetch(
       "/api/graphql?u=" +
         encodeURIComponent(SELF) +
         "&private=" +
-        (PAGE_OPTS.privacySignal.isPrivate ? "1" : "0"),
+        (PAGE_OPTS.privacySignal.isPrivate ? "1" : "0") +
+        (PAGE_OPTS.privacySignal.userId
+          ? "&pk=" + encodeURIComponent(PAGE_OPTS.privacySignal.userId)
+          : ""),
     ).catch(() => {});
   }
 </script>

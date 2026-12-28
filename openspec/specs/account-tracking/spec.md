@@ -95,6 +95,40 @@ starting a scan.
 - **WHEN** the user starts a scan without an open browser session for the owning account
 - **THEN** the browser gate prompts before the scan, and the scan never starts silently
 
+### Requirement: Direct API fast path for small and medium lists
+
+When a scan has the target's user id and a list's header total is below the platform's
+unique-enumeration cap, the scan SHALL read that list through a direct REST API fast path —
+paginating the friendships endpoint from the visible browser session, read-only and
+human-paced, re-opening to accumulate the union — instead of the list modal. The fast path is
+a pure optimization with a modal fallback, never past a restriction; its capture SHALL be
+validated against the header total.
+
+#### Scenario: Small list captured via the fast path
+
+- **WHEN** a scan has the target's user id and a list's header total is below the cap
+- **THEN** the list is read through the direct API fast path (re-open accumulation, no
+  modal open) and validated against the header total
+
+#### Scenario: Direct API rejection falls back to the modal
+
+- **WHEN** the direct API rejects the call with a plain non-200 (not a challenge)
+- **THEN** the scan falls back to the modal path and captures the list the usual way
+
+#### Scenario: An under-capturing fast path falls back to the modal
+
+- **WHEN** the direct API returns 200 but a set short of the header total (the fast path's
+  capture falls short even after its re-opens — the live REST API can return fewer users than
+  the modal's GraphQL for some targets)
+- **THEN** the scan falls back to the modal path and captures the full list — the short
+  capture is never stored
+
+#### Scenario: A challenge never falls back
+
+- **WHEN** the direct API path encounters a challenge or restriction
+- **THEN** the run hard-stops (the modal path is NOT attempted) — the user resolves it in
+  the visible window and re-scans explicitly
+
 ### Requirement: Full-list snapshot when scannable
 
 When a target's lists are scannable, a completed scan SHALL store an immutable snapshot

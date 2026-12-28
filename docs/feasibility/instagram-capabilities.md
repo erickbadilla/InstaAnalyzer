@@ -824,9 +824,33 @@ unique count equals the DOM row count, to the row). **The server stops surfacing
 ~1,569 and re-delivers users it has already sent** — so the ~1500–1650 ceiling is a server-side
 limit on unique enumeration, not something the modal, the DOM, or the scroll hides. **No fetch
 strategy can exceed it:** intercepting the `/friendships/` responses yields the same 1,569 unique
-users as the DOM, and calling the endpoint directly hits the same wall (and would cross the
-"browser collect is the sole data path" boundary for zero gain). The partial-capture approach is
-therefore the optimal available behavior — confirmed by network evidence, not just assumed.
+users as the DOM, and a direct call to the same endpoint hits the same cap. (A direct
+`page.evaluate(fetch)` call is still browser collect — it does NOT cross the "browser collect is
+the sole data path" boundary; the 2026-12-27 census below shows it works with one header.) For a
+LARGE list the REST capture is therefore the optimal available behavior — confirmed by network
+evidence, not just assumed; the direct path's win is for SMALL/MEDIUM lists (next paragraph).
+
+**The direct REST call WORKS with a single header — the 400 was a missing `x-ig-app-id`** — census
+2026-12-27 (probes `job-tmp/probe-friendships-request.mjs`, `probe-friendships-headers.mjs`,
+`probe-friendships-xhr.mjs`, gitignored; the viewer's OWN profile, visible session, read-only —
+the only click is opening the followers modal via its count). The list modal paginates over
+`GET /api/v1/friendships/{userId}/{label}/?count=12&search_surface=follow_list_page` (first page),
+then `?count=12&max_id=<cursor>&search_surface=follow_list_page` — each response
+`{users[~12], has_more, next_max_id}` (resource type `xhr`; the modal also fires
+`POST /api/v1/friendships/show_many/` per page for follow-state metadata, which enumeration does
+not need). A direct `fetch()` to the same URL returned **400 `{"message":"useragent mismatch"}`**
+until it carried **`x-ig-app-id: 936619743392459`** (Instagram's static web app ID) — with that
+ONE header the call returns **200** and paginates cleanly via `max_id` (page 2 → 200, 12 users).
+**NOT required:** the CSRF token (`x-csrftoken`), `x-requested-with`, `__a=1`, or the per-session
+claims (`x-ig-www-claim`, `x-asbd-id`, `x-web-session-id`) — the modal sends them, but a bare call
+with only `x-ig-app-id` + the automatic same-origin cookies succeeds. **Request type is
+irrelevant:** fetch AND XHR both return 200 with the header (an earlier "XHR fails" reading was a
+probe bug — the header was never attached). The direct call via `page.evaluate(fetch(...))` is
+still **browser collect** (the user's own session, same-origin cookies) — it does NOT cross the
+"browser collect is the sole data path" boundary. **The server-side unique-enumeration cap
+(~1,569) still applies** — the direct call is the same endpoint, so a very large list hits the
+same wall; the direct path's win is for SMALL/MEDIUM lists, where it rides the per-open slice
+mechanism below — re-opening via cursor reset, which is cheaper per open than the modal's scroll.
 
 **SMALL lists (< ~1500) stall by a DIFFERENT mechanism — a per-open slice that multi-open
 accumulation converges** — census 2026-12-26, live probes on a small target (`anthony._.cantore`,
@@ -847,6 +871,19 @@ check) or the union is fully loaded. A small list finishes definitively when
 its union maxes one below the header total; the scan path passes `self: null` (the viewer is not
 excluded). A fully-loaded small list reports a definitive `scanned` capture (reason `null`) — the
 movement basis the dashboard needs — instead of an honest-but-useless `partial`.
+
+**The direct API's single cursor pass reads only the FIRST slice — the fast path must re-open** —
+census 2026-12-27 (live scan of `anthony._.cantore`, 82 followers / 97 following, read-only). The
+direct `max_id` pagination stopped at `has_more=false` after **74/82 followers** and **82/97
+following** — `has_more=false` ends the current ~75-row SLICE, not the whole list, because the
+server re-orders the list per open (the mechanism above). The modal converges only by RE-OPENING
+(followers 74 → 81 → 81; following 85 → 93 → 95 → 95). The fast path therefore **re-opens the
+enumeration** — reset the cursor, re-paginate, accumulate the union across opens — mirroring the
+modal's multi-open mechanism below `hardCapMinTotal` (budget `COLLECT.multiOpenMaxRetries` = 8;
+ends on list-full / `max_reopens` / `no_convergence` / `max_list_ms`). API pagination is cheaper
+per open than the modal's scroll (no dialog open, no DOM), so the fast path remains the faster
+route WHEN the server re-orders on a cursor reset; if it does not, the second open adds nothing
+(`no_convergence`) and the scan falls back to the modal — the short capture is never stored.
 
 **NOT FOUND renders fast (~0.4s):** title "Page not found • Instagram", body "Sorry, this page
 isn't available. The link you followed may be broken, or the page may have been removed. Go

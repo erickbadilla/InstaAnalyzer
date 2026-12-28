@@ -44,6 +44,10 @@ export default tseslint.config(
         location: "readonly",
         window: "readonly",
         getComputedStyle: "readonly",
+        // `fetch` appears inside the agent's page functions (the direct-API
+        // fast path's in-page fetch — ADR 0028), which Playwright serializes
+        // into the browser; it never executes in the Node process.
+        fetch: "readonly",
       },
     },
   },

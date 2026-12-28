@@ -61,6 +61,16 @@ if (chromiumInstalled) {
     // Counts the FOLLOWERS modal opens the slice-target fixture fires — reset
     // per test that asserts opens (the multi-open accumulation re-opens it).
     let followersModalOpens = 0;
+    // The direct-API fast path (ADR 0028): the fixture server serves
+    // `/api/v1/friendships/{userId}/{label}/` from this map (keyed by the
+    // target's user id). A test that leaves it empty gets a 400 "useragent
+    // mismatch" (the live shape when the app-id header is missing) — the scan
+    // then falls back to the modal path.
+    let friendshipsData: Record<string, { followers: string[]; following: string[] }> = {};
+    // Counts the direct-API page fetches the fast path made — reset per test
+    // that asserts it (a fast-path test expects > 0; a fallback test expects
+    // the modal to carry the capture instead).
+    let friendshipsHits = 0;
 
     beforeAll(async () => {
       root = await mkdtemp(join(tmpdir(), "igpm-tracking-test-"));
@@ -197,8 +207,53 @@ if (chromiumInstalled) {
           }
           const u = params.get("u") ?? "";
           const isPrivate = params.get("private") === "1";
+          // The target's user id (ADR 0028): echo it back as `pk` so the agent
+          // captures `targetUserId` and the direct-API fast path can key the
+          // friendships endpoint. Absent when the fixture did not carry one.
+          const pk = params.get("pk");
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ data: { user: { username: u, is_private: isPrivate } } }));
+          res.end(
+            JSON.stringify({
+              data: { user: { username: u, is_private: isPrivate, ...(pk ? { pk } : {}) } },
+            }),
+          );
+          return;
+        }
+        // The direct-API fast path (ADR 0028): `/api/v1/friendships/{userId}/
+        // {label}/` paginated by a NUMERIC `max_id` cursor (the index into the
+        // list). An unknown userId answers 400 {"message":"useragent mismatch"}
+        // — the live shape when the x-ig-app-id header is missing — so a test
+        // that leaves `friendshipsData` empty exercises the modal fallback.
+        const friendshipsMatch = pathname.match(/^\/api\/v1\/friendships\/([^/]+)\/([^/]+)\/$/);
+        if (friendshipsMatch) {
+          friendshipsHits += 1;
+          const userId = decodeURIComponent(friendshipsMatch[1] ?? "");
+          const label = decodeURIComponent(friendshipsMatch[2] ?? "");
+          const data = friendshipsData[userId];
+          if (!data) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ message: "useragent mismatch" }));
+            return;
+          }
+          const list = label === "followers" ? data.followers : data.following;
+          const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+          const count = Math.max(1, Number(params.get("count")) || 12);
+          const cursorRaw = params.get("max_id");
+          const cursor = cursorRaw === null || cursorRaw === "" ? 0 : Number(cursorRaw);
+          const start = Number.isFinite(cursor) ? cursor : 0;
+          const users = list.slice(start, start + count).map((username) => ({
+            username,
+            full_name: null,
+          }));
+          const hasMore = start + count < list.length;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              users,
+              has_more: hasMore,
+              next_max_id: hasMore ? String(start + count) : null,
+            }),
+          );
           return;
         }
         const name = decodeURIComponent(pathname.replace(/^\/+|\/+$/g, "")).toLowerCase();
@@ -474,6 +529,152 @@ if (chromiumInstalled) {
       // All 12 captured — the GraphQL pages filled the rows the virtualized DOM
       // (window of 3) never rendered.
       expect(result!.followers!.people.length).toBe(12);
+    }, 60_000);
+
+    test("a small target's lists capture via the direct-API fast path (no modal)", async () => {
+      // The direct REST API fast path (ADR 0028): a SMALL/MEDIUM list with a
+      // captured target user id paginates `/api/v1/friendships/` directly — no
+      // modal open, no scroll (the fast path re-opens via cursor reset only if a
+      // pass under-captures; this fixture is fully served in one open).
+      // The fixture server serves the lists from `friendshipsData` (keyed by the
+      // target's id); the scan must capture them WITHOUT opening either modal
+      // (the open counters stay 0) and WITHOUT the modal's retry machinery.
+      const followers = Array.from({ length: 30 }, (_, i) => `fast${i + 1}`);
+      const following = ["fast.following.one", "fast.following.two"];
+      friendshipsData = { "12345": { followers, following } };
+      friendshipsHits = 0;
+      followersModalOpens = 0;
+      followingModalOpens = 0;
+      profilePages.fasttarget = profileFixture(
+        "fasttarget",
+        { followers, following },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "12345" },
+        },
+      );
+
+      await session.launch("acc-fast");
+      const started = await session.scanProfile("acc-fast", "fasttarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-fast");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success — both lists reached their totals
+      expect(status.followersTotal).toBe(30);
+      expect(status.followingTotal).toBe(2);
+
+      const result = await session.scanProfileResult("acc-fast");
+      expect(result).not.toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.length).toBe(30);
+      expect(result!.following!.people.length).toBe(2);
+
+      // The fast path ran: the direct-API endpoint was hit (paginated), and the
+      // modals were NEVER opened — no scroll, no modal re-open.
+      expect(friendshipsHits).toBeGreaterThan(0);
+      expect(followersModalOpens).toBe(0);
+      expect(followingModalOpens).toBe(0);
+    }, 60_000);
+
+    test("a direct-API rejection falls back to the modal path", async () => {
+      // The fallback (ADR 0028): when the direct API rejects the call with a
+      // plain non-200 (here the fixture server answers 400 "useragent mismatch"
+      // because `friendshipsData` has no entry for the target's id — the live
+      // shape when the x-ig-app-id header is missing), the scan falls back to
+      // the modal path and captures the lists the usual way. The direct endpoint
+      // IS attempted (friendshipsHits > 0) but the capture comes from the modals
+      // (the open counters rise). A challenge/closed/stop end would NOT fall
+      // back — only `direct_failed` does.
+      friendshipsData = {}; // no entry → 400 → direct_failed → modal fallback
+      friendshipsHits = 0;
+      followersModalOpens = 0;
+      followingModalOpens = 0;
+      profilePages.fallbacktarget = profileFixture(
+        "fallbacktarget",
+        { followers: ["fb.one", "fb.two", "fb.three"], following: ["fb.following.one"] },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "99999" },
+        },
+      );
+
+      await session.launch("acc-fallback");
+      const started = await session.scanProfile("acc-fallback", "fallbacktarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-fallback");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success via the modal fallback
+
+      const result = await session.scanProfileResult("acc-fallback");
+      expect(result).not.toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      expect(result!.followers!.people.length).toBe(3);
+      expect(result!.following!.people.length).toBe(1);
+
+      // The direct API was attempted (and rejected), but the modals carried the
+      // capture: both list modals opened.
+      expect(friendshipsHits).toBeGreaterThan(0);
+      expect(followersModalOpens).toBeGreaterThan(0);
+      expect(followingModalOpens).toBeGreaterThan(0);
+    }, 60_000);
+
+    test("an under-capturing direct-API fast path falls back to the modal", async () => {
+      // The regression (live census 2026-12-27): the direct REST API returned a
+      // SHORT set for some targets where the modal's GraphQL read the full list.
+      // The fast path is ONE sequential pass with no retry, so a short capture
+      // (metTotal=false) must NEVER be stored — the scan falls back to the modal,
+      // which retries/accumulates to the full list. Here the API serves 6 of 12
+      // followers and 3 of 6 following; the fast path under-captures both, falls
+      // back, and the result is the MODAL's full capture (12/6), not the short
+      // one (6/3). Both list modals opened.
+      const modalFollowers = Array.from({ length: 12 }, (_, i) => `under${i + 1}`);
+      const modalFollowing = Array.from({ length: 6 }, (_, i) => `under.following${i + 1}`);
+      friendshipsData = {
+        "12345": {
+          followers: modalFollowers.slice(0, 6), // short: 6 of 12
+          following: modalFollowing.slice(0, 3), // short: 3 of 6
+        },
+      };
+      friendshipsHits = 0;
+      followersModalOpens = 0;
+      followingModalOpens = 0;
+      profilePages.undertarget = profileFixture(
+        "undertarget",
+        { followers: modalFollowers, following: modalFollowing },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "12345" },
+        },
+      );
+
+      await session.launch("acc-under");
+      const started = await session.scanProfile("acc-under", "undertarget");
+      expect(started.state).toBe("running");
+
+      const status = await pollScan(session, "acc-under");
+      expect(status.state).toBe("done");
+      expect(status.reason).toBeNull(); // full success via the modal fallback
+
+      const result = await session.scanProfileResult("acc-under");
+      expect(result).not.toBeNull();
+      expect(result!.followersCaptured).toBe(true);
+      expect(result!.followingCaptured).toBe(true);
+      // The MODAL's full capture, not the fast path's short one.
+      expect(result!.followers!.people.length).toBe(12);
+      expect(result!.following!.people.length).toBe(6);
+
+      // The fast path was attempted (and under-captured), but the modals carried
+      // the capture: both list modals opened.
+      expect(friendshipsHits).toBeGreaterThan(0);
+      expect(followersModalOpens).toBeGreaterThan(0);
+      expect(followingModalOpens).toBeGreaterThan(0);
     }, 60_000);
 
 

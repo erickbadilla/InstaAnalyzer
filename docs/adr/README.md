@@ -33,6 +33,7 @@
 | [0025](0025-silent-dm-reading.md) | Experimental silent DM reading via request interception (block the "Seen" read-receipt mutations; capture messages from the GraphQL response; read-only inbox discovery) | accepted (2026-12-18; Phase 0 probe gate passed the same day — feasibility §5.9; extends 0024's request-interception carve-out to dm-reading) |
 | [0026](0026-remote-access-tailscale-serve.md) | Remote access via `tailscale serve` — the loopback binding contract survives (the app never binds a non-loopback interface; `tailscaled` does the exposure) | accepted (2026-12-20; amends the loopback-only posture — spec §19 / security review §1; opt-in, off by default; extends the threat model to the user's tailnet) |
 | [0027](0027-account-tracking.md) | Third-party account tracking — orthogonal tables, a dedicated `scanProfile` job, and an honest capture contract | accepted (2026-12-23; probe-verified the same day — feasibility §5.10; read-only addition over the supervised browser boundary, no worklist bridge) |
+| [0028](0028-direct-api-pagination-fast-path.md) | Direct REST API pagination for tracked-target list scans — a fast path gated by `x-ig-app-id` | accepted (2026-12-27; investigation probe-verified the same day — feasibility §5.10; a fast path over ADR 0027's scan machinery, modal fallback retained; browser-collect boundary 0017 untouched) |
 
 Supersession chain for the browser boundary: 0008 (never automated) → 0013
 (supervised runs: unfollow, remove-follower, story exclusion) → 0014 (story

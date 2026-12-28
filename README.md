@@ -215,7 +215,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1166 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1174 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
@@ -262,14 +262,14 @@ packages/shared    Ids and time helpers
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 27 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 28 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
   operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
   the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
   license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023),
   experimental silent story viewing (ADR 0024), experimental silent DM reading (ADR 0025),
-  opt-in remote access via `tailscale serve` (ADR 0026), and third-party account tracking
-  (ADR 0027).
+  opt-in remote access via `tailscale serve` (ADR 0026), third-party account tracking
+  (ADR 0027), and its direct-API pagination fast path (ADR 0028).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

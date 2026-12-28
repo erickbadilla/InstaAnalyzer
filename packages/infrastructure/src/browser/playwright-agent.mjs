@@ -558,6 +558,31 @@
  *    during this probe (no restriction occurred) — its detection stays a
  *    bounded-poll text fallback with the honest `rate_limited` reason; an
  *    unrecognized wall reports `incomplete`, never a fabricated success.
+ *  - The list modal's pagination endpoint can be called DIRECTLY (census
+ *    2026-12-27, probes job-tmp/probe-friendships-*.mjs, the viewer's own
+ *    profile, read-only): the modal paginates over `GET
+ *    /api/v1/friendships/{userId}/{label}/?count=12&search_surface=follow_list_page`
+ *    (then `&max_id=<cursor>`), each response `{users[~12], has_more,
+ *    next_max_id}`. A direct `fetch()` to the same URL returned 400
+ *    `{"message":"useragent mismatch"}` until it carried `x-ig-app-id:
+ *    936619743392459` (Instagram's static web app ID) — with that ONE header
+ *    it returns 200 and paginates cleanly via `max_id`. NOT required: the CSRF
+ *    token, `x-requested-with`, `__a=1`, or the per-session claims
+ *    (`x-ig-www-claim`/`x-asbd-id`/`x-web-session-id`); fetch AND XHR both
+ *    work (an earlier "XHR fails" reading was a probe bug — the header was
+ *    never attached). A `page.evaluate(fetch(...))` call is still browser
+ *    collect (the user's own session, same-origin cookies). The server-side
+ *    unique-enumeration cap (~1,569) still applies (same endpoint) — the
+ *    direct path's win is for SMALL/MEDIUM lists. Live-test follow-up
+ *    (2026-12-27): a single cursor pass reads only the FIRST server-side slice —
+ *    `has_more=false` ends the slice, not the list (74/82 followers, 82/97
+ *    following on a live scan) — because the server re-orders the list per open.
+ *    The fast path therefore RE-OPENS the enumeration (reset the cursor,
+ *    re-paginate, accumulate the union across opens), the same multi-open
+ *    accumulation the modal uses below `hardCapMinTotal`, but cheaper per open
+ *    (no dialog open, no DOM scroll). An open that adds nothing ends it
+ *    (`no_convergence`) and the scan falls back to the modal; an under-capture
+ *    after re-opens also falls back (ADR 0028).
  */
 
 /*
@@ -719,6 +744,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 const HOME_URL = "https://www.instagram.com/";
 const PROFILE_BASE = "https://www.instagram.com/";
+/**
+ * Instagram's static WEB app id — the `x-ig-app-id` header the web client sends
+ * on every private-API request. The `/api/v1/friendships/` list endpoint
+ * rejects a request without it with 400 `{"message":"useragent mismatch"}`
+ * (census 2026-12-27, ADR 0028): the server cannot identify the calling app.
+ * This is a public, stable constant (it rides every instagram.com XHR) — NOT a
+ * secret and NOT session-specific. The direct-API fast path sends it; the modal
+ * path's own requests carry it automatically.
+ */
+const IG_WEB_APP_ID = "936619743392459";
 /** The account's "Hide story from" settings page (the hideStory action target). */
 const HIDE_STORY_URL = "https://www.instagram.com/accounts/hide_story_and_live_from/";
 /** The account's "Close Friends" settings page (the closeFriends action target; ADR 0015). */
@@ -2315,6 +2350,220 @@ function extractListUsersFromJson(json) {
   return { usernames };
 }
 
+/**
+ * In-page: fetch ONE page of the friendships list — the direct-API fast path's
+ * only browser interaction (ADR 0028). Returns `{ status, users, has_more,
+ * next_max_id }`, or `null` on a network/evaluate error. Only the username +
+ * full_name ride back — a signed `profile_pic_url` must NEVER ride a row
+ * (security §13), so the avatar stays with the modal path's DOM capture / the
+ * avatar cache.
+ */
+const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
+  try {
+    const res = await fetch(url, { headers });
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return { status: res.status, users: [], has_more: null, next_max_id: null };
+    }
+    const users = Array.isArray(json && json.users)
+      ? json.users
+          .filter((u) => u && typeof u.username === "string" && u.username !== "")
+          .map((u) => ({
+            username: u.username,
+            full_name: typeof u.full_name === "string" && u.full_name !== "" ? u.full_name : null,
+          }))
+      : [];
+    return {
+      status: res.status,
+      users,
+      has_more: typeof json.has_more === "boolean" ? json.has_more : null,
+      next_max_id: json && json.next_max_id != null ? String(json.next_max_id) : null,
+    };
+  } catch {
+    return null; // network / evaluate error
+  }
+};
+
+/**
+ * Direct REST API pagination — the fast path for SMALL/MEDIUM tracked-target
+ * lists (ADR 0028). Paginates `/api/v1/friendships/{userId}/{label}/` via
+ * `page.evaluate(fetch(...))` carrying the `x-ig-app-id` header (census
+ * 2026-12-27: the 400 "useragent mismatch" was the MISSING header — not the
+ * request type; fetch and XHR both work). No modal open, no scroll — but it
+ * re-opens the enumeration (reset the cursor) to accumulate the union across
+ * the server's per-open slices, mirroring `collectListModal`'s multi-open
+ * mechanism below `hardCapMinTotal`: a single pass stops at the first ~75-row
+ * slice (has_more=false), while the union across opens converges to the full
+ * list (live census 2026-12-27: one pass captured 74/82; the modal's re-opens
+ * reached 81). Verified 2026-12-27 (probe-friendships-pagination.mjs): direct
+ * max_id pagination reaches the full list when it paginates cleanly (211/211).
+ *
+ * The caller gates it to lists below `COLLECT.hardCapMinTotal` (the server-side
+ * unique-enumeration cap cannot bind below it) with a captured `targetUserId`.
+ * Returns the SAME shape as `collectListModal`. On a non-200 / network failure
+ * it returns `ended: "direct_failed"` so the caller falls back to the modal; a
+ * challenge hard-stops (`ended: "restricted"` — never auto-retry, never fall
+ * back past a restriction). No assumed success: the capture is validated
+ * against the header total exactly as the modal path's is.
+ */
+async function collectListDirect(session, label, opts) {
+  const expectedTotal = opts.expectedTotal ?? null;
+  const targetUserId = opts.targetUserId;
+  const stop = opts.stop ?? null;
+  // The same base-URL override the modal path's navigation uses (the fixture
+  // tests serve from a loopback server; production uses PROFILE_BASE).
+  const base = opts.profileBaseUrl || PROFILE_BASE;
+  const seen = new Map(); // username -> person (the union across pages)
+  const headers = { "x-ig-app-id": IG_WEB_APP_ID };
+  const delay = () =>
+    sleep(
+      (opts.delayMinMs ?? COLLECT.delayMinMs) +
+        Math.random() *
+          ((opts.delayMaxMs ?? COLLECT.delayMaxMs) - (opts.delayMinMs ?? COLLECT.delayMinMs)),
+    );
+
+  // A challenge before we start: hard stop (the security invariant — never
+  // auto-retry, never fall back past a restriction).
+  const snapshot = await describe(session);
+  if (snapshot.looksRestricted) {
+    if (stop) stop.kind = stop.kind ?? "restricted";
+    return { people: [], ended: "restricted" };
+  }
+
+  // A page cap generous enough for any list below the hard-cap total (the API
+  // delivers ~12 users/page; /5 is a conservative floor) + slack. The
+  // has_more=false and no-growth breaks are the real ends; this is a backstop.
+  const maxPages = Math.ceil((expectedTotal ?? COLLECT.hardCapMinTotal) / 5) + 50;
+  // The re-open budget (the slice mechanism, `COLLECT.hardCapMinTotal`): the
+  // server re-orders the list per open, so each open yields a DIFFERENT ~75-row
+  // slice and the union across opens converges to the full list — the same
+  // mechanism `collectListModal` relies on below the hard-cap total. An open
+  // that adds NOTHING ends the accumulation (the server has surfaced every
+  // member it will). Live census 2026-12-27: a single pass stopped at the first
+  // slice (74/82, has_more=false) while the modal's re-opens reached 81.
+  const maxReopens = COLLECT.multiOpenMaxRetries;
+  const started = Date.now();
+  let pagesFetched = 0;
+  let reopens = 0;
+  let breakReason = "max_pages";
+
+  for (;;) {
+    let cursor = null;
+    let noGrowth = 0;
+    const sizeBeforeOpen = seen.size;
+
+    for (let i = 0; i < maxPages; i += 1) {
+      pagesFetched += 1;
+      // The other tab saw a platform-level end (challenge, login redirect, closed
+      // window): stop promptly — a stopped list is never imported.
+      if (stop && stop.kind) return { people: [], ended: stop.kind };
+      if (session.page.isClosed()) {
+        if (stop && session.context.isClosed()) stop.kind = stop.kind ?? "closed";
+        return { people: [], ended: session.context.isClosed() ? "closed" : "tab" };
+      }
+
+      const url = new URL(`${base}api/v1/friendships/${targetUserId}/${label}/`);
+      url.searchParams.set("count", "12");
+      url.searchParams.set("search_surface", "follow_list_page");
+      if (cursor) url.searchParams.set("max_id", cursor);
+
+      const result = await session.page
+        .evaluate(FETCH_FRIENDSHIPS_PAGE, { url: url.toString(), headers })
+        .catch(() => null);
+      if (!result) return { people: [], ended: "direct_failed" }; // network/evaluate error
+
+      if (result.status !== 200) {
+        // A non-200: if the page is now restricted, that is a challenge — hard
+        // stop. Otherwise the API rejected the call — fall back to the modal.
+        const now = await describe(session);
+        if (now.looksRestricted) {
+          if (stop) stop.kind = stop.kind ?? "restricted";
+          return { people: [], ended: "restricted" };
+        }
+        return { people: [], ended: "direct_failed" };
+      }
+
+      let newCount = 0;
+      for (const u of result.users) {
+        if (!seen.has(u.username)) {
+          seen.set(u.username, {
+            username: u.username,
+            displayName: u.full_name,
+            following: null,
+            avatarUrl: null, // the signed profile_pic_url never rides a row (§13)
+          });
+          newCount += 1;
+        }
+      }
+      noGrowth = newCount === 0 ? noGrowth + 1 : 0;
+
+      // Finish line: the header total is reached.
+      if (expectedTotal !== null && seen.size >= expectedTotal) {
+        breakReason = "met_total";
+        break;
+      }
+      // Clean end: the server says the list is exhausted.
+      if (result.has_more === false) {
+        breakReason = "has_more_false";
+        break;
+      }
+      // The server-side unique-enumeration cap: no NEW users for several pages.
+      if (noGrowth >= 6) {
+        breakReason = "no_growth";
+        break;
+      }
+      if (!result.next_max_id) {
+        breakReason = "no_cursor";
+        break;
+      }
+      cursor = result.next_max_id;
+
+      await delay(); // human-ish pace between page fetches
+    }
+
+    // The re-open decision (the slice mechanism): the current open ended (a
+    // break above). Re-open ONLY while the list is still short AND this open
+    // added new members — an open that adds nothing means the server has
+    // surfaced every member it will, so stop (the hard-cap check).
+    if (expectedTotal !== null && seen.size >= expectedTotal) break; // list is full
+    if (reopens >= maxReopens) {
+      breakReason = "max_reopens";
+      break;
+    }
+    if (seen.size === sizeBeforeOpen) {
+      breakReason = "no_convergence";
+      break;
+    }
+    if (Date.now() - started > COLLECT.maxListMs) {
+      breakReason = "max_list_ms";
+      break;
+    }
+    reopens += 1;
+    // Otherwise: re-open — reset the cursor and paginate for a DIFFERENT slice.
+  }
+
+  const people = Array.from(seen.values()).slice(0, COLLECT.maxPeople);
+  const capturedCount = people.length;
+  // The same honest metTotal test as the modal path: within the 2-row slack of
+  // the header total AND not exceeding it (an over-capture is not trustworthy).
+  const isShort = expectedTotal !== null && capturedCount < expectedTotal - 2;
+  const metTotal =
+    expectedTotal === null ? null : !isShort && capturedCount <= expectedTotal + 2;
+
+  // Diagnostic (ADR 0028): why the fast path stopped — counts and the break
+  // reason only, never usernames/identities (security §13). The agent's stderr
+  // goes to the terminal that spawned it.
+  process.stderr.write(
+    `[scan-direct] ${label}: opens=${reopens + 1} pages=${pagesFetched} ` +
+      `captured=${capturedCount}/${expectedTotal} metTotal=${metTotal} break=${breakReason}\n`,
+  );
+
+  return { people, ended: "done", capturedCount, expectedTotal, metTotal };
+}
+
 async function collectListModal(session, self, label, opts) {
   const started = Date.now();
   const expectedTotal = opts.expectedTotal ?? null;
@@ -2585,10 +2834,15 @@ async function collectListModal(session, self, label, opts) {
   let people = [];
   const stopSignal = opts.stop ?? null;
 
-  // NOTE: Direct REST API pagination was attempted but returns 400 errors
-  // (Instagram likely checks request type or additional headers). The modal
-  // path below is the reliable method, though slower for large lists.
-  // Future work: investigate the exact headers/parameters the modal uses.
+  // NOTE: Direct REST API pagination is VIABLE (census 2026-12-27 — see the
+  // file header + docs/feasibility §5.10): the modal's endpoint
+  // `/api/v1/friendships/{userId}/{label}/` returns 200 to a direct
+  // `page.evaluate(fetch(...))` carrying `x-ig-app-id: 936619743392459` (the
+  // 400 "useragent mismatch" was the MISSING header — not the request type;
+  // fetch and XHR both work). It paginates via `max_id`. The modal path below
+  // remains the current method; the direct path is the fast path for
+  // SMALL/MEDIUM lists (re-opens via cursor reset to accumulate the union —
+  // no modal open, no scroll).
 
   // Scan diagnostics (secret-free: counts + geometry only, never row contents).
   // `IGPM_SCAN_DIAG=1` enables the per-iteration trace; the per-pass summary is
@@ -6987,11 +7241,42 @@ async function runScanBody(session, job, args, privacy) {
       return { people: [], ended: stop.kind };
     }
     const expectedTotal = label === "followers" ? job.followersTotal : job.followingTotal;
+    // Fast path (ADR 0028): direct REST API pagination for SMALL/MEDIUM lists
+    // with a captured target user ID — no modal, no scroll, but it RE-OPENS the
+    // enumeration (reset the cursor, accumulate the union across opens) to
+    // converge past the server's per-open slice (a single pass reads only the
+    // first slice — live census 2026-12-27). Gated below the hard-cap total (the
+    // server-side unique-enumeration cap cannot bind below it). The fast path is
+    // a PURE OPTIMIZATION: its result is used only when it captured the FULL list
+    // (metTotal) or hit a terminal end (a challenge, a closed window/tab, a stop
+    // signal — never fall back past a restriction). A plain API rejection
+    // (`direct_failed`) OR an under-capture (`done` + metTotal=false, even after
+    // its re-opens) falls back to the modal, which retries and accumulates to the
+    // full list — a short capture must never be stored when the modal can read it.
+    if (job.targetUserId && expectedTotal !== null && expectedTotal < COLLECT.hardCapMinTotal) {
+      const direct = await collectListDirect(scope, label, {
+        ...args,
+        stop,
+        expectedTotal,
+        targetUserId: job.targetUserId,
+      });
+      const directUsable =
+        direct.ended !== "direct_failed" &&
+        !(direct.ended === "done" && direct.metTotal === false);
+      process.stderr.write(
+        `[scan-direct] ${label}: fast path ${directUsable ? "USED" : "FELL BACK"} (ended=${direct.ended})\n`,
+      );
+      if (directUsable) return direct;
+    } else {
+      process.stderr.write(
+        `[scan-direct] ${label}: fast path SKIPPED (targetUserId=${job.targetUserId ?? "null"} expectedTotal=${expectedTotal})\n`,
+      );
+    }
     // `resumeTest`: the scan's capped lists are stored as an honest `partial`,
     // so the cheap resume-test may skip the wasted re-scroll retry (see
     // `collectListModal`). The own-account collect path does NOT set it.
     // `targetUserId`: the target's IG user ID for the direct REST API path
-    // (one pass, no re-opens). Null if the GraphQL signal timed out.
+    // (re-opens via cursor reset). Null if the GraphQL signal timed out.
     return await collectListModal(scope, null, label, {
       ...args,
       stop,
