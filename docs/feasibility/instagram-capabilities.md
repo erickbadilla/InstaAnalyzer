@@ -915,6 +915,25 @@ Detected by the body text, not the HTTP status.
 restriction occurred) — its detection stays a bounded-poll text fallback with the honest
 `rate_limited` reason; an unrecognized wall reports `incomplete`, never a fabricated success.
 
+**The fast path is extended to OWN-ACCOUNT collect** — amendment 2026-12-29 (ADR 0028, change
+`collect-direct-rest-fast-path`). The direct REST fast path previously ran only for third-party
+tracked-target scans; own-account collect read the viewer's followers/following through the list
+modal. The collect job now captures the viewer's IG user ID from the profile's user-data GraphQL
+privacy signal (the same `captureProfilePrivacy` listener the scan installs before the own-profile
+navigation — here the matched `data.user` is the VIEWER's own account, so the signal is the viewer's
+own `user.pk`) and paginates `/api/v1/friendships/{userId}/{label}/` directly. The direct path is the
+PRIMARY read for the viewer's own lists; the modal is the fallback. Two collect-specific additions:
+**(1) avatar carry** — `carryAvatars: true` makes the API's `profile_pic_url` ride each row as
+`avatarUrl` for the avatar-cache download at capture time (the signed URL is replaced by the local
+cache key before it crosses the boundary — never persisted, never logged); tracking leaves the option
+unset, so tracking rows carry no `avatarUrl` (unchanged). **(2) self-exclusion** — the API list
+carries the viewer too, so collect drops `job.self` from the result and updates `capturedCount` (the
+modal path excludes the viewer internally; the fast path must match to keep the finish-line check
+honest). Acceptance mirrors tracking (98% `metTotal` OR converged; `direct_failed` → modal fallback;
+`restricted` → hard stop, never fall back past a restriction). A missing viewer user ID
+(privacy-signal timeout) skips the fast path and runs the modal. The blocked-accounts channel is out
+of scope — no REST endpoint exists for it (§5.7); its DOM read stays.
+
 ---
 
 ## 6. Platform automation restrictions (Q5)

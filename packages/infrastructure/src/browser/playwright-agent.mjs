@@ -606,6 +606,17 @@
  *    total is unreachable for any method). Any other `done` end (`max_reopens`,
  *    `max_list_ms`) falls back to the modal. The `direct_failed`/`restricted` rails
  *    are unchanged (ADR 0028).
+ *  - **Amendment 2026-12-29 (ADR 0028): the fast path is extended to OWN-ACCOUNT
+ *    collect** — it is now the PRIMARY read for the viewer's own followers /
+ *    following lists, not just tracked-target scans. The collect job captures the
+ *    viewer's IG user ID from the profile's user-data GraphQL privacy signal
+ *    (design D2), then paginates the same endpoint with `carryAvatars: true` (the
+ *    API's `profile_pic_url` rides the row for the avatar-cache download at capture
+ *    time — design D1). Acceptance mirrors tracking (98% `metTotal` OR converged;
+ *    `direct_failed` → modal fallback; `restricted` → hard stop). The API list
+ *    carries the viewer too, so collect drops `job.self` from the result
+ *    (self-exclusion, design D4) — the stored rows match the modal path's. A missing
+ *    user ID (signal timeout) skips the fast path and runs the modal (same rails).
  */
 
 /*
@@ -2377,11 +2388,14 @@ function extractListUsersFromJson(json) {
  * In-page: fetch ONE page of the friendships list — the direct-API fast path's
  * only browser interaction (ADR 0028). Returns `{ status, users, has_more,
  * next_max_id }`, or `null` on a network/evaluate error. Only the username +
- * full_name ride back — a signed `profile_pic_url` must NEVER ride a row
- * (security §13), so the avatar stays with the modal path's DOM capture / the
- * avatar cache.
+ * full_name ride back by default — a signed `profile_pic_url` must NEVER ride
+ * a tracking row (security §13). The own-account collect path sets
+ * `carryAvatars` (design D1): each user then ALSO carries `profile_pic_url`,
+ * IN-PAGE ONLY, so the avatar-cache flow can download the picture at capture
+ * time — the signed URL is never logged and never persisted (the same posture
+ * as the modal path's DOM avatar capture).
  */
-const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
+const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers, carryAvatars }) => {
   try {
     const res = await fetch(url, { headers, credentials: 'include' });
     const text = await res.text();
@@ -2402,6 +2416,17 @@ const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
           .map((u) => ({
             username: u.username,
             full_name: typeof u.full_name === "string" && u.full_name !== "" ? u.full_name : null,
+            // The collect path's avatar carry (design D1): the signed URL rides
+            // IN-PAGE ONLY (never logged, never persisted). Tracking leaves
+            // `carryAvatars` unset — the URL is dropped exactly as before (§13).
+            ...(carryAvatars
+              ? {
+                  profile_pic_url:
+                    typeof u.profile_pic_url === "string" && u.profile_pic_url !== ""
+                      ? u.profile_pic_url
+                      : null,
+                }
+              : {}),
           }))
       : [];
     return {
@@ -2417,8 +2442,9 @@ const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
 };
 
 /**
- * Direct REST API pagination — the fast path for tracked-target lists
- * (ADR 0028). Paginates `/api/v1/friendships/{userId}/{label}/` via
+ * Direct REST API pagination — the fast path for tracked-target lists AND the
+ * own-account collect lists (ADR 0028 + amendment 2026-12-29). Paginates
+ * `/api/v1/friendships/{userId}/{label}/` via
  * `page.evaluate(fetch(...))` carrying the `x-ig-app-id` header (census
  * 2026-12-27: the 400 "useragent mismatch" was the MISSING header — not the
  * request type; fetch and XHR both work). No modal open, no scroll — but it
@@ -2447,6 +2473,14 @@ async function collectListDirect(session, label, opts) {
   const expectedTotal = opts.expectedTotal ?? null;
   const targetUserId = opts.targetUserId;
   const stop = opts.stop ?? null;
+  // The own-account collect path's avatar carry (design D1): when set, the
+  // in-page fetch also returns each user's `profile_pic_url` and it rides the
+  // row as `avatarUrl` — the avatar-cache flow downloads the picture at
+  // capture time and replaces the signed URL with the local cache key before
+  // the job reports done (never persisted). Tracking leaves it unset: the URL
+  // is dropped exactly as before (a signed `profile_pic_url` must never ride a
+  // tracking row, §13).
+  const carryAvatars = opts.carryAvatars === true;
   // The same base-URL override the modal path's navigation uses (the fixture
   // tests serve from a loopback server; production uses PROFILE_BASE).
   const base = opts.profileBaseUrl || PROFILE_BASE;
@@ -2512,7 +2546,7 @@ async function collectListDirect(session, label, opts) {
       if (cursor) url.searchParams.set("max_id", cursor);
 
       const result = await session.page
-        .evaluate(FETCH_FRIENDSHIPS_PAGE, { url: url.toString(), headers })
+        .evaluate(FETCH_FRIENDSHIPS_PAGE, { url: url.toString(), headers, carryAvatars })
         .catch((err) => {
           // Diagnostic: log evaluate errors
           process.stderr.write(
@@ -2551,7 +2585,14 @@ async function collectListDirect(session, label, opts) {
             username: u.username,
             displayName: u.full_name,
             following: null,
-            avatarUrl: null, // the signed profile_pic_url never rides a row (§13)
+            // The signed profile_pic_url never rides a TRACKING row (§13). The
+            // collect path (carryAvatars) carries it for the avatar-cache
+            // download at capture time — replaced by the local cache key before
+            // the job reports done (never persisted).
+            avatarUrl:
+              carryAvatars && typeof u.profile_pic_url === "string" && u.profile_pic_url !== ""
+                ? u.profile_pic_url
+                : null,
           });
           newCount += 1;
         }
@@ -2902,10 +2943,12 @@ async function collectListModal(session, self, label, opts) {
   // `/api/v1/friendships/{userId}/{label}/` returns 200 to a direct
   // `page.evaluate(fetch(...))` carrying `x-ig-app-id: 936619743392459` (the
   // 400 "useragent mismatch" was the MISSING header — not the request type;
-  // fetch and XHR both work). It paginates via `max_id`. The modal path below
-  // remains the current method; the direct path is the fast path for
-  // SMALL/MEDIUM lists (re-opens via cursor reset to accumulate the union —
-  // no modal open, no scroll).
+  // fetch and XHR both work). It paginates via `max_id`. The direct path
+  // (`collectListDirect`) is now the PRIMARY read for BOTH tracked-target
+  // scans AND own-account collect (ADR 0028 + amendment 2026-12-29) — no
+  // modal open, no scroll. This modal path is the FALLBACK: it runs when the
+  // direct path is skipped (no user ID captured) or falls back (`direct_failed`,
+  // or a short non-converged capture).
 
   // Scan diagnostics (secret-free: counts + geometry only, never row contents).
   // `IGPM_SCAN_DIAG=1` enables the per-iteration trace; the per-pass summary is
@@ -3315,12 +3358,6 @@ async function resolveProfile(session, args) {
 }
 
 async function runCollection(session, job, args) {
-  const finish = () => {
-    job.followers = job.followers ?? { count: 0, people: [] };
-    job.following = job.following ?? { count: 0, people: [] };
-    job.state = "done";
-  };
-
   const { self, profileUrl } = await resolveProfile(session, args);
   if (!profileUrl) {
     job.state = "error";
@@ -3330,6 +3367,27 @@ async function runCollection(session, job, args) {
     return;
   }
   if (self) job.self = self;
+
+  // The privacy-signal listener is installed BEFORE the own-profile navigation
+  // (the profile's user-data GraphQL query fires on hydration) and disposed once
+  // the run settles — it captures the viewer's IG user ID for the direct REST
+  // fast path (ADR 0028, design D2), mirroring runScan. The listener survives
+  // the username-recovery re-navigation inside the body. Timeout → userId null →
+  // the fast path is skipped and the modal runs (same rails as tracking).
+  const privacy = self ? captureProfilePrivacy(session.page, self) : null;
+  try {
+    await runCollectionBody(session, job, args, profileUrl, privacy);
+  } finally {
+    privacy?.dispose();
+  }
+}
+
+async function runCollectionBody(session, job, args, profileUrl, privacy) {
+  const finish = () => {
+    job.followers = job.followers ?? { count: 0, people: [] };
+    job.following = job.following ?? { count: 0, people: [] };
+    job.state = "done";
+  };
 
   // Open the account's own profile.
   try {
@@ -3431,6 +3489,18 @@ async function runCollection(session, job, args) {
     }
   }
 
+  // The viewer's IG user ID for the direct REST fast path (design D2): the
+  // profile's user-data GraphQL signal, captured during the navigation above
+  // (the listener survives the username-recovery re-navigation). Bounded wait;
+  // on timeout the fast path is skipped and the modal runs (same rails as
+  // tracking — a missing user ID never attempts the fast path).
+  if (privacy) {
+    const privacyResult = await privacy.waitFor(
+      args.privacySignalTimeoutMs ?? PRIVACY_SIGNAL_TIMEOUT_MS,
+    );
+    job.selfUserId = privacyResult?.userId ?? null;
+  }
+
   // -- the lists -------------------------------------------------------------
   // Two requested lists run SIDE BY SIDE, one per tab (user direction,
   // 2026-11-20): the lists are independent reads, so the run's wall clock is
@@ -3516,6 +3586,21 @@ async function runCollection(session, job, args) {
       })
     : null;
 
+  // The direct REST fast path (ADR 0028) paginates the SAME-ORIGIN API the list
+  // modal uses. The base is the opened profile's origin (production:
+  // instagram.com; fixture tests: the loopback server). A non-http(s) profile
+  // URL (a file:// fixture) falls back to PROFILE_BASE — but those runs carry no
+  // viewer user ID (no GraphQL signal fires), so the fast path is skipped anyway.
+  const apiBase = (() => {
+    try {
+      const u = new URL(profileUrl);
+      if (u.protocol === "http:" || u.protocol === "https:") return `${u.origin}/`;
+    } catch {
+      // fall through to PROFILE_BASE
+    }
+    return PROFILE_BASE;
+  })();
+
   const workList = async (scope, label) => {
     if (scope !== session) {
       // The second tab opens its own copy of the profile (a tab cannot share
@@ -3542,6 +3627,59 @@ async function runCollection(session, job, args) {
     }
     // Pass the expected total for this list (from the profile header read).
     const expectedTotal = label === "followers" ? job.followersTotal : label === "following" ? job.followingTotal : null;
+    // Fast path (ADR 0028 + amendment 2026-12-29, design D3): direct REST API
+    // pagination for the viewer's OWN lists — no modal open, no scroll. It runs
+    // for EVERY list size when the viewer's user ID and the header total are
+    // available. Acceptance mirrors tracking: a capture is accepted when it
+    // reaches the 98% metTotal threshold OR the run converges (no_convergence);
+    // any other `done` end falls back to the modal. `direct_failed` → modal
+    // fallback; `restricted` → hard stop (never fall back past a restriction).
+    // The fast path carries avatars (design D1): the API response's
+    // profile_pic_url rides the row for the avatar-cache download at capture
+    // time (the signed URL is never persisted).
+    if (job.selfUserId && expectedTotal !== null) {
+      const direct = await collectListDirect(scope, label, {
+        ...args,
+        stop,
+        expectedTotal,
+        targetUserId: job.selfUserId,
+        profileBaseUrl: apiBase,
+        carryAvatars: true,
+      });
+      // Acceptance (design D3, mirrors tracking's amendment 2026-12-28): below
+      // the cap, only a FULL capture (metTotal — 98%+ of the header total) is
+      // used; a CONVERGED run (no_convergence — a re-open added nothing: the
+      // server surfaced every member it will) is accepted regardless of size.
+      // Any other `done` end (max_reopens, max_list_ms) falls back to the modal.
+      // The direct_failed/restricted rails are unchanged.
+      const directUsable =
+        direct.ended !== "direct_failed" &&
+        (direct.ended !== "done" ||
+          direct.breakReason === "no_convergence" ||
+          direct.metTotal !== false);
+      process.stderr.write(
+        `[collect-direct] ${label}: fast path ${directUsable ? "USED" : "FELL BACK"} (ended=${direct.ended})\n`,
+      );
+      if (directUsable) {
+        // Self-exclusion (design D4): the fast path returns every list member
+        // INCLUDING the viewer (the API list carries the viewer too). Drop
+        // job.self so the stored rows match the modal path's (which excludes the
+        // viewer internally) and the finish-line check stays honest — the
+        // captured count is compared against expectedTotal - 1 (the viewer is
+        // one of the header total's members). Tracking passes self: null (a
+        // third-party list is captured as shown) — unchanged.
+        if (job.self) {
+          const selfLower = job.self.toLowerCase();
+          direct.people = direct.people.filter((p) => p.username.toLowerCase() !== selfLower);
+          direct.capturedCount = direct.people.length;
+        }
+        return direct;
+      }
+    } else {
+      process.stderr.write(
+        `[collect-direct] ${label}: fast path SKIPPED (selfUserId=${job.selfUserId ?? "null"} expectedTotal=${expectedTotal})\n`,
+      );
+    }
     return await collectListModal(scope, job.self, label, { ...args, stop, expectedTotal });
   };
 

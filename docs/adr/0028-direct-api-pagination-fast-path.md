@@ -139,3 +139,47 @@ limit.
 **Impact:** Faster scans for small/medium lists — the fast path is used more often, avoiding
 unnecessary modal scans when the API has converged or captured 98%+. No change to security
 invariants (challenge hard-stop, read-back validation).
+
+## Amendment 2026-12-29: Extend the fast path to own-account collect
+
+**Change:** `collect-direct-rest-fast-path`
+
+**What changed:**
+
+1. **The fast path is extended to OWN-ACCOUNT collect.** The direct REST fast path previously ran
+   only for tracked-target scans ([ADR 0027](0027-account-tracking.md)); own-account collect read the
+   viewer's followers/following through the list modal. The collect job now captures the viewer's IG
+   user ID from the profile's user-data GraphQL privacy signal (the same `captureProfilePrivacy`
+   listener tracking installs, before the own-profile navigation) and paginates
+   `/api/v1/friendships/{userId}/{label}/` directly. The direct path is now the PRIMARY read for the
+   viewer's own lists; the modal path is the fallback.
+
+2. **Avatar carry (`carryAvatars`).** `collectListDirect` gains a `carryAvatars` option. When set
+   (collect), `FETCH_FRIENDSHIPS_PAGE` also returns each user's `profile_pic_url` and the fast path
+   passes it through as `avatarUrl` for the avatar-cache download at capture time — the signed URL is
+   replaced by the local cache key before it crosses the JSON-RPC boundary (never persisted, never
+   logged). When unset (tracking), the URL is dropped exactly as before — a signed `profile_pic_url`
+   must never ride a tracking row (security review §13). Tracking's behavior is unchanged.
+
+3. **Self-exclusion.** The API list carries the viewer too. Collect drops `job.self` from the
+   fast-path result and updates `capturedCount`, so the stored rows match the modal path's (which
+   excludes the viewer internally) and the finish-line check stays honest — the capture is validated
+   against the header total, exactly as the modal path's is. Tracking passes `self: null` (a
+   third-party list is captured as shown) — unchanged.
+
+4. **Acceptance mirrors tracking (amendment 2026-12-28).** A fast-path capture is accepted when it
+   reaches the 98% `metTotal` threshold OR the run converges (`no_convergence`); any other `done` end
+   falls back to the modal. `direct_failed` → modal fallback; `restricted` → hard stop (never fall
+   back past a restriction). A missing viewer user ID (privacy-signal timeout) skips the fast path and
+   runs the modal — the same rails as tracking.
+
+**Why:** Own-account collect is the most common collection path, and the modal's multi-open
+accumulation is slow for the same reason it is for tracked targets (the server re-orders the list per
+open). The direct path is cheaper per open (a `fetch`, no dialog open, no DOM scroll) and exceeds the
+modal's ~1575-row cap, so large own lists become collectible for the first time. Reusing the proven
+tracking machinery (rather than a separate collect-only function) avoids divergence.
+
+**Impact:** Faster own-account collect for all list sizes; large lists become collectible. No change
+to security invariants (challenge hard-stop, read-back validation, browser-collect-sole-data-path).
+The viewer user ID rides the same GraphQL signal tracking uses — no new secret, no new request type.
+The blocked-accounts channel is out of scope (no REST endpoint exists; the DOM read stays).

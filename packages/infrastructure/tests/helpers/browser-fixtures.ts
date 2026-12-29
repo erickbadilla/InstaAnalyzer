@@ -113,6 +113,17 @@ export interface FixtureRowOptions {
    * simply 404s it.
    */
   privacySignal?: { isPrivate: boolean; userId?: string };
+  /**
+   * Page-level (read from the base options): after this many milliseconds the
+   * page APPENDS a challenge/restriction screen's wording to the body (the
+   * stats row stays). Models a restriction appearing mid-run — the agent's
+   * bounded `describe` polls must hard-stop on it (never fall back past a
+   * restriction). Used by the collect fast-path restricted test: a deferred
+   * stats row delays the header read (and thus the fast path's first poll)
+   * past the challenge, so the fast path — not the job's pre-list check — is
+   * what observes the restriction.
+   */
+  challengeAfterMs?: number;
 }
 
 /**
@@ -175,6 +186,7 @@ export function profileFixture(
     crossClickOnce: base.crossClickOnce ?? false,
     trackModalOpens: base.trackModalOpens ?? false,
     privacySignal: base.privacySignal ?? null,
+    challengeAfterMs: base.challengeAfterMs ?? null,
   })};
   function makeRow(u, i, o) {
     const row = document.createElement("div");
@@ -388,6 +400,18 @@ export function profileFixture(
           ? "&pk=" + encodeURIComponent(PAGE_OPTS.privacySignal.userId)
           : ""),
     ).catch(() => {});
+  }
+  if (PAGE_OPTS.challengeAfterMs !== null) {
+    // A restriction appearing mid-run (challengeAfterMs): after the delay,
+    // APPEND a challenge screen's wording to the body (the stats row stays, so
+    // a header read already in flight still succeeds). The agent's bounded
+    // describe polls must hard-stop on it — never fall back past a
+    // restriction. The wording matches the agent's RESTRICTED_TEXT heuristic.
+    setTimeout(() => {
+      const el = document.createElement("p");
+      el.textContent = "We've detected unusual activity. Confirm it's you.";
+      document.body.appendChild(el);
+    }, PAGE_OPTS.challengeAfterMs);
   }
 </script>
 </body></html>`;

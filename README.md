@@ -269,7 +269,8 @@ packages/shared    Ids and time helpers
   license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023),
   experimental silent story viewing (ADR 0024), experimental silent DM reading (ADR 0025),
   opt-in remote access via `tailscale serve` (ADR 0026), third-party account tracking
-  (ADR 0027), and its direct-API pagination fast path (ADR 0028).
+  (ADR 0027), and the direct-API pagination fast path (ADR 0028, extended to own-account
+  collect).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

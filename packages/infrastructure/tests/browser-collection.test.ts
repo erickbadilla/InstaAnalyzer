@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AddressInfo } from "node:net";
 
 import { PlaywrightBrowserSession } from "../src/index";
 import { blockedFixture, profileFixture } from "./helpers/browser-fixtures";
@@ -31,6 +32,26 @@ if (chromiumInstalled) {
     let challengeUrl = "";
     let homeUrl = "";
     let blockedUrl = "";
+    // The direct-API fast path (ADR 0028 + amendment 2026-12-29): a loopback
+    // fixture server serves the own-profile pages AND the
+    // `/api/v1/friendships/{userId}/{label}/` endpoint the fast path paginates
+    // (mirroring browser-tracking.test.ts). `friendshipsData` is keyed by the
+    // viewer's user id; a test that leaves it empty gets a 400 "useragent
+    // mismatch" — the collect then falls back to the modal path.
+    let server: ReturnType<typeof createServer>;
+    let serverBase = "";
+    let friendshipsData: Record<string, { followers: string[]; following: string[] }> = {};
+    let friendshipsHits = 0;
+    // The avatar URL the friendships route serves as `profile_pic_url` (the
+    // avatar-carry test points it at the avatar fixture server). Null = the
+    // route omits it (the fast path carries no avatar).
+    let friendshipsAvatarUrl: string | null = null;
+    // Server-served profile pages (keyed by username) for the fast-path tests.
+    const profilePages: Record<string, string> = {};
+    // Counts the list-modal opens the trackModalOpens beacon fires — reset per
+    // test that asserts opens (a fast-path test expects 0; a fallback test
+    // expects > 0).
+    let collectModalOpens = 0;
 
     beforeAll(async () => {
       root = await mkdtemp(join(tmpdir(), "igpm-collect-test-"));
@@ -133,6 +154,92 @@ if (chromiumInstalled) {
         blockedFixture(["blocked.one", "blocked_two", "user.three"]),
       );
       blockedUrl = `file://${join(root, "blocked.html")}`;
+
+      // The loopback fixture server for the direct-API fast-path tests (it
+      // mirrors browser-tracking.test.ts's server): it serves the own-profile
+      // pages, the profile's user-data GraphQL privacy signal, and the
+      // `/api/v1/friendships/{userId}/{label}/` endpoint the fast path
+      // paginates. The existing file:// tests never touch it.
+      server = createServer((req, res) => {
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        // The modal-open beacon (FixtureRowOptions.trackModalOpens): count it
+        // and answer 204 so the page's fire-and-forget fetch never errors.
+        if (pathname === "/__igpm-modal-open") {
+          collectModalOpens += 1;
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        // The profile's user-data GraphQL query (FixtureRowOptions.privacySignal,
+        // census 2026-12-25): answer with the viewer's own user object carrying
+        // the TRUE is_private flag + the user id (`pk`). The agent matches on
+        // data.user.username and captures `pk` as the viewer's user ID.
+        if (pathname === "/api/graphql") {
+          const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+          const u = params.get("u") ?? "";
+          const isPrivate = params.get("private") === "1";
+          const pk = params.get("pk");
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              data: { user: { username: u, is_private: isPrivate, ...(pk ? { pk } : {}) } },
+            }),
+          );
+          return;
+        }
+        // The direct-API fast path (ADR 0028): `/api/v1/friendships/{userId}/
+        // {label}/` paginated by a NUMERIC `max_id` cursor (the index into the
+        // list). An unknown userId answers 400 {"message":"useragent mismatch"}
+        // — the live shape when the x-ig-app-id header is missing — so a test
+        // that leaves `friendshipsData` empty exercises the modal fallback.
+        const friendshipsMatch = pathname.match(/^\/api\/v1\/friendships\/([^/]+)\/([^/]+)\/$/);
+        if (friendshipsMatch) {
+          friendshipsHits += 1;
+          const userId = decodeURIComponent(friendshipsMatch[1] ?? "");
+          const label = decodeURIComponent(friendshipsMatch[2] ?? "");
+          const data = friendshipsData[userId];
+          if (!data) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ message: "useragent mismatch" }));
+            return;
+          }
+          const list = label === "followers" ? data.followers : data.following;
+          const params = new URL(req.url ?? "/", "http://127.0.0.1").searchParams;
+          const count = Math.max(1, Number(params.get("count")) || 12);
+          const cursorRaw = params.get("max_id");
+          const cursor = cursorRaw === null || cursorRaw === "" ? 0 : Number(cursorRaw);
+          const start = Number.isFinite(cursor) ? cursor : 0;
+          const users = list.slice(start, start + count).map((username) => ({
+            username,
+            full_name: null,
+            // The collect path's avatar carry (design D1): the signed
+            // profile_pic_url rides the response when the test points it at an
+            // avatar server. The agent carries it in-page and downloads it at
+            // capture time (never persisted).
+            ...(friendshipsAvatarUrl !== null ? { profile_pic_url: friendshipsAvatarUrl } : {}),
+          }));
+          const hasMore = start + count < list.length;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              users,
+              has_more: hasMore,
+              next_max_id: hasMore ? String(start + count) : null,
+            }),
+          );
+          return;
+        }
+        const name = decodeURIComponent(pathname.replace(/^\/+|\/+$/g, "")).toLowerCase();
+        const page = profilePages[name];
+        res.writeHead(page !== undefined ? 200 : 404, {
+          "content-type": "text/html; charset=utf-8",
+        });
+        res.end(page ?? "Not found");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address() as AddressInfo;
+      serverBase = `http://127.0.0.1:${address.port}/`;
+
       session = new PlaywrightBrowserSession({
         profilesDir: join(root, "profiles"),
         startUrl: homeUrl,
@@ -146,6 +253,7 @@ if (chromiumInstalled) {
 
     afterAll(async () => {
       await session.dispose();
+      server.close();
       await rm(root, { recursive: true, force: true });
     });
 
@@ -614,6 +722,301 @@ if (chromiumInstalled) {
       } finally {
         avatarServer.close();
         await rm(avatarRoot, { recursive: true, force: true });
+      }
+    }, 60_000);
+
+    // -- the direct REST fast path for own-account collect (ADR 0028 +
+    // amendment 2026-12-29) ---------------------------------------------
+    //
+    // These tests drive the loopback fixture server (see beforeAll): the
+    // own-profile pages, the GraphQL privacy signal (the viewer's user ID), and
+    // the `/api/v1/friendships/{userId}/{label}/` endpoint the fast path
+    // paginates. The viewer is "me" (in the followers list on purpose — the
+    // fast path must exclude them, design D4).
+
+    test("collect captures the viewer's user ID and reads the lists via the direct REST fast path (no modal, viewer excluded)", async () => {
+      // The fast path extended to own-account collect (design D2/D3/D4): the
+      // collect job captures the viewer's user ID from the profile's GraphQL
+      // privacy signal, then paginates `/api/v1/friendships/{userId}/{label}/`
+      // directly — no modal open, no scroll. The viewer ("me") is in the API's
+      // followers list; the fast path drops them (self-exclusion) so the stored
+      // rows match the modal path's. The friendships route serves the lists
+      // from `friendshipsData` (keyed by the captured user id "777").
+      const followers = ["me", "fast.one", "fast_two", "fast.three"];
+      const following = ["fast.following.one", "fast.following.two"];
+      friendshipsData = { "777": { followers, following } };
+      friendshipsHits = 0;
+      collectModalOpens = 0;
+      profilePages.me = profileFixture(
+        "me",
+        { followers, following },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "777" },
+        },
+      );
+
+      const fastSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-fast"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl: `${serverBase}me/` },
+        collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
+      });
+      try {
+        await fastSession.launch("acc-fast");
+        const started = await fastSession.collectRelationships("acc-fast", {
+          username: "me",
+          lists: ["followers", "following"],
+        });
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 30_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          status = await fastSession.collectStatus("acc-fast");
+        }
+        expect(status.state).toBe("done");
+
+        const result = await fastSession.collectResult("acc-fast");
+        expect(result).not.toBeNull();
+        // The fast path ran: the direct-API endpoint was hit (paginated), and
+        // the modals were NEVER opened — no scroll, no modal re-open.
+        expect(friendshipsHits).toBeGreaterThan(0);
+        expect(collectModalOpens).toBe(0);
+
+        // Self-exclusion (design D4): the viewer ("me") is dropped from the
+        // followers list (the API list carries them; the modal path excludes
+        // them internally — the fast path must match). The following list has
+        // no viewer.
+        expect(result!.followers.people.map((p) => p.username)).toEqual([
+          "fast.one",
+          "fast_two",
+          "fast.three",
+        ]);
+        // The header total includes the viewer (the finish-line check is honest:
+        // the captured count is compared against expectedTotal - 1).
+        expect(result!.followersTotal).toBe(4);
+        expect(result!.following.people.map((p) => p.username)).toEqual([
+          "fast.following.one",
+          "fast.following.two",
+        ]);
+        expect(result!.followingTotal).toBe(2);
+      } finally {
+        await fastSession.dispose();
+        delete profilePages.me;
+        friendshipsData = {};
+      }
+    }, 60_000);
+
+    test("a direct-API rejection falls back to the modal path", async () => {
+      // The fallback (design D3): when the direct API rejects the call with a
+      // plain non-200 (here the fixture server answers 400 "useragent mismatch"
+      // because `friendshipsData` has no entry for the viewer's id — the live
+      // shape when the x-ig-app-id header is missing), the collect falls back
+      // to the modal path and captures the lists the usual way. The direct
+      // endpoint IS attempted (friendshipsHits > 0) but the capture comes from
+      // the modals (the open counters rise).
+      friendshipsData = {}; // no entry → 400 → direct_failed → modal fallback
+      friendshipsHits = 0;
+      collectModalOpens = 0;
+      profilePages.me = profileFixture(
+        "me",
+        { followers: ["me", "fb.one", "fb.two"], following: ["fb.following.one"] },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "777" },
+        },
+      );
+
+      const fallbackSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-fast-fallback"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl: `${serverBase}me/` },
+        collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
+      });
+      try {
+        await fallbackSession.launch("acc-fast-fallback");
+        const started = await fallbackSession.collectRelationships("acc-fast-fallback", {
+          username: "me",
+          lists: ["followers", "following"],
+        });
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 30_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          status = await fallbackSession.collectStatus("acc-fast-fallback");
+        }
+        expect(status.state).toBe("done");
+
+        const result = await fallbackSession.collectResult("acc-fast-fallback");
+        expect(result).not.toBeNull();
+        // The direct API was attempted (and rejected), but the modals carried
+        // the capture: both list modals opened.
+        expect(friendshipsHits).toBeGreaterThan(0);
+        expect(collectModalOpens).toBeGreaterThan(0);
+        // The modal path excludes the viewer ("me") from the rows.
+        expect(result!.followers.people.map((p) => p.username)).toEqual(["fb.one", "fb.two"]);
+        expect(result!.following.people.map((p) => p.username)).toEqual(["fb.following.one"]);
+      } finally {
+        await fallbackSession.dispose();
+        delete profilePages.me;
+        friendshipsData = {};
+      }
+    }, 60_000);
+
+    test("a restriction during the fast path hard-stops the run (never falls back past it)", async () => {
+      // The fast path's restricted rail (design D3): when the page looks
+      // restricted, the fast path ends `restricted` — the run hard-stops and
+      // NEVER falls back to the modal (the security invariant). The fixture
+      // appends a challenge screen's wording mid-run (challengeAfterMs); a
+      // deferred stats row delays the header read (and thus the fast path's
+      // first `describe` poll) past the challenge, so the FAST PATH — not the
+      // job's pre-list check — is what observes the restriction.
+      friendshipsData = {}; // the fast path's first poll catches the challenge
+      friendshipsHits = 0;
+      collectModalOpens = 0;
+      profilePages.me = profileFixture(
+        "me",
+        { followers: ["me", "r.one", "r.two"], following: ["r.following"] },
+        {
+          textState: true,
+          deferredStats: true, // delays the header read past the challenge
+          challengeAfterMs: 200, // the challenge appears mid-run
+          privacySignal: { isPrivate: false, userId: "777" },
+        },
+      );
+
+      const restrictedSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-fast-restricted"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl: `${serverBase}me/` },
+        collectionDelaysMs: { min: 20, max: 40 },
+        collectionParallelLists: false, // one-tab flow (deterministic)
+        actionUrls: { blockedAccountsUrl: blockedUrl },
+      });
+      try {
+        await restrictedSession.launch("acc-fast-restricted");
+        const started = await restrictedSession.collectRelationships("acc-fast-restricted", {
+          username: "me",
+          lists: ["followers", "following"],
+        });
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 30_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          status = await restrictedSession.collectStatus("acc-fast-restricted");
+        }
+        // Hard stop: restricted, never a modal fallback.
+        expect(status.state).toBe("restricted");
+        expect(status.message ?? "").toMatch(/challenge|security|restriction/i);
+        expect(collectModalOpens).toBe(0); // the modal was NEVER opened (no fallback)
+      } finally {
+        await restrictedSession.dispose();
+        delete profilePages.me;
+        friendshipsData = {};
+      }
+    }, 60_000);
+
+    test("the fast path carries avatars through to the avatar-cache flow (signed URL never persisted)", async () => {
+      // The avatar carry (design D1): the fast path's API response carries
+      // `profile_pic_url`; the agent carries it in-page and the avatar-cache
+      // flow downloads the picture at capture time (replacing the signed URL
+      // with the local cache key — never persisted). The fixture server serves
+      // the lists with `profile_pic_url` pointing at a local avatar server (a
+      // real PNG).
+      const png = makePng(64, 64, [30, 120, 200]);
+      const avatarServer = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "image/png" });
+        res.end(Buffer.from(png));
+      });
+      await new Promise<void>((resolve) => avatarServer.listen(0, "127.0.0.1", resolve));
+      const address = avatarServer.address();
+      if (address === null || typeof address === "string") throw new Error("no address");
+      friendshipsAvatarUrl = `http://127.0.0.1:${address.port}/avatar.png`;
+
+      const followers = ["me", "av.one", "av_two"];
+      const following = ["av.following"];
+      friendshipsData = { "777": { followers, following } };
+      friendshipsHits = 0;
+      collectModalOpens = 0;
+      profilePages.me = profileFixture(
+        "me",
+        { followers, following },
+        {
+          textState: true,
+          trackModalOpens: true,
+          privacySignal: { isPrivate: false, userId: "777" },
+        },
+      );
+
+      const avatarRoot = await mkdtemp(join(tmpdir(), "igpm-collect-fast-avatars-"));
+      const avatarSession = new PlaywrightBrowserSession({
+        profilesDir: join(root, "profiles-fast-avatars"),
+        startUrl: homeUrl,
+        headless: true,
+        launchTimeoutMs: 30_000,
+        collectionUrls: { profileUrl: `${serverBase}me/` },
+        collectionDelaysMs: { min: 20, max: 40 },
+        actionUrls: { blockedAccountsUrl: blockedUrl },
+        avatarsDir: avatarRoot,
+        avatarHostSuffixes: ["127.0.0.1"],
+        avatarAllowInsecureHttp: true,
+      });
+      try {
+        await avatarSession.launch("acc-fast-av");
+        const started = await avatarSession.collectRelationships("acc-fast-av", {
+          username: "me",
+          lists: ["followers", "following"],
+        });
+        expect(started.state).toBe("running");
+        let status = started;
+        const deadline = Date.now() + 30_000;
+        while (status.state === "running" && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          status = await avatarSession.collectStatus("acc-fast-av");
+        }
+        expect(status.state).toBe("done");
+
+        const result = await avatarSession.collectResult("acc-fast-av");
+        expect(result).not.toBeNull();
+        // The fast path ran (no modal).
+        expect(friendshipsHits).toBeGreaterThan(0);
+        expect(collectModalOpens).toBe(0);
+
+        // The avatars were downloaded at capture time: the people carry local
+        // cache keys (the signed URL was replaced).
+        const followerKeys = result!.followers.people.map((p) => p.avatarKey);
+        expect(followerKeys).toContain("av.one.webp");
+        expect(followerKeys).toContain("av_two.webp");
+
+        // The signed URL never crosses the boundary: no person carries it.
+        const allPeople = [...result!.followers.people, ...result!.following.people];
+        for (const person of allPeople) {
+          expect("avatarUrl" in person).toBe(false);
+        }
+
+        // The avatars landed in the cache as WebP files.
+        const cached = await readFile(join(avatarRoot, "av.one.webp"));
+        expect(isWebp(new Uint8Array(cached))).toBe(true);
+      } finally {
+        await avatarSession.dispose();
+        avatarServer.close();
+        await rm(avatarRoot, { recursive: true, force: true });
+        delete profilePages.me;
+        friendshipsData = {};
+        friendshipsAvatarUrl = null;
       }
     }, 60_000);
   });
