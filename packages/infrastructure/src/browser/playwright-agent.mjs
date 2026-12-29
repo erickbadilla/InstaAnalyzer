@@ -273,6 +273,22 @@
  *    incremental bottom-scrolls add nothing (no lazy-load). A cap above the
  *    list length is unobserved — the CF page's ~200 render cap suggests one
  *    may exist, and 165 < 200 cannot tell.
+ *  - NETWORK CENSUS (probe 2026-12-29, job-tmp/probe-blocked-endpoint.mjs —
+ *    read-only, visible window, 166-row list): the page does NOT fetch the
+ *    blocked list via a REST endpoint. No `/api/v1/` GET call carries the
+ *    list — the friendships endpoint behind the followers/following modals
+ *    (§5.10) has NO blocked-list counterpart. All 36 XHR/fetch calls observed
+ *    during load are unrelated (settings dependencies, share-sheet,
+ *    quick-promo, DM mailbox, reels tray, timeline, screen-time). The list
+ *    renders client-side from the page document (SSR / wbloks shell,
+ *    `PolarisBlockedAccountsSettingsRoute`); the wbloks framework loads the
+ *    screen via `/async/wbloks/fetch/` (appid
+ *    `com.instagram.portable_settings.privacy.blocked_accounts_v2` + a
+ *    `blocked_accounts_reloader` action), not a data endpoint. Scrolling the
+ *    inner div fires NO data requests (all 166 rows already in the DOM;
+ *    scrollHeight 1981px / clientHeight 900px). CONCLUSION: no REST fast path
+ *    exists for the blocked channel — the DOM read (single-pass, all rows at
+ *    once) is the only route, and it is already efficient (no scroll loop).
  *  - BLOCKED ROWS ARE ABSENT FROM BOTH LISTS (full modal scans 2026-12-07:
  *    212 follower + 239 following usernames, ZERO overlap with the 165
  *    blocked) — blocking severs the follow both ways, so the blocked list
