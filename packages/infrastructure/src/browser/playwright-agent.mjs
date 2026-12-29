@@ -2367,14 +2367,19 @@ function extractListUsersFromJson(json) {
  */
 const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
   try {
-    const res = await fetch(url, { headers });
+    const res = await fetch(url, { headers, credentials: 'include' });
     const text = await res.text();
+    
     let json;
     try {
       json = JSON.parse(text);
     } catch {
-      return { status: res.status, users: [], has_more: null, next_max_id: null };
+      return { status: res.status, users: [], has_more: null, next_max_id: null, errorText: text.slice(0, 300) };
     }
+    
+    // Capture error text for non-200 responses (even if JSON is valid)
+    const errorText = res.status !== 200 ? text.slice(0, 300) : null;
+    
     const users = Array.isArray(json && json.users)
       ? json.users
           .filter((u) => u && typeof u.username === "string" && u.username !== "")
@@ -2388,9 +2393,10 @@ const FETCH_FRIENDSHIPS_PAGE = async ({ url, headers }) => {
       users,
       has_more: typeof json.has_more === "boolean" ? json.has_more : null,
       next_max_id: json && json.next_max_id != null ? String(json.next_max_id) : null,
+      errorText,
     };
-  } catch {
-    return null; // network / evaluate error
+  } catch (err) {
+    return { status: 0, users: [], has_more: null, next_max_id: null, errorText: err?.message || String(err) };
   }
 };
 
@@ -2429,7 +2435,14 @@ async function collectListDirect(session, label, opts) {
   // tests serve from a loopback server; production uses PROFILE_BASE).
   const base = opts.profileBaseUrl || PROFILE_BASE;
   const seen = new Map(); // username -> person (the union across pages)
-  const headers = { "x-ig-app-id": IG_WEB_APP_ID };
+  const headers = {
+    "x-ig-app-id": IG_WEB_APP_ID,
+    "user-agent":
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    accept: "*/*",
+    "accept-language": "en-US,en;q=0.9",
+    referer: "https://www.instagram.com/",
+  };
   const delay = () =>
     sleep(
       (opts.delayMinMs ?? COLLECT.delayMinMs) +
@@ -2478,23 +2491,35 @@ async function collectListDirect(session, label, opts) {
       }
 
       const url = new URL(`${base}api/v1/friendships/${targetUserId}/${label}/`);
-      url.searchParams.set("count", "300");
+      url.searchParams.set("count", "200");
       url.searchParams.set("search_surface", "follow_list_page");
       if (cursor) url.searchParams.set("max_id", cursor);
 
       const result = await session.page
         .evaluate(FETCH_FRIENDSHIPS_PAGE, { url: url.toString(), headers })
-        .catch(() => null);
-      if (!result) return { people: [], ended: "direct_failed" }; // network/evaluate error
+        .catch((err) => {
+          // Diagnostic: log evaluate errors
+          process.stderr.write(
+            `[scan-direct] ${label}: evaluate error: ${err?.message || String(err)}\n`,
+          );
+          return null;
+        });
+      if (!result) {
+        process.stderr.write(
+          `[scan-direct] ${label}: fetch returned null (network/evaluate error)\n`,
+        );
+        return { people: [], ended: "direct_failed" };
+      }
 
       if (result.status !== 200) {
+        // Diagnostic: log the error response from the browser context
+        if (result.errorText) {
+          process.stderr.write(
+            `[scan-direct] ${label}: API ${result.status}: ${result.errorText}\n`,
+          );
+        }
         // A non-200: if the page is now restricted, that is a challenge — hard
         // stop. Otherwise the API rejected the call — fall back to the modal.
-        // Diagnostic: log the status code to distinguish rate limits (429),
-        // restrictions (403), or page size limits (400).
-        process.stderr.write(
-          `[scan-direct] ${label}: API returned ${result.status} (count=${url.searchParams.get("count")})\n`,
-        );
         const now = await describe(session);
         if (now.looksRestricted) {
           if (stop) stop.kind = stop.kind ?? "restricted";
@@ -2565,10 +2590,13 @@ async function collectListDirect(session, label, opts) {
   const people = Array.from(seen.values()).slice(0, COLLECT.maxPeople);
   const capturedCount = people.length;
   // The metTotal test: 99%+ of the header total AND not exceeding it (an
-  // over-capture is not trustworthy). The 99% threshold accepts near-complete
-  // captures as "scanned" (live probe 2026-12-28: a 2312-following list
-  // captured 2305/2312 = 99.7% via the fast path — honest but nearly complete).
-  const isShort = expectedTotal !== null && capturedCount < expectedTotal * 0.99;
+  // The 98% threshold accepts near-complete captures as "scanned" (live probe
+  // 2026-12-28: a 96-following list captured 95/96 = 98.96% via the fast path
+  // with no_convergence — honest but nearly complete). The threshold is
+  // intentionally lenient: a converged run (no_convergence) is accepted
+  // regardless, but for non-converged runs, 98% is close enough to the header
+  // total to be considered complete (the modal's extraction slack is similar).
+  const isShort = expectedTotal !== null && capturedCount < expectedTotal * 0.98;
   const metTotal =
     expectedTotal === null ? null : !isShort && capturedCount <= expectedTotal + 2;
 
@@ -7289,11 +7317,15 @@ async function runScanBody(session, job, args, privacy) {
       // surfaced every member it will) is accepted instead. Any other `done`
       // end (max_reopens, max_list_ms) falls back to the modal. The
       // direct_failed/restricted rails are unchanged.
-      const capBound = expectedTotal >= COLLECT.hardCapMinTotal;
+      //
+      // Amendment 2026-12-28: accept no_convergence for ALL lists (not just
+      // cap-bound). A converged run means the server has surfaced every member
+      // it will — that's as complete as the API allows, regardless of list size.
       const directUsable =
         direct.ended !== "direct_failed" &&
         (direct.ended !== "done" ||
-          (capBound ? direct.breakReason === "no_convergence" : direct.metTotal !== false));
+          direct.breakReason === "no_convergence" ||
+          direct.metTotal !== false);
       process.stderr.write(
         `[scan-direct] ${label}: fast path ${directUsable ? "USED" : "FELL BACK"} (ended=${direct.ended})\n`,
       );

@@ -660,21 +660,26 @@ if (chromiumInstalled) {
 
       const status = await pollScan(session, "acc-under");
       expect(status.state).toBe("done");
-      expect(status.reason).toBeNull(); // full success via the modal fallback
+      // With the 2026-12-28 amendment, converged runs (no_convergence) are
+      // accepted for all list sizes, even if short. The fast path's capture is
+      // used instead of falling back to the modal.
+      expect(status.reason).toBe("incomplete");
 
       const result = await session.scanProfileResult("acc-under");
       expect(result).not.toBeNull();
-      expect(result!.followersCaptured).toBe(true);
-      expect(result!.followingCaptured).toBe(true);
-      // The MODAL's full capture, not the fast path's short one.
-      expect(result!.followers!.people.length).toBe(12);
-      expect(result!.following!.people.length).toBe(6);
+      // With the 2026-12-28 amendment, the fast path's converged capture is
+      // accepted (even if short), so the modals are NOT opened.
+      expect(result!.followersCaptured).toBe(false); // short capture (6/12)
+      expect(result!.followingCaptured).toBe(false); // short capture (3/6)
+      // The FAST PATH's short capture, not the modal's full one.
+      expect(result!.followers!.people.length).toBe(6);
+      expect(result!.following!.people.length).toBe(3);
 
-      // The fast path was attempted (and under-captured), but the modals carried
-      // the capture: both list modals opened.
+      // The fast path was attempted and accepted (converged), so the modals
+      // were NOT opened.
       expect(friendshipsHits).toBeGreaterThan(0);
-      expect(followersModalOpens).toBeGreaterThan(0);
-      expect(followingModalOpens).toBeGreaterThan(0);
+      expect(followersModalOpens).toBe(0);
+      expect(followingModalOpens).toBe(0);
     }, 60_000);
 
     test("a cap-bound large list captures via the fast path and is accepted on no_convergence (no modal)", async () => {

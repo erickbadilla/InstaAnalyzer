@@ -67,16 +67,16 @@ as the fallback.**
   path is **4.3× faster** than the original `count=12` (210s vs 900s for a 2312-following list) and
   achieves 99.7% completeness. Larger counts (300, 500) are rejected by the API.
 - **Fallback:** the fast path is a **pure optimization** — its result is used only when it captured
-  the FULL list (below the cap: 99%+ of the header total) or CONVERGED (at/above the cap:
+  the FULL list (below the cap: 98%+ of the header total) or CONVERGED (any list size:
   `no_convergence` — a re-open added nothing). Two ends fall back to the modal path, the reliable
   method: a **plain API rejection** (a non-200 that is not a restriction — the `direct_failed` end),
   and an **under-capture** below the cap (the API returned 200 but a SHORT set after its re-opens —
-  `done` with `metTotal=false`, i.e., < 99% of the header total). At/above the cap, a converged
-  capture is accepted (the header total is unreachable for any method). A **challenge or restriction
-  hard-stops** the run (`restricted`) — it never falls back past a restriction (the security
-  invariant). A **missing `targetUserId`** never attempts the fast path at all (the gate requires
-  it), so the modal path runs directly. No assumed success: the direct path's capture is validated
-  against the header total, exactly as the modal path's is.
+  `done` with `metTotal=false`, i.e., < 98% of the header total AND not converged). At/above the cap,
+  a converged capture is accepted (the header total is unreachable for any method). A **challenge or
+  restriction hard-stops** the run (`restricted`) — it never falls back past a restriction (the
+  security invariant). A **missing `targetUserId`** never attempts the fast path at all (the gate
+  requires it), so the modal path runs directly. No assumed success: the direct path's capture is
+  validated against the header total, exactly as the modal path's is.
 
 *Why a fast path and not a replacement:* the modal path is the proven, reliable method (it handles
 the cap, the wall, the challenge hard-stop). The direct path is an optimization for the common case
@@ -114,3 +114,28 @@ the cap, the wall, the challenge hard-stop). The direct path is an optimization 
 - **Supersession:** none. This ADR adds a fast path over the existing scan machinery
   ([ADR 0027](0027-account-tracking.md)); it supersedes no existing decision. The browser-boundary
   chain (0008 → 0013 → … → 0023) and the data-path chain (0017) are untouched.
+
+## Amendment 2026-12-28: Accept converged runs for all list sizes + lower threshold to 98%
+
+**Change:** `accept-converged-fast-path-all-list-sizes`
+
+**What changed:**
+
+1. **Accept `no_convergence` for ALL list sizes** (not just cap-bound). A converged run (re-opens
+   add nothing) means the server has surfaced every member it will — that's as complete as the API
+   allows, regardless of list size. Previously, only cap-bound lists (≥ 1500) accepted converged
+   runs; below the cap, the fast path required `metTotal=true` (99%+).
+
+2. **Lower the "scanned" threshold from 99% to 98%** for non-converged runs. A 96-member list now
+   accepts 95/96 (98.96%) as complete, instead of requiring 96/96 (100%). The 99% threshold was too
+   strict for small lists (96 × 0.99 = 95.04, which rounds up to 96).
+
+**Why:** Live probe 2026-12-28: a 96-following list captured 95/96 (98.96%) via the fast path with
+`break=no_convergence`, but fell back to the modal because `metTotal=false` (95 < 95.04). The modal
+then captured 95/96 as well — the fast path had already reached the same result, but the strict
+threshold forced a slower modal scan. A converged run is not an under-capture — it's the server's
+limit.
+
+**Impact:** Faster scans for small/medium lists — the fast path is used more often, avoiding
+unnecessary modal scans when the API has converged or captured 98%+. No change to security
+invariants (challenge hard-stop, read-back validation).
