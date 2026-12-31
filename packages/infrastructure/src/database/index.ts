@@ -2,8 +2,11 @@ import type { Database } from "bun:sqlite";
 
 import type {
   AccountRepository,
+  ChatRepository,
   DmMessageRepository,
   ImportRecordRepository,
+  LlmPermissionRepository,
+  LlmProviderRepository,
   OperationRepository,
   PairedDeviceRepository,
   PrivacyListRepository,
@@ -19,8 +22,11 @@ import type {
 import { closeDatabase, openDatabase } from "./database";
 import { currentSchemaVersion, migrate } from "./migrations";
 import { SqliteAccountRepository } from "./account-repo";
+import { SqliteChatRepository } from "./chat-repo";
 import { SqliteDmMessageRepository } from "./dm-message-repo";
 import { SqliteImportRecordRepository } from "./import-record-repo";
+import { SqliteLlmPermissionRepository } from "./llm-permission-repo";
+import { SqliteLlmProviderRepository } from "./llm-provider-repo";
 import { SqliteOperationRepository } from "./operation-repo";
 import { SqlitePairedDeviceRepository } from "./paired-device-repo";
 import { SqlitePrivacyListRepository } from "./privacy-list-repo";
@@ -50,6 +56,12 @@ export interface DatabaseContext {
   readonly pushSubscriptions: PushSubscriptionRepository;
   /** Tracked third-party targets, snapshots, and scan attempts (spec `account-tracking`). */
   readonly tracking: TrackingRepository;
+  /** Configured LLM endpoints (non-secret config; keys live in the credential store, ADR 0029). */
+  readonly llmProviders: LlmProviderRepository;
+  /** LLM permission override rows (design D3 — provider > surface > global). */
+  readonly llmPermissions: LlmPermissionRepository;
+  /** Assistant conversations and messages (design D9). */
+  readonly chat: ChatRepository;
   /** Applies all pending migrations; idempotent. */
   migrate(): { applied: number };
   schemaVersion(): number;
@@ -79,6 +91,9 @@ export function createDatabaseContext(path: string): DatabaseContext {
     pairedDevices: new SqlitePairedDeviceRepository(db),
     pushSubscriptions: new SqlitePushSubscriptionRepository(db),
     tracking: new SqliteTrackingRepository(db),
+    llmProviders: new SqliteLlmProviderRepository(db),
+    llmPermissions: new SqliteLlmPermissionRepository(db),
+    chat: new SqliteChatRepository(db),
     migrate: () => migrate(db),
     schemaVersion: () => currentSchemaVersion(db),
     close: () => closeDatabase(db),
@@ -87,8 +102,11 @@ export function createDatabaseContext(path: string): DatabaseContext {
 
 export { openDatabase, closeDatabase, migrate, currentSchemaVersion };
 export { SqliteAccountRepository } from "./account-repo";
+export { SqliteChatRepository } from "./chat-repo";
 export { SqliteDmMessageRepository } from "./dm-message-repo";
 export { SqliteImportRecordRepository } from "./import-record-repo";
+export { SqliteLlmPermissionRepository } from "./llm-permission-repo";
+export { SqliteLlmProviderRepository } from "./llm-provider-repo";
 export { SqliteOperationRepository } from "./operation-repo";
 export { SqlitePairedDeviceRepository } from "./paired-device-repo";
 export { SqlitePrivacyListRepository } from "./privacy-list-repo";

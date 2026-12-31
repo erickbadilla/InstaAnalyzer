@@ -11,6 +11,9 @@ import { formatDateTime } from "../lib/format";
 import type { Language, MsgKey } from "../i18n";
 import { useUiStore, type Theme } from "../state/ui-store";
 import { Button, Card, Field, Select, Spinner, toast } from "../components/ui";
+import { LlmProvidersCard } from "../components/llm-providers-card";
+import { LlmPermissionsCard } from "../components/llm-permissions-card";
+import { LlmAssistantCard } from "../components/llm-assistant-card";
 
 export function Settings() {
   const t = useT();
@@ -114,6 +117,13 @@ export function Settings() {
           )}
         </div>
       </Card>
+
+      {/* AI assistant (ADR 0029; task 8.2): provider configuration + the
+          permission editor. Both render unconditionally — the assistant is
+          inert until a provider is configured (the widget shows a setup hint). */}
+      <LlmProvidersCard />
+      <LlmPermissionsCard />
+      <LlmAssistantCard />
 
       <Card title={t("set.about")}>
         {health.isLoading ? (

@@ -25,6 +25,17 @@ export {
   DEVICE_CREDENTIAL_HEADER,
 } from "./security/local-auth";
 export type { LocalAuthConfig, DeviceCredentialVerifier } from "./security/local-auth";
+export {
+  FilesystemLlmCredentialStore,
+  redactLlmSecrets,
+} from "./security/llm-credentials";
+
+export {
+  createLlmAdapter,
+  AnthropicLlmAdapter,
+  GeminiLlmAdapter,
+  OpenAiCompatibleLlmAdapter,
+} from "./llm/factory";
 
 export {
   UnavailableBrowserSession,

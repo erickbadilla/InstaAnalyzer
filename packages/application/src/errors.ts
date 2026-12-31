@@ -47,7 +47,13 @@ export type ApplicationErrorCode =
   | "PUSH_SUBSCRIPTION_INVALID"
   | "TRACKED_TARGET_NOT_FOUND"
   | "TRACKED_SNAPSHOT_NOT_FOUND"
-  | "TRACKED_SCAN_FAILED";
+  | "TRACKED_SCAN_FAILED"
+  | "LLM_PROVIDER_NOT_FOUND"
+  | "LLM_PROVIDER_INVALID"
+  | "LLM_PERMISSION_INVALID"
+  | "CHAT_CONVERSATION_NOT_FOUND"
+  | "CHAT_PROVIDER_REQUIRED"
+  | "CHAT_DISABLED";
 
 export class ApplicationError extends Error {
   constructor(
@@ -287,5 +293,43 @@ export class ApplicationError extends Error {
 
   static trackedScanFailed(message: string): ApplicationError {
     return new ApplicationError("TRACKED_SCAN_FAILED", message);
+  }
+
+  static llmProviderNotFound(id: string): ApplicationError {
+    return new ApplicationError("LLM_PROVIDER_NOT_FOUND", `LLM provider not found: ${id}`, { id });
+  }
+
+  static llmProviderInvalid(reason: string): ApplicationError {
+    return new ApplicationError("LLM_PROVIDER_INVALID", `Invalid LLM provider: ${reason}`, {
+      reason,
+    });
+  }
+
+  static llmPermissionInvalid(reason: string): ApplicationError {
+    return new ApplicationError("LLM_PERMISSION_INVALID", `Invalid LLM permission: ${reason}`, {
+      reason,
+    });
+  }
+
+  static chatConversationNotFound(id: string): ApplicationError {
+    return new ApplicationError(
+      "CHAT_CONVERSATION_NOT_FOUND",
+      `Chat conversation not found: ${id}`,
+      { id },
+    );
+  }
+
+  static chatProviderRequired(): ApplicationError {
+    return new ApplicationError(
+      "CHAT_PROVIDER_REQUIRED",
+      "Select an LLM provider for this conversation before chatting.",
+    );
+  }
+
+  static chatDisabled(): ApplicationError {
+    return new ApplicationError(
+      "CHAT_DISABLED",
+      "The AI assistant is disabled. Enable it in Settings first.",
+    );
   }
 }

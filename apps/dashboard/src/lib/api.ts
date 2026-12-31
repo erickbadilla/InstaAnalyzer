@@ -171,6 +171,37 @@ const tokenFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 captureTokenFromUrl();
 
 /**
+ * The credential-attaching fetch, exported for the one client Eden cannot
+ * serve: the assistant's SSE stream (design D7). Same auth + 401 handling as
+ * every other request — the stream is just a long-lived response body.
+ */
+export const authorizedFetch = tokenFetch;
+
+/**
+ * Builds an `ApiError` from a raw (non-Eden) response: parses the server's
+ * `{error: {code, message, details}}` envelope when present, falls back to
+ * the status. Used by the SSE client, which bypasses Eden's result tuple.
+ */
+export async function apiErrorFromResponse(response: Response): Promise<ApiError> {
+  try {
+    const body = (await response.json()) as { error?: ApiErrorBody } | null;
+    const envelope = body !== null && typeof body === "object" ? body.error : undefined;
+    if (envelope !== undefined && envelope !== null) {
+      const { code, message, details } = envelope;
+      return new ApiError(
+        response.status,
+        typeof code === "string" ? code : "ERROR",
+        typeof message === "string" ? message : `Request failed (${response.status})`,
+        details,
+      );
+    }
+  } catch {
+    // Non-JSON body — fall through to the status fallback.
+  }
+  return new ApiError(response.status, "ERROR", `Request failed (${response.status})`);
+}
+
+/**
  * Extracts the one-time pairing token from the URL fragment (`#pair=<token>`,
  * design D5). The fragment is never sent to the server, so the token does not
  * appear in access logs; the claim carries it in the POST body. Returns null

@@ -51,10 +51,30 @@ import {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  // AI assistant (ADR 0029): the use cases + registry the API module needs.
+  AnalyticsSummaryBuilder,
+  ApplyLlmPermissionPresetUseCase,
+  AssistantSettingsUseCase,
+  ChatWithAssistantUseCase,
+  CheckLlmProviderConnectionUseCase,
+  DeleteLlmPermissionUseCase,
+  DeleteLlmProviderUseCase,
+  GetLlmPermissionsUseCase,
+  ListLlmProvidersUseCase,
+  LlmPermissionService,
+  SaveLlmProviderUseCase,
+  SetLlmPermissionUseCase,
+  ToolRegistry,
+  buildActionTools,
+  buildReadTools,
+  type ChatStreamEvent,
   type DMInboxScanOptions,
   type DMInboxScanResult,
   type DMReadOptions,
   type DMReadResult,
+  type LlmPort,
+  type LlmRequest,
+  type LlmStreamEvent,
   type StoryTrayScanResult,
   type StoryViewItemResult,
   type StoryViewOptions,
@@ -71,12 +91,16 @@ import { createApp, type App, type AppDependencies } from "@instaanalyzer/api";
 import {
   createDatabaseContext,
   DEVICE_CREDENTIAL_HEADER,
+  FilesystemLlmCredentialStore,
   FilesystemStoryTempStore,
   LocalSessionGuard,
   SupervisedBrowserManagement,
   UnavailableBrowserSession,
   type FolderPickerPort,
 } from "@instaanalyzer/infrastructure";
+// The SSE stream helper is an internal module (not part of the package's public
+// surface) — the keepalive regression test reaches it directly.
+import { createChatEventStream } from "../src/modules/llm";
 
 // ---------------------------------------------------------------------------
 // Fixtures and helpers
@@ -119,6 +143,27 @@ class FakeTailscale implements TailscaleClient {
   }
   async resetServe(): Promise<TailscaleServeResult> {
     return { ok: true, message: null };
+  }
+}
+
+/**
+ * A scriptable fake LLM port for the assistant API tests (design D1/D7). Each
+ * entry in `completions` is one completion's event list; the port yields them
+ * in order, one completion per `stream()` call (the tool loop in the use case
+ * drives the iterations). Tests push the events they want the model to emit.
+ */
+class ScriptedLlmPort implements LlmPort {
+  /** One entry per completion; each is the list of events that completion yields. */
+  completions: LlmStreamEvent[][] = [];
+  /** The requests received, in order (for assertions). */
+  readonly requests: LlmRequest[] = [];
+  private index = 0;
+
+  async *stream(req: LlmRequest): AsyncGenerator<LlmStreamEvent> {
+    this.requests.push(req);
+    const events = this.completions[this.index] ?? [];
+    this.index++;
+    for (const event of events) yield event;
   }
 }
 
@@ -205,6 +250,48 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     db.dmMessages,
     storyTempStore,
     browser,
+  );
+  // AI assistant (ADR 0029): a real credential store in a temp dir + a
+  // scriptable LLM port (tests push the events the model emits). The tool
+  // registry carries the real read + action catalogs over the `:memory:` DB.
+  const credentialsRoot = await mkdtemp(join(tmpdir(), "igpm-llm-credentials-"));
+  const llmCredentials = new FilesystemLlmCredentialStore(credentialsRoot);
+  const llmPermissionService = new LlmPermissionService(db.llmPermissions);
+  const llmPort = new ScriptedLlmPort();
+  const toolRegistry = new ToolRegistry(llmPermissionService);
+  for (const tool of buildReadTools({
+    accounts: db.accounts,
+    snapshots: db.snapshots,
+    profiles: db.profiles,
+    operations: db.operations,
+    privacyLists: db.privacyLists,
+    tracking: db.tracking,
+    dms: db.dmMessages,
+    storyMedia: db.storyMedia,
+  })) {
+    toolRegistry.register(tool);
+  }
+  for (const tool of buildActionTools({
+    accounts: db.accounts,
+    snapshots: db.snapshots,
+    profiles: db.profiles,
+    operations: db.operations,
+    tracking: db.tracking,
+    chat: db.chat,
+    browser,
+    uow: db.unitOfWork,
+    management,
+  })) {
+    toolRegistry.register(tool);
+  }
+  const chatWithAssistant = new ChatWithAssistantUseCase(
+    db.chat,
+    db.llmProviders,
+    llmCredentials,
+    () => llmPort,
+    new AnalyticsSummaryBuilder(db.accounts, db.snapshots),
+    db.settings,
+    toolRegistry,
   );
   const deps: AppDependencies = {
     guard: new LocalSessionGuard({ port: 4321, protocol: "http" }, TOKEN),
@@ -311,13 +398,36 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
       db.pushSubscriptions,
       () => ({ publicKey: "test-vapid-public-key", privateKey: "test-vapid-private-key" }),
     ),
+    // AI assistant (ADR 0029): provider + permission management, the streaming
+    // chat use case (scriptable LLM port), the disable-flag settings, and the
+    // conversation store.
+    listLlmProviders: new ListLlmProvidersUseCase(db.llmProviders),
+    saveLlmProvider: new SaveLlmProviderUseCase(db.llmProviders, llmCredentials),
+    deleteLlmProvider: new DeleteLlmProviderUseCase(db.llmProviders, llmCredentials),
+    checkLlmProviderConnection: new CheckLlmProviderConnectionUseCase(
+      db.llmProviders,
+      llmCredentials,
+      () => llmPort,
+    ),
+    setLlmPermission: new SetLlmPermissionUseCase(db.llmPermissions, db.llmProviders),
+    applyLlmPermissionPreset: new ApplyLlmPermissionPresetUseCase(
+      db.llmPermissions,
+      db.llmProviders,
+    ),
+    getLlmPermissions: new GetLlmPermissionsUseCase(llmPermissionService),
+    deleteLlmPermission: new DeleteLlmPermissionUseCase(db.llmPermissions),
+    chatWithAssistant,
+    assistantSettings: new AssistantSettingsUseCase(db.settings),
+    chatRepository: db.chat,
+    llmProviders: db.llmProviders,
     ...overrides,
   };
   const app = createApp(deps);
   testDeps.set(app, deps);
   // `db` is returned so route tests can seed fixtures (e.g. tracked snapshots
   // for the movement/trend routes) directly into the in-memory database.
-  return { app, deps, tailscale, db };
+  // `llmPort` is the scriptable LLM adapter the assistant tests drive.
+  return { app, deps, tailscale, db, llmPort, credentialsRoot };
 }
 
 interface RequestOpts {
@@ -579,13 +689,15 @@ describe("API security", () => {
     const body = await readJson(response);
     expect(body.status).toBe("ok");
     expect(body.version).toBe("0.0.0-test");
-    // 15 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 17 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal (ADR 0022), block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link (ADR 0025),
     // DM emoji reactions (ADR 0025), DM voice audio (ADR 0025), paired devices +
     // push subscriptions (remote access, spec `remote-access`), account tracking
-    // (spec `account-tracking`), tracked snapshot partial status (spec `account-tracking`).
-    expect(body.schemaVersion).toBe(15);
+    // (spec `account-tracking`), tracked snapshot partial status (spec `account-tracking`),
+    // LLM assistant tables (ADR 0029, spec `ai-chat`), and the browser-session
+    // permission scope (ADR 0029 amendment).
+    expect(body.schemaVersion).toBe(17);
     expect(typeof body.time).toBe("string");
   });
 
@@ -4723,5 +4835,551 @@ describe("remote access lifecycle", () => {
     expect(enable.status).toBe(401);
     const disable = await request(app, "POST", "/api/remote-access/disable", { token: "no" });
     expect(disable.status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI assistant API (ADR 0029; specs `ai-providers` / `ai-permissions` /
+// `ai-tools` / `ai-chat`) — provider CRUD (keys never echoed), permissions,
+// the SSE chat stream, denied-tool refusal, and the disable flag.
+// ---------------------------------------------------------------------------
+
+describe("AI assistant API — providers", () => {
+  test("creates a provider and never echoes the key", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/llm/providers", {
+      json: {
+        name: "Local Ollama",
+        baseUrl: "http://localhost:11434",
+        protocol: "openai-compatible",
+        model: "llama3",
+        apiKey: "test-key",
+      },
+    });
+    expect(response.status).toBe(200);
+    const provider = await readJson(response);
+    expect(provider.name).toBe("Local Ollama");
+    expect(provider.protocol).toBe("openai-compatible");
+    expect(provider.keyConfigured).toBe(true);
+    // The key is NEVER in the response (spec `ai-providers`: key never echoed).
+    expect(provider.apiKey).toBeUndefined();
+    expect(JSON.stringify(provider)).not.toContain("test-key");
+  });
+
+  test("rejects a provider with a malformed base URL", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/llm/providers", {
+      json: { name: "Bad", baseUrl: "not-a-url", protocol: "openai-compatible", model: "llama3" },
+    });
+    expect(response.status).toBe(400);
+    const body = await readJson(response);
+    expect(body.error.code).toBe("LLM_PROVIDER_INVALID");
+  });
+
+  test("lists, updates, and deletes providers", async () => {
+    const { app } = await makeApp();
+    const created = await readJson(
+      await request(app, "POST", "/api/llm/providers", {
+        json: {
+          name: "P",
+          baseUrl: "http://localhost:11434",
+          protocol: "gemini",
+          model: "gemini-pro",
+        },
+      }),
+    );
+    const list = await readJson(await request(app, "GET", "/api/llm/providers"));
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].id).toBe(created.id);
+
+    const updated = await readJson(
+      await request(app, "PUT", `/api/llm/providers/${created.id}`, {
+        json: {
+          name: "P2",
+          baseUrl: "http://localhost:11434",
+          protocol: "gemini",
+          model: "gemini-flash",
+        },
+      }),
+    );
+    expect(updated.name).toBe("P2");
+    expect(updated.model).toBe("gemini-flash");
+
+    const deleted = await readJson(
+      await request(app, "DELETE", `/api/llm/providers/${created.id}`),
+    );
+    expect(deleted.deleted).toBe(true);
+    const listAfter = await readJson(await request(app, "GET", "/api/llm/providers"));
+    expect(listAfter.items).toHaveLength(0);
+  });
+
+  test("a keyless provider reports keyConfigured false", async () => {
+    const { app } = await makeApp();
+    const provider = await readJson(
+      await request(app, "POST", "/api/llm/providers", {
+        json: {
+          name: "Keyless",
+          baseUrl: "http://localhost:11434",
+          protocol: "openai-compatible",
+          model: "llama3",
+        },
+      }),
+    );
+    expect(provider.keyConfigured).toBe(false);
+  });
+
+  test("connection check reports success and a specific failure", async () => {
+    const { app, llmPort } = await makeApp();
+    const created = await readJson(
+      await request(app, "POST", "/api/llm/providers", {
+        json: {
+          name: "P",
+          baseUrl: "http://localhost:11434",
+          protocol: "openai-compatible",
+          model: "llama3",
+        },
+      }),
+    );
+    // Two checks: the first completion succeeds, the second fails. The scripted
+    // port serves one completion per stream() call, in order.
+    llmPort.completions = [
+      [{ type: "done", usage: null, error: null }],
+      [{ type: "done", usage: null, error: "connection refused" }],
+    ];
+    const ok = await readJson(
+      await request(app, "POST", `/api/llm/providers/${created.id}/check`),
+    );
+    expect(ok.ok).toBe(true);
+    expect(ok.reason).toBeNull();
+    const fail = await readJson(
+      await request(app, "POST", `/api/llm/providers/${created.id}/check`),
+    );
+    expect(fail.ok).toBe(false);
+    expect(fail.reason).toContain("connection refused");
+  });
+
+  test("provider routes are token-gated", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "GET", "/api/llm/providers", { token: "no" });
+    expect(response.status).toBe(401);
+  });
+});
+
+describe("AI assistant API — permissions", () => {
+  test("reads the effective permissions (conservative fresh-install defaults)", async () => {
+    const { app } = await makeApp();
+    const view = await readJson(await request(app, "GET", "/api/llm/permissions"));
+    // Read data + scans granted; sensitive reads, local deletes, and
+    // Instagram-change proposals denied (spec `ai-permissions`).
+    expect(view.effective["read.analytics"]).toBe(true);
+    expect(view.effective["read.relationships"]).toBe(true);
+    expect(view.effective["action.scans"]).toBe(true);
+    expect(view.effective["read.dms"]).toBe(false);
+    expect(view.effective["read.story_media"]).toBe(false);
+    expect(view.effective["action.local_deletes"]).toBe(false);
+    expect(view.effective["action.instagram_changes"]).toBe(false);
+    expect(view.rows).toEqual([]);
+  });
+
+  test("sets a granular override that changes the effective grant", async () => {
+    const { app } = await makeApp();
+    const row = await readJson(
+      await request(app, "POST", "/api/llm/permissions", {
+        json: { scope: "read.dms", granted: true },
+      }),
+    );
+    expect(row.scope).toBe("read.dms");
+    expect(row.granted).toBe(true);
+    expect(row.surface).toBeNull();
+    expect(row.providerId).toBeNull();
+    const view = await readJson(await request(app, "GET", "/api/llm/permissions"));
+    expect(view.effective["read.dms"]).toBe(true);
+  });
+
+  test("applies a preset that populates every scope at the layer", async () => {
+    const { app } = await makeApp();
+    const applied = await readJson(
+      await request(app, "POST", "/api/llm/permissions/preset", {
+        json: { preset: "read_only" },
+      }),
+    );
+    expect(applied.applied).toBe(true);
+    const view = await readJson(await request(app, "GET", "/api/llm/permissions"));
+    // read_only grants the read scopes, denies sensitive reads + actions.
+    expect(view.effective["read.analytics"]).toBe(true);
+    expect(view.effective["read.dms"]).toBe(false);
+    expect(view.effective["action.scans"]).toBe(false);
+    // Every scope in the catalog got a row at the global layer.
+    expect(view.rows.length).toBeGreaterThan(0);
+  });
+
+  test("refuses a permission row that sets both surface and providerId", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/llm/permissions", {
+      json: { surface: "assistant", providerId: "some-provider", scope: "read.dms", granted: true },
+    });
+    expect(response.status).toBe(400);
+    const body = await readJson(response);
+    expect(body.error.code).toBe("LLM_PERMISSION_INVALID");
+  });
+});
+
+describe("AI assistant API — settings (disable flag)", () => {
+  test("reads the opt-out default (enabled) and writes the flag", async () => {
+    const { app } = await makeApp();
+    const initial = await readJson(await request(app, "GET", "/api/llm/settings"));
+    expect(initial.enabled).toBe(true);
+    const off = await readJson(
+      await request(app, "PUT", "/api/llm/settings", { json: { enabled: false } }),
+    );
+    expect(off.enabled).toBe(false);
+    const after = await readJson(await request(app, "GET", "/api/llm/settings"));
+    expect(after.enabled).toBe(false);
+  });
+});
+
+/** Parses an SSE body into its event objects. */
+function parseSse(text: string): Array<Record<string, unknown>> {
+  return text
+    .split("\n\n")
+    .filter((chunk) => chunk.startsWith("data: "))
+    .map((chunk) => JSON.parse(chunk.slice("data: ".length)) as Record<string, unknown>);
+}
+
+describe("AI assistant API — chat", () => {
+  /** Creates a provider + conversation and returns their ids. */
+  async function makeConversation(app: App) {
+    const provider = await readJson(
+      await request(app, "POST", "/api/llm/providers", {
+        json: {
+          name: "P",
+          baseUrl: "http://localhost:11434",
+          protocol: "openai-compatible",
+          model: "llama3",
+        },
+      }),
+    );
+    const conversation = await readJson(
+      await request(app, "POST", "/api/llm/chat/conversations", {
+        json: { providerId: provider.id },
+      }),
+    );
+    return { providerId: provider.id as string, conversationId: conversation.id as string };
+  }
+
+  test("streams a chat response incrementally over SSE", async () => {
+    const { app, llmPort } = await makeApp();
+    const { conversationId } = await makeConversation(app);
+    // Two text deltas, then done — the deltas must arrive as separate events.
+    llmPort.completions = [
+      [
+        { type: "text-delta", text: "Hello" },
+        { type: "text-delta", text: " there" },
+        { type: "done", usage: null, error: null },
+      ],
+    ];
+    const response = await request(
+      app,
+      "POST",
+      `/api/llm/chat/conversations/${conversationId}/messages`,
+      { json: { message: "Hi" } },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    const events = parseSse(await response.text());
+    expect(events).toEqual([
+      { type: "text-delta", text: "Hello" },
+      { type: "text-delta", text: " there" },
+      { type: "done", usage: null, error: null },
+    ]);
+    // The turn is persisted: the user message + the assembled assistant text.
+    const detail = await readJson(
+      await request(app, "GET", `/api/llm/chat/conversations/${conversationId}`),
+    );
+    const roles = detail.messages.map((m: { role: string }) => m.role);
+    expect(roles).toContain("user");
+    const assistant = detail.messages.find(
+      (m: { role: string }) => m.role === "assistant",
+    );
+    expect(assistant.content).toBe("Hello there");
+  });
+
+  test("refuses chat when the assistant is disabled (server-side flag)", async () => {
+    const { app, llmPort } = await makeApp();
+    const { conversationId } = await makeConversation(app);
+    await request(app, "PUT", "/api/llm/settings", { json: { enabled: false } });
+    llmPort.completions = [[{ type: "done", usage: null, error: null }]];
+    const response = await request(
+      app,
+      "POST",
+      `/api/llm/chat/conversations/${conversationId}/messages`,
+      { json: { message: "Hi" } },
+    );
+    expect(response.status).toBe(409);
+    const body = await readJson(response);
+    expect(body.error.code).toBe("CHAT_DISABLED");
+    // No completion was requested — the refusal happens before the LLM call.
+    expect(llmPort.requests).toHaveLength(0);
+  });
+
+  test("refuses chat with no provider selected", async () => {
+    const { app, db, llmPort } = await makeApp();
+    // The API's create route requires a real provider, so build the
+    // provider-less conversation directly through the repository (the chat use
+    // case is the enforcement point: it refuses a null providerId).
+    await db.chat.createConversation({
+      id: "conv-noprovider",
+      providerId: null,
+      accountId: null,
+      title: "No provider",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    llmPort.completions = [[{ type: "done", usage: null, error: null }]];
+    const response = await request(
+      app,
+      "POST",
+      "/api/llm/chat/conversations/conv-noprovider/messages",
+      { json: { message: "Hi" } },
+    );
+    expect(response.status).toBe(409);
+    const body = await readJson(response);
+    expect(body.error.code).toBe("CHAT_PROVIDER_REQUIRED");
+    expect(llmPort.requests).toHaveLength(0);
+  });
+
+  test("a denied tool call is refused at execution (server-side enforcement)", async () => {
+    const { app, llmPort } = await makeApp();
+    const { conversationId } = await makeConversation(app);
+    // The model calls a DENIED tool (read_dms — read.dms is not granted by
+    // default), then produces a final answer. The registry refuses the call at
+    // the point of execution (the model's tool list is a hint, never the gate).
+    llmPort.completions = [
+      [
+        { type: "tool-call", call: { id: "call-1", name: "read_dms", args: {} } },
+        { type: "done", usage: null, error: null },
+      ],
+      [
+        { type: "text-delta", text: "I can't read your DMs." },
+        { type: "done", usage: null, error: null },
+      ],
+    ];
+    const response = await request(
+      app,
+      "POST",
+      `/api/llm/chat/conversations/${conversationId}/messages`,
+      { json: { message: "Read my DMs" } },
+    );
+    expect(response.status).toBe(200);
+    const events = parseSse(await response.text());
+    // The tool-call event is forwarded, then the final text, then done.
+    expect(events[0]).toEqual({ type: "tool-call", name: "read_dms" });
+    // The persisted tool message carries the explicit refusal.
+    const detail = await readJson(
+      await request(app, "GET", `/api/llm/chat/conversations/${conversationId}`),
+    );
+    const toolMessage = detail.messages.find((m: { role: string }) => m.role === "tool");
+    expect(toolMessage).toBeDefined();
+    expect(toolMessage.content).toContain("Permission denied");
+    expect(toolMessage.content).toContain("read.dms");
+  });
+
+  test("reports a clear error when the endpoint is unreachable", async () => {
+    const { app, llmPort } = await makeApp();
+    const { conversationId } = await makeConversation(app);
+    // The adapter yields a done event with an error (unreachable endpoint).
+    llmPort.completions = [
+      [{ type: "done", usage: null, error: "fetch failed: endpoint unreachable" }],
+    ];
+    const response = await request(
+      app,
+      "POST",
+      `/api/llm/chat/conversations/${conversationId}/messages`,
+      { json: { message: "Hi" } },
+    );
+    expect(response.status).toBe(200);
+    const events = parseSse(await response.text());
+    const done = events.find((e) => e.type === "done");
+    expect(done).toBeDefined();
+    expect(done!.error).toContain("endpoint unreachable");
+  });
+
+  test("refuses a conversation with an unknown provider", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "POST", "/api/llm/chat/conversations", {
+      json: { providerId: "no-such-provider" },
+    });
+    expect(response.status).toBe(404);
+    const body = await readJson(response);
+    expect(body.error.code).toBe("LLM_PROVIDER_NOT_FOUND");
+  });
+
+  test("clears the conversation history", async () => {
+    const { app } = await makeApp();
+    await makeConversation(app);
+    await makeConversation(app); // a second conversation
+    const result = await readJson(await request(app, "DELETE", "/api/llm/chat/history"));
+    expect(result.deleted).toBe(2);
+    const list = await readJson(await request(app, "GET", "/api/llm/chat/conversations"));
+    expect(list.items).toHaveLength(0);
+  });
+
+  test("deletes a single conversation", async () => {
+    const { app } = await makeApp();
+    const { conversationId } = await makeConversation(app);
+    const deleted = await readJson(
+      await request(app, "DELETE", `/api/llm/chat/conversations/${conversationId}`),
+    );
+    expect(deleted.deleted).toBe(true);
+    const missing = await request(app, "GET", `/api/llm/chat/conversations/${conversationId}`);
+    expect(missing.status).toBe(404);
+  });
+});
+
+describe("assistant SSE stream — keepalive", () => {
+  test("emits a heartbeat comment while the generator is quiet", async () => {
+    // A generator that yields one event, pauses longer than the heartbeat
+    // interval, then finishes — the stream must emit a `: ping` comment while
+    // it waits, so a quiet stream (the model thinking, a tool running) never
+    // looks idle to the connection.
+    async function* slowGenerator(): AsyncGenerator<ChatStreamEvent> {
+      yield { type: "text-delta", text: "Hello" };
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      yield { type: "done", usage: null, error: null };
+    }
+    const generator = slowGenerator();
+    const first = await generator.next();
+    const stream = createChatEventStream(first, generator, 20); // 20ms heartbeat
+    const text = await new Response(stream).text();
+    // The keepalive comment is present (the generator paused well over 20ms)…
+    expect(text).toContain(": ping\n\n");
+    // …and the events still parse cleanly (the comment is transparent).
+    expect(parseSse(text)).toEqual([
+      { type: "text-delta", text: "Hello" },
+      { type: "done", usage: null, error: null },
+    ]);
+  });
+
+  test("a fast stream carries no heartbeat and parses cleanly", async () => {
+    // A generator that finishes before the heartbeat interval: no comment is
+    // emitted, and the interval is cleared (no lingering timer).
+    async function* fastGenerator(): AsyncGenerator<ChatStreamEvent> {
+      yield { type: "text-delta", text: "Hi" };
+      yield { type: "done", usage: null, error: null };
+    }
+    const generator = fastGenerator();
+    const first = await generator.next();
+    const stream = createChatEventStream(first, generator, 50);
+    const text = await new Response(stream).text();
+    expect(text).not.toContain(": ping");
+    expect(parseSse(text)).toEqual([
+      { type: "text-delta", text: "Hi" },
+      { type: "done", usage: null, error: null },
+    ]);
+  });
+});
+
+describe("AI assistant — end-to-end integration", () => {
+  test("a chat turn calls a read tool and a Tier C proposal lands in awaiting_confirmation", async () => {
+    const { app, llmPort } = await makeApp();
+    const { account } = await accountWithSnapshot(app);
+
+    // Configure a fake provider and grant the Instagram-change scope (the
+    // proposal tool is denied by default — the grant is the only gate).
+    const provider = await readJson(
+      await request(app, "POST", "/api/llm/providers", {
+        json: {
+          name: "Integration",
+          baseUrl: "http://localhost:11434",
+          protocol: "openai-compatible",
+          model: "llama3",
+        },
+      }),
+    );
+    await request(app, "POST", "/api/llm/permissions", {
+      json: { scope: "action.instagram_changes", granted: true },
+    });
+    const conversation = await readJson(
+      await request(app, "POST", "/api/llm/chat/conversations", {
+        json: { providerId: provider.id, accountId: account.id },
+      }),
+    );
+
+    // Three completions: (1) the read tool, (2) the Tier C proposal, (3) the
+    // final answer. The tool loop drives one completion per iteration.
+    llmPort.completions = [
+      [
+        { type: "tool-call", call: { id: "call-1", name: "get_analytics", args: {} } },
+        { type: "done", usage: null, error: null },
+      ],
+      [
+        {
+          type: "tool-call",
+          call: {
+            id: "call-2",
+            name: "propose_instagram_change",
+            args: { type: "UNFOLLOW_ACCOUNT", profileIds: ["ig:5"] },
+          },
+        },
+        { type: "done", usage: null, error: null },
+      ],
+      [
+        { type: "text-delta", text: "Done — the unfollow draft awaits your confirmation." },
+        { type: "done", usage: null, error: null },
+      ],
+    ];
+
+    const response = await request(
+      app,
+      "POST",
+      `/api/llm/chat/conversations/${conversation.id}/messages`,
+      { json: { message: "Summarize my account and propose unfollowing dave" } },
+    );
+    expect(response.status).toBe(200);
+    const events = parseSse(await response.text());
+    // Both tool calls are forwarded, then the final text, then done.
+    expect(events[0]).toEqual({ type: "tool-call", name: "get_analytics" });
+    expect(events[1]).toEqual({ type: "tool-call", name: "propose_instagram_change" });
+    expect(events[2]).toEqual({
+      type: "text-delta",
+      text: "Done — the unfollow draft awaits your confirmation.",
+    });
+    expect(events[3]).toEqual({ type: "done", usage: null, error: null });
+
+    // The persisted messages: user, assistant (tool call), tool (analytics),
+    // assistant (tool call), tool (proposal), assistant (final text).
+    const detail = await readJson(
+      await request(app, "GET", `/api/llm/chat/conversations/${conversation.id}`),
+    );
+    const toolMessages = detail.messages.filter(
+      (m: { role: string }) => m.role === "tool",
+    );
+    expect(toolMessages).toHaveLength(2);
+    // The read tool result carries the snapshot counts.
+    const analytics = JSON.parse(toolMessages[0].content) as {
+      ok: boolean;
+      data?: { followerCount?: number; followingCount?: number };
+    };
+    expect(analytics.ok).toBe(true);
+    expect(analytics.data?.followerCount).toBe(3);
+    expect(analytics.data?.followingCount).toBe(2);
+    // The proposal tool result carries the operation id + awaiting status.
+    const proposal = JSON.parse(toolMessages[1].content) as {
+      ok: boolean;
+      data?: { operationId?: string; status?: string };
+    };
+    expect(proposal.ok).toBe(true);
+    expect(proposal.data?.status).toBe("awaiting_confirmation");
+    expect(proposal.data?.operationId).toBeTruthy();
+
+    // The Tier C proposal landed in awaiting_confirmation — the assistant has
+    // NO execution path of its own (design D5): the user confirms the draft in
+    // the dashboard and the existing supervised run performs it.
+    const operation = await readJson(
+      await request(app, "GET", `/api/operations/${proposal.data!.operationId}`),
+    );
+    expect(operation.operation.status).toBe("awaiting_confirmation");
+    expect(operation.operation.type).toBe("UNFOLLOW_ACCOUNT");
+    expect(operation.total).toBe(1);
   });
 });

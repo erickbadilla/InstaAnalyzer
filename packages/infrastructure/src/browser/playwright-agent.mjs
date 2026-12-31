@@ -617,6 +617,25 @@
  *    carries the viewer too, so collect drops `job.self` from the result
  *    (self-exclusion, design D4) — the stored rows match the modal path's. A missing
  *    user ID (signal timeout) skips the fast path and runs the modal (same rails).
+ *  - **Friendships per-user field census (2026-12-30, probe
+ *    job-tmp/probe-friendships-fields.mjs — the viewer's own followers +
+ *    following, read-only, one page each):** each `users[]` node carries
+ *    `pk`/`id`/`strong_id__`/`pk_id` (the same numeric user id under four
+ *    aliases), `fbid_v2`, `username`, `full_name`, `profile_pic_url`
+ *    (signed, ~564 chars), `profile_pic_id`, `is_private`, `is_verified`,
+ *    `account_badges` (array; empty on the sampled accounts),
+ *    `has_anonymous_profile_picture`, `latest_reel_media`,
+ *    `reel_media_seen_timestamp`, `third_party_downloads_enabled`; the
+ *    FOLLOWING list additionally carries `is_favorite` (the Close-Friends /
+ *    favorite flag). **NOT present:** `bio`/`biography` (per-user profile
+ *    data — a separate fetch, never in the list) and `followed_by` /
+ *    `follows_you` / `mutual_followers` / `friendship_status` (the
+ *    not-following-back signal is NOT free here — it is computed by
+ *    set-differencing the followers vs. following lists). The top-level
+ *    envelope is pagination/control only (`has_more`, `next_max_id`,
+ *    `page_size`, `big_list`, `groups`, `status`, etc.). Analysis-useful
+ *    free signals currently discarded: `pk` (stable cross-snapshot
+ *    identity), `is_private`, `is_verified`, `is_favorite`.
  */
 
 /*

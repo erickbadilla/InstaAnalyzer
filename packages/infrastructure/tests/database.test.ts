@@ -38,13 +38,15 @@ function makeProfile(id: string, username: string) {
 
 describe("migrations", () => {
   test("applies the schema and is idempotent", () => {
-    // 14 migrations: base schema, story operation types, close friends (ADR 0015),
+    // 17 migrations: base schema, story operation types, close friends (ADR 0015),
     // post-audience removal, block/unblock (ADR 0023), story media (ADR 0024),
     // DM messages (ADR 0025), DM message media (ADR 0025), DM tap-through link
     // (ADR 0025), DM emoji reactions (ADR 0025), DM voice audio (ADR 0025),
     // paired devices + push subscriptions (remote access, spec `remote-access`),
-    // account tracking (spec `account-tracking`).
-    expect(context.schemaVersion()).toBe(15);
+    // account tracking (spec `account-tracking`), tracked snapshot partial status,
+    // the LLM assistant tables (ADR 0029), and the browser-session permission
+    // scope (ADR 0029 amendment).
+    expect(context.schemaVersion()).toBe(17);
     expect(context.migrate().applied).toBe(0);
     const tables = (
       context.db
@@ -122,9 +124,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v2–v15 (everything unapplied)
+      const upgraded = createDatabaseContext(path); // runs v2–v17 (everything unapplied)
       try {
-        expect(upgraded.schemaVersion()).toBe(15);
+        expect(upgraded.schemaVersion()).toBe(17);
         const loaded = await upgraded.operations.getById(op.id);
         expect(loaded!.type).toBe("HIDE_STORY_FROM_SELECTION");
         const items = await upgraded.operations.getItems(op.id);
@@ -250,9 +252,9 @@ describe("migrations", () => {
       ).run("it_keep", "op_keep", profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v4–v15 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v4–v17 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(15);
+        expect(upgraded.schemaVersion()).toBe(17);
 
         // Post-audience rows are gone — list, members, operation, items.
         expect(await upgraded.privacyLists.getById("pl_pa")).toBeNull();
@@ -360,9 +362,9 @@ describe("migrations", () => {
       ).run(item.id, op.id, profile.id, nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v5–v15 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v5–v17 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(15);
+        expect(upgraded.schemaVersion()).toBe(17);
 
         // Existing rows survived both rebuilds.
         const entries = await upgraded.snapshots.listEntries(snapshot.id);
@@ -434,9 +436,9 @@ describe("migrations", () => {
       ).run(profile.id, profile.username, nowIso(), nowIso());
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v14–v15 (the unapplied migrations)
+      const upgraded = createDatabaseContext(path); // runs v14–v17 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(15);
+        expect(upgraded.schemaVersion()).toBe(17);
 
         // The new tables accept a full round-trip: target → snapshot →
         // entries → attempt.
@@ -556,9 +558,9 @@ describe("migrations", () => {
       ).run();
       closeDatabase(db);
 
-      const upgraded = createDatabaseContext(path); // runs v15 (the unapplied migration)
+      const upgraded = createDatabaseContext(path); // runs v15–v17 (the unapplied migrations)
       try {
-        expect(upgraded.schemaVersion()).toBe(15);
+        expect(upgraded.schemaVersion()).toBe(17);
 
         // The existing snapshot + entry survived the rebuild untouched.
         const snapshot = (
@@ -594,6 +596,338 @@ describe("migrations", () => {
             )
             .run(nowIso(), nowIso()),
         ).toThrow();
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v16 migration adds the LLM assistant tables (ADR 0029; spec
+  // `ai-providers` / `ai-permissions` / `ai-chat`): purely additive, so the
+  // replay verifies the four new tables apply cleanly on a v15 database,
+  // their columns/constraints hold, and the FK semantics behave (provider
+  // deletion cascades its permission rows; conversation deletion cascades
+  // its messages; a deleted provider/account clears the conversation's
+  // references without losing the history).
+  test("v15 → v16 upgrade adds the LLM assistant tables", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v16-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v15 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 15)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+      const account = makeAccount("V16", "v16_user");
+      db.query(
+        "INSERT INTO accounts (id, display_name, instagram_username, is_private, created_at, updated_at) VALUES (?, ?, ?, NULL, ?, ?)",
+      ).run(account.id, account.displayName, account.instagramUsername, nowIso(), nowIso());
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v16–v17 (the unapplied migrations)
+      try {
+        expect(upgraded.schemaVersion()).toBe(17);
+
+        // The four tables exist.
+        const tables = (
+          upgraded.db
+            .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .all() as unknown as Array<{ name: string }>
+        ).map((r) => r.name);
+        expect(tables).toEqual(
+          expect.arrayContaining([
+            "llm_providers",
+            "llm_permissions",
+            "chat_conversations",
+            "chat_messages",
+          ]),
+        );
+
+        // The expected columns exist on each table.
+        const columnsOf = (table: string): string[] =>
+          (
+            upgraded.db.query(`PRAGMA table_info(${table})`).all() as unknown as Array<{
+              name: string;
+            }>
+          ).map((c) => c.name);
+        expect(columnsOf("llm_providers")).toEqual([
+          "id",
+          "name",
+          "base_url",
+          "protocol",
+          "model",
+          "credential_ref",
+          "created_at",
+          "updated_at",
+        ]);
+        expect(columnsOf("llm_permissions")).toEqual([
+          "id",
+          "surface",
+          "provider_id",
+          "scope",
+          "granted",
+        ]);
+        expect(columnsOf("chat_conversations")).toEqual([
+          "id",
+          "provider_id",
+          "account_id",
+          "title",
+          "created_at",
+          "updated_at",
+        ]);
+        expect(columnsOf("chat_messages")).toEqual([
+          "id",
+          "conversation_id",
+          "role",
+          "content",
+          "tool_calls",
+          "tool_call_id",
+          "created_at",
+        ]);
+
+        // A provider round-trips (non-secret config only — no key column).
+        upgraded.db
+          .query(
+            `INSERT INTO llm_providers (id, name, base_url, protocol, model, credential_ref, created_at, updated_at)
+             VALUES ('lp_1', 'Local', 'http://localhost:11434/v1', 'openai-compatible', 'llama3', NULL, ?, ?)`,
+          )
+          .run(nowIso(), nowIso());
+        // An unknown protocol is refused by the CHECK.
+        expect(() =>
+          upgraded.db
+            .query(
+              `INSERT INTO llm_providers (id, name, base_url, protocol, model, created_at, updated_at)
+               VALUES ('lp_bad', 'Bad', 'http://x.dev', 'grpc', 'm', ?, ?)`,
+            )
+            .run(nowIso(), nowIso()),
+        ).toThrow();
+
+        // Permission rows: the three layers, and the constraints.
+        const insertPerm = (
+          id: string,
+          surface: string | null,
+          providerId: string | null,
+          scope: string,
+          granted: number,
+        ) =>
+          upgraded.db
+            .query(
+              "INSERT INTO llm_permissions (id, surface, provider_id, scope, granted) VALUES (?, ?, ?, ?, ?)",
+            )
+            .run(id, surface, providerId, scope, granted);
+        insertPerm("perm_g", null, null, "read.analytics", 1); // global
+        insertPerm("perm_s", "assistant", null, "read.dms", 0); // surface
+        insertPerm("perm_p", null, "lp_1", "action.scans", 1); // provider
+        // At most one of surface / provider_id is set.
+        expect(() => insertPerm("perm_x", "assistant", "lp_1", "read.analytics", 1)).toThrow();
+        // An unknown scope is refused by the CHECK.
+        expect(() => insertPerm("perm_bad", null, null, "read.everything", 1)).toThrow();
+        // One row per (layer, scope): a second global row for the same scope
+        // violates the expression unique index.
+        expect(() => insertPerm("perm_g2", null, null, "read.analytics", 0)).toThrow();
+        // The same scope at a DIFFERENT layer is fine.
+        insertPerm("perm_s2", "assistant", null, "read.analytics", 0);
+
+        // Deleting the provider cascades its permission rows (the global and
+        // surface rows survive).
+        upgraded.db.query("DELETE FROM llm_providers WHERE id = 'lp_1'").run();
+        const remaining = (
+          upgraded.db
+            .query("SELECT id FROM llm_permissions ORDER BY id")
+            .all() as unknown as Array<{ id: string }>
+        ).map((r) => r.id);
+        expect(remaining).toEqual(["perm_g", "perm_s", "perm_s2"]);
+
+        // Conversations + messages: the history round-trips, the conversation
+        // deletion cascades its messages, and a deleted provider/account
+        // clears the references without losing the history.
+        upgraded.db
+          .query(
+            `INSERT INTO llm_providers (id, name, base_url, protocol, model, created_at, updated_at)
+             VALUES ('lp_2', 'Hosted', 'https://api.example.com/v1', 'openai-compatible', 'gpt-4o', ?, ?)`,
+          )
+          .run(nowIso(), nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO chat_conversations (id, provider_id, account_id, title, created_at, updated_at)
+             VALUES ('cc_1', 'lp_2', ?, 'New chat', ?, ?)`,
+          )
+          .run(account.id, nowIso(), nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO chat_messages (id, conversation_id, role, content, tool_calls, tool_call_id, created_at)
+             VALUES ('cm_1', 'cc_1', 'user', 'hello', NULL, NULL, ?)`,
+          )
+          .run(nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO chat_messages (id, conversation_id, role, content, tool_calls, tool_call_id, created_at)
+             VALUES ('cm_2', 'cc_1', 'assistant', '', '[{"id":"call_1","name":"get_analytics","args":{}}]', NULL, ?)`,
+          )
+          .run(nowIso());
+        upgraded.db
+          .query(
+            `INSERT INTO chat_messages (id, conversation_id, role, content, tool_calls, tool_call_id, created_at)
+             VALUES ('cm_3', 'cc_1', 'tool', '{"ok":true}', NULL, 'call_1', ?)`,
+          )
+          .run(nowIso());
+        // An unknown role is refused by the CHECK.
+        expect(() =>
+          upgraded.db
+            .query(
+              `INSERT INTO chat_messages (id, conversation_id, role, content, created_at)
+               VALUES ('cm_bad', 'cc_1', 'system', 'x', ?)`,
+            )
+            .run(nowIso()),
+        ).toThrow();
+
+        // Deleting the provider clears the conversation's reference but keeps
+        // the history (SET NULL).
+        upgraded.db.query("DELETE FROM llm_providers WHERE id = 'lp_2'").run();
+        const convAfterProvider = upgraded.db
+          .query("SELECT provider_id, account_id FROM chat_conversations WHERE id = 'cc_1'")
+          .get() as { provider_id: string | null; account_id: string | null };
+        expect(convAfterProvider.provider_id).toBeNull();
+        expect(convAfterProvider.account_id).toBe(account.id);
+
+        // Deleting the account clears the account reference too.
+        await upgraded.accounts.delete(account.id);
+        const convAfterAccount = upgraded.db
+          .query("SELECT provider_id, account_id FROM chat_conversations WHERE id = 'cc_1'")
+          .get() as { provider_id: string | null; account_id: string | null };
+        expect(convAfterAccount.account_id).toBeNull();
+        // The messages survived both deletions.
+        const msgCount = (
+          upgraded.db
+            .query("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id = 'cc_1'")
+            .get() as { n: number }
+        ).n;
+        expect(msgCount).toBe(3);
+
+        // Deleting the conversation cascades its messages.
+        upgraded.db.query("DELETE FROM chat_conversations WHERE id = 'cc_1'").run();
+        const orphan = (
+          upgraded.db
+            .query("SELECT COUNT(*) AS n FROM chat_messages WHERE conversation_id = 'cc_1'")
+            .get() as { n: number }
+        ).n;
+        expect(orphan).toBe(0);
+      } finally {
+        upgraded.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The v17 migration rebuilds `llm_permissions` to widen the scope CHECK
+  // (adding `action.browser_session`). Replay a v16-only database: seed
+  // permission rows under the old 12-scope constraint, apply v17, and verify
+  // the rows survived the rebuild, the new scope is accepted, unknown scopes
+  // are still refused, the one-row-per-(layer, scope) index still holds, and
+  // the provider FK still cascades.
+  test("v16 → v17 upgrade preserves permissions and widens the scope CHECK", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "igpm-db-v17-"));
+    try {
+      const path = join(dir, "igpm.db");
+      const db = openDatabase(path);
+      // Apply v1–v16 only, as an existing installation would have.
+      db.exec(`
+        CREATE TABLE migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+      for (const migration of MIGRATIONS.slice(0, 16)) {
+        db.exec(migration.up);
+        db.query("INSERT INTO migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+          migration.version,
+          migration.name,
+          nowIso(),
+        );
+      }
+      // A provider + permission rows across the three layers, all under the
+      // old 12-scope constraint.
+      db.query(
+        `INSERT INTO llm_providers (id, name, base_url, protocol, model, credential_ref, created_at, updated_at)
+         VALUES ('lp_1', 'Local', 'http://localhost:11434/v1', 'openai-compatible', 'llama3', NULL, ?, ?)`,
+      ).run(nowIso(), nowIso());
+      db.query(
+        "INSERT INTO llm_permissions (id, surface, provider_id, scope, granted) VALUES (?, ?, ?, ?, ?)",
+      ).run("perm_g", null, null, "read.analytics", 1);
+      db.query(
+        "INSERT INTO llm_permissions (id, surface, provider_id, scope, granted) VALUES (?, ?, ?, ?, ?)",
+      ).run("perm_s", "assistant", null, "read.dms", 0);
+      db.query(
+        "INSERT INTO llm_permissions (id, surface, provider_id, scope, granted) VALUES (?, ?, ?, ?, ?)",
+      ).run("perm_p", null, "lp_1", "action.scans", 1);
+      closeDatabase(db);
+
+      const upgraded = createDatabaseContext(path); // runs v17 (the unapplied migration)
+      try {
+        expect(upgraded.schemaVersion()).toBe(17);
+
+        // The three pre-existing rows survived the rebuild untouched.
+        const rows = (
+          upgraded.db
+            .query(
+              "SELECT id, surface, provider_id, scope, granted FROM llm_permissions ORDER BY id",
+            )
+            .all() as unknown as Array<{
+            id: string;
+            surface: string | null;
+            provider_id: string | null;
+            scope: string;
+            granted: number;
+          }>
+        );
+        expect(rows.map((r) => r.id)).toEqual(["perm_g", "perm_p", "perm_s"]);
+        expect(rows.find((r) => r.id === "perm_p")!.provider_id).toBe("lp_1");
+
+        const insertPerm = (
+          id: string,
+          surface: string | null,
+          providerId: string | null,
+          scope: string,
+          granted: number,
+        ) =>
+          upgraded.db
+            .query(
+              "INSERT INTO llm_permissions (id, surface, provider_id, scope, granted) VALUES (?, ?, ?, ?, ?)",
+            )
+            .run(id, surface, providerId, scope, granted);
+
+        // The widened CHECK accepts the new browser-session scope.
+        insertPerm("perm_bs", null, null, "action.browser_session", 1);
+        // An unknown scope is still refused by the CHECK.
+        expect(() => insertPerm("perm_bad", null, null, "read.everything", 1)).toThrow();
+        // One row per (layer, scope): a second global row for the same scope
+        // violates the recreated expression unique index.
+        expect(() => insertPerm("perm_g2", null, null, "read.analytics", 0)).toThrow();
+
+        // The provider FK still cascades its permission rows.
+        upgraded.db.query("DELETE FROM llm_providers WHERE id = 'lp_1'").run();
+        const remaining = (
+          upgraded.db
+            .query("SELECT id FROM llm_permissions ORDER BY id")
+            .all() as unknown as Array<{ id: string }>
+        ).map((r) => r.id);
+        expect(remaining).toEqual(["perm_bs", "perm_g", "perm_s"]);
       } finally {
         upgraded.close();
       }

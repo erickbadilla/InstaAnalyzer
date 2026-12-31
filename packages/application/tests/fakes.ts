@@ -8,9 +8,13 @@
 import {
   analyzeRelationships,
   type Account,
+  type ChatConversation,
+  type ChatMessage,
   type DmMessage,
   type InstagramProfile,
   type ImportRecord,
+  type LlmPermission,
+  type LlmProvider,
   type Operation,
   type OperationItem,
   type OperationItemStatus,
@@ -32,11 +36,19 @@ import type {
   BrowserCollectStatus,
   BrowserScanResult,
   BrowserScanStatus,
+  BrowserSessionPhase,
   BrowserSessionPort,
   BrowserSessionState,
+  ChatRepository,
   DMInboxScanResult,
   DMReadResult,
   DmMessageRepository,
+  LlmCredentialStore,
+  LlmPermissionRepository,
+  LlmPort,
+  LlmProviderRepository,
+  LlmRequest,
+  LlmStreamEvent,
   OperationListQuery,
   OperationRepository,
   PairedDevice,
@@ -947,4 +959,352 @@ export class FakeStoryTrayBrowser implements BrowserSessionPort {
     throw new Error("not used");
   }
   async dispose(): Promise<void> {}
+}
+
+/**
+ * A scriptable browser session for the assistant's action-tool tests: the
+ * session phase (the scan gate) and the three scan results are settable, and
+ * every scan call is recorded. The remaining port methods are unused here.
+ */
+export class FakeAssistantBrowser implements BrowserSessionPort {
+  sessionPhase: BrowserSessionPhase = "active";
+  /** The state `launch` returns (settable to exercise the open-browser tool). */
+  launchResult: BrowserSessionState = { phase: "active", message: null, loggedIn: true };
+  collectResultStatus: BrowserCollectStatus = {
+    state: "done",
+    message: null,
+    fresh: true,
+    startedAt: null,
+    jobId: 1,
+    followers: 10,
+    following: 5,
+    blocked: 0,
+    followersTotal: 10,
+    followingTotal: 5,
+  };
+  scanResultStatus: BrowserScanStatus = {
+    state: "done",
+    message: null,
+    fresh: true,
+    startedAt: null,
+    jobId: 1,
+    username: "target",
+    isPrivate: false,
+    followersTotal: 100,
+    followingTotal: 50,
+    followers: 100,
+    following: 50,
+    reason: null,
+    restrictedKind: null,
+  };
+  /**
+   * The result `scanProfileResult` returns — the ingest source for the
+   * `scan_tracked_target` tool (which reuses `ScanTargetUseCase`). A
+   * full-success capture: both lists to their header totals, so the ingest
+   * stores a full snapshot with readable members.
+   */
+  scanResult: BrowserScanResult | null = {
+    jobId: 1,
+    username: "target",
+    isPrivate: false,
+    followersTotal: 2,
+    followingTotal: 2,
+    followers: {
+      count: 2,
+      people: [
+        { username: "fan.one", displayName: "Fan One", following: true, avatarKey: null },
+        { username: "fan_two", displayName: null, following: false, avatarKey: null },
+      ],
+    },
+    following: {
+      count: 2,
+      people: [
+        { username: "followed.a", displayName: null, following: true, avatarKey: null },
+        { username: "followed.b", displayName: null, following: true, avatarKey: null },
+      ],
+    },
+    followersCaptured: true,
+    followingCaptured: true,
+    reason: null,
+    restrictedKind: null,
+    capturedAt: "2026-12-23T00:00:00.000Z",
+  };
+  trayResult: StoryTrayScanResult = {
+    hits: [],
+    source: "none",
+    restricted: false,
+    message: "No tray found.",
+  };
+
+  readonly inspectCalls: string[] = [];
+  readonly collectCalls: string[] = [];
+  readonly scanCalls: Array<{ accountId: string; username: string }> = [];
+  readonly trayCalls: string[] = [];
+  readonly launchCalls: string[] = [];
+
+  async inspect(accountId: string): Promise<BrowserSessionState> {
+    this.inspectCalls.push(accountId);
+    return {
+      phase: this.sessionPhase,
+      message: null,
+      loggedIn: this.sessionPhase === "active",
+    };
+  }
+  async collectRelationships(accountId: string): Promise<BrowserCollectStatus> {
+    this.collectCalls.push(accountId);
+    return this.collectResultStatus;
+  }
+  async scanProfile(accountId: string, username: string): Promise<BrowserScanStatus> {
+    this.scanCalls.push({ accountId, username });
+    return this.scanResultStatus;
+  }
+  async scanStoryTray(accountId: string): Promise<StoryTrayScanResult> {
+    this.trayCalls.push(accountId);
+    return this.trayResult;
+  }
+
+  async launch(accountId: string): Promise<BrowserSessionState> {
+    this.launchCalls.push(accountId);
+    return this.launchResult;
+  }
+  async close(): Promise<BrowserSessionState> {
+    throw new Error("not used");
+  }
+  async collectStatus(): Promise<BrowserCollectStatus> {
+    throw new Error("not used");
+  }
+  async collectResult(): Promise<BrowserCollectResult | null> {
+    throw new Error("not used");
+  }
+  async scanProfileStatus(): Promise<BrowserScanStatus> {
+    return this.scanResultStatus;
+  }
+  async scanProfileResult(): Promise<BrowserScanResult | null> {
+    return this.scanResult;
+  }
+  async startActionRun(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async actionStatus(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async cancelActionRun(): Promise<BrowserActionStatus> {
+    throw new Error("not used");
+  }
+  async viewStories(): Promise<StoryViewRunResult> {
+    throw new Error("not used");
+  }
+  async scanDMInbox(): Promise<DMInboxScanResult> {
+    throw new Error("not used");
+  }
+  async readDMs(): Promise<DMReadResult> {
+    throw new Error("not used");
+  }
+  async dispose(): Promise<void> {}
+}
+
+// ---------------------------------------------------------------------------
+// LLM assistant fakes (ADR 0029; specs `ai-providers` / `ai-permissions` /
+// `ai-chat`). Faithful to the SQL semantics the repository tests verify:
+// provider deletion cascades permission rows and clears conversation
+// references; permission upsert keeps the existing row id per (layer, scope);
+// conversation deletion cascades messages.
+// ---------------------------------------------------------------------------
+
+export class MemoryLlmProviderRepository implements LlmProviderRepository {
+  private readonly rows = new Map<string, LlmProvider>();
+  private counter = 0;
+
+  async create(provider: LlmProvider): Promise<LlmProvider> {
+    this.rows.set(provider.id, provider);
+    return provider;
+  }
+
+  async getById(id: string): Promise<LlmProvider | null> {
+    return this.rows.get(id) ?? null;
+  }
+
+  async list(): Promise<LlmProvider[]> {
+    // Oldest first — insertion order (the fake's stand-in for created_at).
+    return [...this.rows.values()];
+  }
+
+  async update(provider: LlmProvider): Promise<LlmProvider> {
+    this.rows.set(provider.id, provider);
+    return provider;
+  }
+
+  async delete(id: string): Promise<void> {
+    this.rows.delete(id);
+  }
+
+  /** Test helper: deterministic ids for provider fixtures. */
+  nextId(): string {
+    return `llm-provider-${++this.counter}`;
+  }
+}
+
+export class MemoryLlmPermissionRepository implements LlmPermissionRepository {
+  private readonly rows = new Map<string, LlmPermission>();
+  private counter = 0;
+
+  async upsert(permission: LlmPermission): Promise<LlmPermission> {
+    // The layer invariant (at most one of surface / providerId) — the SQL
+    // table CHECK enforces it; the fake mirrors the refusal.
+    if (permission.surface !== null && permission.providerId !== null) {
+      throw new Error(
+        "A permission row sets at most one of surface / providerId (design D3)",
+      );
+    }
+    // One row per (layer, scope): an existing row keeps its id; granted is
+    // replaced (the SQL ON CONFLICT semantics).
+    const existing = [...this.rows.values()].find(
+      (r) =>
+        r.surface === permission.surface &&
+        r.providerId === permission.providerId &&
+        r.scope === permission.scope,
+    );
+    const stored: LlmPermission =
+      existing !== undefined ? { ...permission, id: existing.id } : permission;
+    this.rows.set(stored.id, stored);
+    return stored;
+  }
+
+  async list(): Promise<LlmPermission[]> {
+    return [...this.rows.values()];
+  }
+
+  async delete(id: string): Promise<boolean> {
+    return this.rows.delete(id);
+  }
+
+  /** Test helper: deterministic ids for permission fixtures. */
+  nextId(): string {
+    return `llm-permission-${++this.counter}`;
+  }
+
+  /** Test helper: remove rows whose providerId matches (the FK cascade). */
+  deleteByProvider(providerId: string): void {
+    for (const [id, row] of this.rows) {
+      if (row.providerId === providerId) this.rows.delete(id);
+    }
+  }
+}
+
+export class MemoryChatRepository implements ChatRepository {
+  private readonly conversations = new Map<string, ChatConversation>();
+  private readonly messages = new Map<string, ChatMessage[]>();
+  private counter = 0;
+
+  async createConversation(conversation: ChatConversation): Promise<ChatConversation> {
+    this.conversations.set(conversation.id, conversation);
+    this.messages.set(conversation.id, []);
+    return conversation;
+  }
+
+  async getConversation(id: string): Promise<ChatConversation | null> {
+    return this.conversations.get(id) ?? null;
+  }
+
+  async listConversations(limit?: number): Promise<ChatConversation[]> {
+    // Most recently updated first; insertion order breaks ties (the fake's
+    // stand-in for updated_at DESC, rowid DESC).
+    const all = [...this.conversations.values()].sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt),
+    );
+    return limit === undefined ? all : all.slice(0, limit);
+  }
+
+  async updateConversation(conversation: ChatConversation): Promise<ChatConversation> {
+    this.conversations.set(conversation.id, conversation);
+    return conversation;
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    this.conversations.delete(id);
+    this.messages.delete(id); // cascade
+  }
+
+  async clearHistory(): Promise<void> {
+    this.conversations.clear();
+    this.messages.clear();
+  }
+
+  async addMessage(message: ChatMessage): Promise<ChatMessage> {
+    const list = this.messages.get(message.conversationId);
+    if (list === undefined) {
+      throw new Error(`Conversation not found: ${message.conversationId}`);
+    }
+    list.push(message);
+    return message;
+  }
+
+  async listMessages(conversationId: string): Promise<ChatMessage[]> {
+    return [...(this.messages.get(conversationId) ?? [])];
+  }
+
+  /** Test helper: deterministic ids for conversation fixtures. */
+  nextId(): string {
+    return `chat-${++this.counter}`;
+  }
+
+  /** Test helper: clear a conversation's provider reference (the FK SET NULL). */
+  clearProviderReference(providerId: string): void {
+    for (const [id, conversation] of this.conversations) {
+      if (conversation.providerId === providerId) {
+        this.conversations.set(id, { ...conversation, providerId: null });
+      }
+    }
+  }
+}
+
+export class MemoryLlmCredentialStore implements LlmCredentialStore {
+  private readonly keys = new Map<string, string>();
+
+  async store(ref: string, apiKey: string): Promise<void> {
+    this.keys.set(ref, apiKey);
+  }
+
+  async read(ref: string): Promise<string | null> {
+    return this.keys.get(ref) ?? null;
+  }
+
+  async delete(ref: string): Promise<void> {
+    this.keys.delete(ref);
+  }
+}
+
+/**
+ * A scripted LLM port: yields a fixed event script and records every request
+ * (so tests can assert on the assembled context — system prompt, history,
+ * resolved key — without a network).
+ */
+export class ScriptedLlmPort implements LlmPort {
+  readonly requests: LlmRequest[] = [];
+
+  constructor(private readonly events: LlmStreamEvent[]) {}
+
+  async *stream(req: LlmRequest): AsyncIterable<LlmStreamEvent> {
+    this.requests.push(req);
+    for (const event of this.events) yield event;
+  }
+}
+
+/**
+ * A scripted LLM port that yields a DIFFERENT event script per completion
+ * (one script per `stream()` call) — for tool-loop tests where the first
+ * completion requests a tool and the second answers from the result.
+ */
+export class SequenceLlmPort implements LlmPort {
+  readonly requests: LlmRequest[] = [];
+  private index = 0;
+
+  constructor(private readonly scripts: LlmStreamEvent[][]) {}
+
+  async *stream(req: LlmRequest): AsyncIterable<LlmStreamEvent> {
+    this.requests.push(req);
+    const script = this.scripts[this.index] ?? [];
+    this.index++;
+    for (const event of script) yield event;
+  }
 }

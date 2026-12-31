@@ -14,6 +14,8 @@ export interface ServerAppOptions {
   readonly storyTempDir: string;
   /** Avatar cache root (`<dataDir>/avatars/`, design D3). */
   readonly avatarsDir: string;
+  /** LLM credential root (`<dataDir>/credentials/`, ADR 0029 design D6). */
+  readonly credentialsDir: string;
 }
 
 /**
@@ -33,6 +35,7 @@ export async function createServerApp(
     browser: options.browser,
     storyTempDir: options.storyTempDir,
     avatarsDir: options.avatarsDir,
+    credentialsDir: options.credentialsDir,
   });
   const handle = await startServer(deps, { port: options.port });
   return { guard, handle };

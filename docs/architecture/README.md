@@ -28,6 +28,7 @@ flowchart LR
   API <-->|line-delimited JSON-RPC over stdio| AGENT
   AGENT <--> CHROME
   CHROME -.->|the user logs in manually| INSTAGRAM["Instagram"]
+  API -.->|assistant chat only — user-configured endpoint| LLM["LLM endpoint<br/>(local or hosted)"]
 ```
 
 - The Bun process hosts the CLI, the loopback-only Elysia API, and the database.
@@ -36,6 +37,10 @@ flowchart LR
   (ADR 0008).
 - Instagram is reached **only** by the user's own browser; the application never talks to Instagram
   directly.
+- The **LLM endpoint** (ADR 0029) is the app's first intentional outbound network path: the assistant
+  streams chat to the user-configured provider (a local Ollama or a hosted API). It is opt-in (a
+  provider must be configured), the API key lives in the credential store (never the DB), and the
+  permission model gates what data may leave the machine (security review §18).
 
 ## Package dependency graph
 
@@ -111,6 +116,7 @@ flowchart LR
     P5["RelationshipManagementPort (null today)"]
     P6["UnitOfWork"]
     P7["StoryMediaRepository + StoryTempStore"]
+    P8["LlmPort + LlmProviderRepository<br/>LlmPermissionRepository + ChatRepository<br/>LlmCredentialStore"]
   end
   subgraph infra2["Driven side (adapters that implement ports)"]
     SQL["bun:sqlite repositories"]
@@ -118,18 +124,23 @@ flowchart LR
     STUB["UnavailableBrowserSession"]
     UOW["SqliteUnitOfWork"]
     FS["FilesystemStoryTempStore"]
+    LLMAD["LLM adapters<br/>(openai-compatible / anthropic / gemini)"]
+    CRED["FilesystemLlmCredentialStore"]
   end
 
   HTTP --> UC2
   CLICMD --> UC2
-  UC2 --> P1 & P2 & P3 & P4 & P5 & P6 & P7
-  SQL -.implements.-> P1 & P2 & P3 & P7
+  UC2 --> P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8
+  SQL -.implements.-> P1 & P2 & P3 & P7 & P8
   PW -.implements.-> P4
   STUB -.implements.-> P4
   UOW -.implements.-> P6
   FS -.implements.-> P7
+  LLMAD -.implements.-> P8
+  CRED -.implements.-> P8
   SQL --> DB2[("SQLite")]
   PW --> AGENT2["Bun agent → Chromium"]
+  LLMAD -.-> LLMX["LLM endpoint (user-configured)"]
 ```
 
 The composition root (`@instaanalyzer/cli`) is the only code that knows both sides; it injects the real
@@ -183,6 +194,9 @@ erDiagram
   tracked_targets ||--o{ tracked_scan_attempts : has
   tracked_snapshots ||--o{ tracked_snapshot_entries : contains
   instagram_profiles ||--o{ tracked_snapshot_entries : "referenced by"
+  llm_providers ||--o{ llm_permissions : "provider override"
+  llm_providers ||--o{ chat_conversations : "provider for"
+  chat_conversations ||--o{ chat_messages : contains
 
   accounts {
     text id PK
@@ -311,6 +325,40 @@ erDiagram
     text outcome "success | partial | failed"
     text reason "private_account | rate_limited | challenge | not_found | incomplete — never a signed URL or page content"
   }
+  llm_providers {
+    text id PK
+    text name
+    text base_url
+    text protocol "openai-compatible | anthropic | gemini"
+    text model
+    text credential_ref "credential-store key — the API key itself never lives here"
+    text created_at
+    text updated_at
+  }
+  llm_permissions {
+    text id PK
+    text surface "NULL = not a surface override"
+    text provider_id FK "NULL = not a provider override; at most one of surface/provider_id"
+    text scope "read.* | action.* — the permission catalog"
+    int granted
+  }
+  chat_conversations {
+    text id PK
+    text provider_id FK "SET NULL — history survives the provider going away"
+    text account_id FK "SET NULL — history survives the account going away"
+    text title
+    text created_at
+    text updated_at
+  }
+  chat_messages {
+    text id PK
+    text conversation_id FK
+    text role "user | assistant | tool"
+    text content
+    text tool_calls "JSON array of {id, name, args} or null"
+    text tool_call_id "binds a tool result to its call"
+    text created_at
+  }
 ```
 
 Notes:
@@ -365,6 +413,19 @@ Notes:
   (`RESTRICT`) and upsert into it as collect does; avatars reuse the collect avatar cache (the
   `profile_pic_url` local serve reference below). Deleting an account cascades the targets (and
   their snapshots / entries / attempts) in one transaction.
+- `llm_providers` / `llm_permissions` / `chat_conversations` / `chat_messages` (AI assistant,
+  ADR 0029, migrations v16 + v17) are the assistant's tables. `llm_providers` carries **non-secret config
+  only** — the API key lives in the credential store (0600 files outside ordinary tables), referenced
+  by `credential_ref` (design D6). `llm_permissions` rows are `(surface, provider_id, scope,
+  granted)` with **at most one** of surface / provider_id set (design D3 — NULL = that layer does not
+  apply); the one-row-per-(layer, scope) invariant is an expression index over COALESCEd layer keys
+  (SQLite treats NULLs as distinct in a plain UNIQUE). The `scope` CHECK catalog grew from 12 to 13
+  scopes in **v17** (a table rebuild adding `action.browser_session`, the assistant's
+  open-browser-session tool — ADR 0029 amendment). `chat_conversations` carry the provider + the
+  account context they started with; both FKs are **SET NULL** (history is per-user and survives the
+  provider/account going away). `chat_messages` persist the full replay: assistant messages carry
+  their tool calls (JSON), tool results bind to their call via `tool_call_id` (design D9). The
+  assistant's disable flag (`ai.chat.enabled`) is a settings row, not a table.
 - `instagram_profiles.profile_pic_url` holds a **local serve reference** for browser-collected
   profiles (`/api/avatars/<username>.webp`): the collect run downloads each picture server-side at
   capture time (before the signed fbcdn URL expires) into the avatar cache (`<dataDir>/avatars/`,

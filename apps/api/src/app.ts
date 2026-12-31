@@ -21,6 +21,7 @@ import { avatarsModule } from "./modules/avatars";
 import { remoteAccessModule } from "./modules/remote-access";
 import { pushModule } from "./modules/push";
 import { trackingModule } from "./modules/tracking";
+import { llmModule } from "./modules/llm";
 import { serveStatic } from "./static";
 import type { AppDependencies } from "./deps";
 
@@ -70,7 +71,8 @@ export function createApp(deps: AppDependencies) {
     .use(avatarsModule(deps))
     .use(remoteAccessModule(deps))
     .use(pushModule(deps))
-    .use(trackingModule(deps));
+    .use(trackingModule(deps))
+    .use(llmModule(deps));
 
   // Elysia 1.4 has no `notFound` hook; a handler mounted with no path is
   // the catch-all for routes nothing else claimed.

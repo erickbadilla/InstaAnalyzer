@@ -820,6 +820,136 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_tracked_entries_snapshot_kind ON tracked_snapshot_entries (snapshot_id, kind);
     `,
   },
+  {
+    // LLM assistant (ADR 0029; specs `ai-providers` / `ai-permissions` /
+    // `ai-chat`): four new tables — the configured LLM endpoints, the
+    // permission override rows, and the assistant conversation history.
+    // Additive only — no existing table changes.
+    //
+    // `llm_providers` carries NON-SECRET config only (design D6): the API key
+    // lives in the credential store (0600 files outside ordinary tables),
+    // referenced by `credential_ref`.
+    //
+    // `llm_permissions` rows are (surface, provider_id, scope, granted) with
+    // at most one of surface / provider_id set (design D3 — NULL = that layer
+    // does not apply). SQLite treats NULLs as distinct in a plain UNIQUE, so
+    // the one-row-per-(layer, scope) invariant is an expression index over
+    // COALESCEd layer keys.
+    //
+    // `chat_conversations` carry the provider + the account context they
+    // started with; both FKs are SET NULL (history is per-user and survives
+    // the provider/account going away). `chat_messages` persist the full
+    // replay: assistant messages carry their tool calls (JSON), tool results
+    // bind to their call via `tool_call_id` (design D9).
+    version: 16,
+    name: "llm_assistant",
+    up: `
+      CREATE TABLE llm_providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        protocol TEXT NOT NULL CHECK (protocol IN ('openai-compatible', 'anthropic', 'gemini')),
+        model TEXT NOT NULL,
+        credential_ref TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE llm_permissions (
+        id TEXT PRIMARY KEY,
+        surface TEXT,
+        provider_id TEXT REFERENCES llm_providers (id) ON DELETE CASCADE,
+        scope TEXT NOT NULL CHECK (scope IN (
+          'read.analytics',
+          'read.relationships',
+          'read.profiles',
+          'read.snapshots',
+          'read.operations',
+          'read.privacy',
+          'read.tracking',
+          'read.dms',
+          'read.story_media',
+          'action.scans',
+          'action.local_deletes',
+          'action.instagram_changes'
+        )),
+        granted INTEGER NOT NULL,
+        -- At most one of surface / provider_id is set (design D3): a row is
+        -- global (both NULL), a surface override, or a provider override.
+        CHECK ((surface IS NULL) OR (provider_id IS NULL))
+      );
+      -- One row per (layer, scope): NULLs are distinct in a plain UNIQUE, so
+      -- the layer key is COALESCEd into the expression index.
+      CREATE UNIQUE INDEX idx_llm_permissions_layer
+        ON llm_permissions (COALESCE(surface, ''), COALESCE(provider_id, ''), scope);
+
+      CREATE TABLE chat_conversations (
+        id TEXT PRIMARY KEY,
+        provider_id TEXT REFERENCES llm_providers (id) ON DELETE SET NULL,
+        account_id TEXT REFERENCES accounts (id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_chat_conversations_updated ON chat_conversations (updated_at DESC);
+
+      CREATE TABLE chat_messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES chat_conversations (id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'tool')),
+        content TEXT NOT NULL,
+        tool_calls TEXT,
+        tool_call_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_chat_messages_conversation ON chat_messages (conversation_id, created_at);
+    `,
+  },
+  {
+    // Widen the `llm_permissions.scope` CHECK to include
+    // `action.browser_session` (the assistant's open_browser_session tool,
+    // ADR 0029 amendment). v16 shipped the 12-scope catalog; installations
+    // that already applied v16 keep its constraint (the runner skips applied
+    // versions), so the table is rebuilt with the 13-scope CHECK — the
+    // repo's standard rebuild pattern (copy → drop → rename → recreate the
+    // expression index). Existing permission rows survive untouched.
+    version: 17,
+    name: "llm_permissions_browser_session_scope",
+    up: `
+      CREATE TABLE llm_permissions_new (
+        id TEXT PRIMARY KEY,
+        surface TEXT,
+        provider_id TEXT REFERENCES llm_providers (id) ON DELETE CASCADE,
+        scope TEXT NOT NULL CHECK (scope IN (
+          'read.analytics',
+          'read.relationships',
+          'read.profiles',
+          'read.snapshots',
+          'read.operations',
+          'read.privacy',
+          'read.tracking',
+          'read.dms',
+          'read.story_media',
+          'action.scans',
+          'action.browser_session',
+          'action.local_deletes',
+          'action.instagram_changes'
+        )),
+        granted INTEGER NOT NULL,
+        -- At most one of surface / provider_id is set (design D3): a row is
+        -- global (both NULL), a surface override, or a provider override.
+        CHECK ((surface IS NULL) OR (provider_id IS NULL))
+      );
+      INSERT INTO llm_permissions_new
+        SELECT id, surface, provider_id, scope, granted FROM llm_permissions;
+      DROP TABLE llm_permissions;
+      ALTER TABLE llm_permissions_new RENAME TO llm_permissions;
+      -- One row per (layer, scope): NULLs are distinct in a plain UNIQUE, so
+      -- the layer key is COALESCEd into the expression index.
+      CREATE UNIQUE INDEX idx_llm_permissions_layer
+        ON llm_permissions (COALESCE(surface, ''), COALESCE(provider_id, ''), scope);
+    `,
+  },
 ];
 
 /**

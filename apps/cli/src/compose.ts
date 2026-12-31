@@ -46,13 +46,32 @@ import {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  // AI assistant (ADR 0029): provider + permission management, the streaming
+  // chat use case, the permission service, and the tool registry + catalogs.
+  AnalyticsSummaryBuilder,
+  ApplyLlmPermissionPresetUseCase,
+  AssistantSettingsUseCase,
+  ChatWithAssistantUseCase,
+  CheckLlmProviderConnectionUseCase,
+  DeleteLlmPermissionUseCase,
+  DeleteLlmProviderUseCase,
+  GetLlmPermissionsUseCase,
+  ListLlmProvidersUseCase,
+  LlmPermissionService,
+  SaveLlmProviderUseCase,
+  SetLlmPermissionUseCase,
+  ToolRegistry,
+  buildActionTools,
+  buildReadTools,
   type BrowserProfileStore,
   type BrowserSessionPort,
   type RelationshipManagementPort,
 } from "@instaanalyzer/application";
 import {
   createDatabaseContext,
+  createLlmAdapter,
   DEFAULT_VAPID_SUBJECT,
+  FilesystemLlmCredentialStore,
   FilesystemStoryTempStore,
   generateVapidKeys,
   LocalSessionGuard,
@@ -91,6 +110,11 @@ export interface CompositionConfig {
    * resolves avatar keys under it; the browser collect run downloads into it.
    */
   readonly avatarsDir: string;
+  /**
+   * LLM credential root (`<dataDir>/credentials/`, ADR 0029 design D6). The
+   * provider API keys live here as 0600 files, outside ordinary tables.
+   */
+  readonly credentialsDir: string;
 }
 
 /**
@@ -140,6 +164,51 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     db.dmMessages,
     storyTempStore,
     browser,
+  );
+  // AI assistant (ADR 0029): provider + permission management, the streaming
+  // chat use case, and the tool registry. The API keys live in the credential
+  // store (`<dataDir>/credentials/`, 0600 files outside ordinary tables) — the
+  // use cases read them only to authenticate a request; no read ever returns
+  // a key (design D6).
+  const llmCredentials = new FilesystemLlmCredentialStore(config.credentialsDir);
+  const llmPermissionService = new LlmPermissionService(db.llmPermissions);
+  // The tool registry: the read + sensitive + action catalogs, permission-gated
+  // at the point of execution (design D4). The same catalog backs the future
+  // MCP server surface, so the two cannot drift.
+  const toolRegistry = new ToolRegistry(llmPermissionService);
+  for (const tool of buildReadTools({
+    accounts: db.accounts,
+    snapshots: db.snapshots,
+    profiles: db.profiles,
+    operations: db.operations,
+    privacyLists: db.privacyLists,
+    tracking: db.tracking,
+    dms: db.dmMessages,
+    storyMedia: db.storyMedia,
+  })) {
+    toolRegistry.register(tool);
+  }
+  for (const tool of buildActionTools({
+    accounts: db.accounts,
+    snapshots: db.snapshots,
+    profiles: db.profiles,
+    operations: db.operations,
+    tracking: db.tracking,
+    chat: db.chat,
+    browser,
+    uow: db.unitOfWork,
+    management,
+  })) {
+    toolRegistry.register(tool);
+  }
+  const chatWithAssistant = new ChatWithAssistantUseCase(
+    db.chat,
+    db.llmProviders,
+    llmCredentials,
+    createLlmAdapter,
+    new AnalyticsSummaryBuilder(db.accounts, db.snapshots),
+    db.settings,
+    toolRegistry,
   );
   return {
     guard: config.guard,
@@ -261,6 +330,27 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     // injectable — the application layer stays free of `web-push`) + the
     // paired-device subscription store.
     push: new PushSubscriptionUseCase(db.settings, db.pushSubscriptions, generateVapidKeys),
+    // AI assistant (ADR 0029): provider + permission management, the streaming
+    // chat use case, the disable-flag settings, and the conversation store.
+    listLlmProviders: new ListLlmProvidersUseCase(db.llmProviders),
+    saveLlmProvider: new SaveLlmProviderUseCase(db.llmProviders, llmCredentials),
+    deleteLlmProvider: new DeleteLlmProviderUseCase(db.llmProviders, llmCredentials),
+    checkLlmProviderConnection: new CheckLlmProviderConnectionUseCase(
+      db.llmProviders,
+      llmCredentials,
+      createLlmAdapter,
+    ),
+    setLlmPermission: new SetLlmPermissionUseCase(db.llmPermissions, db.llmProviders),
+    applyLlmPermissionPreset: new ApplyLlmPermissionPresetUseCase(
+      db.llmPermissions,
+      db.llmProviders,
+    ),
+    getLlmPermissions: new GetLlmPermissionsUseCase(llmPermissionService),
+    deleteLlmPermission: new DeleteLlmPermissionUseCase(db.llmPermissions),
+    chatWithAssistant,
+    assistantSettings: new AssistantSettingsUseCase(db.settings),
+    chatRepository: db.chat,
+    llmProviders: db.llmProviders,
     staticDir: config.staticDir,
   };
 }

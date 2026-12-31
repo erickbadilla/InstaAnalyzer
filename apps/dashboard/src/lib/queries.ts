@@ -1,5 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import type { LlmPermissionPreset, LlmPermissionScope, LlmProtocol } from "@instaanalyzer/domain";
+
 import { api, call } from "./api";
 import {
   getExistingSubscription,
@@ -1405,5 +1407,227 @@ export function useHealth() {
     queryKey: ["health"],
     queryFn: () => call(api("/api/health", { method: "GET" })),
     retry: false,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// AI assistant (ADR 0029; specs `ai-providers` / `ai-chat`)
+// ---------------------------------------------------------------------------
+
+/** The configured LLM providers (the API key is never in this view). */
+export function useLlmProviders() {
+  return useQuery({
+    queryKey: ["llm-providers"],
+    queryFn: () => call(api("/api/llm/providers", { method: "GET" })),
+  });
+}
+
+/**
+ * Save a provider: `id` absent creates, present updates. `apiKey`: a non-empty
+ * string stores/replaces the key; `null` clears it; absent leaves it unchanged
+ * (the key travels in this request body only — never returned by a read).
+ */
+export function useSaveLlmProvider() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id?: string;
+      name: string;
+      baseUrl: string;
+      protocol: LlmProtocol;
+      model: string;
+      apiKey?: string | null;
+    }) => {
+      const body = {
+        name: input.name,
+        baseUrl: input.baseUrl,
+        protocol: input.protocol,
+        model: input.model,
+        ...(input.apiKey !== undefined ? { apiKey: input.apiKey } : {}),
+      };
+      return input.id !== undefined
+        ? call(api("/api/llm/providers/:id", { method: "PUT", params: { id: input.id }, body }))
+        : call(api("/api/llm/providers", { method: "POST", body }));
+    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers"] }),
+  });
+}
+
+export function useDeleteLlmProvider() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      call(api("/api/llm/providers/:id", { method: "DELETE", params: { id } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-providers"] }),
+  });
+}
+
+/** A minimal completion through the provider — success or a redacted reason. */
+export function useCheckLlmProviderConnection() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      call(api("/api/llm/providers/:id/check", { method: "POST", params: { id } })),
+  });
+}
+
+/** The assistant's server-side disable flag (design D8). */
+export function useAssistantSettings() {
+  return useQuery({
+    queryKey: ["llm-settings"],
+    queryFn: () => call(api("/api/llm/settings", { method: "GET" })),
+  });
+}
+
+/** Sets the assistant's server-side disable flag (opt-out: off = disabled). */
+export function useSetAssistantEnabled() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (enabled: boolean) =>
+      call(api("/api/llm/settings", { method: "PUT", body: { enabled } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-settings"] }),
+  });
+}
+
+/** Removes ALL stored conversations + messages (spec `ai-chat`). */
+export function useClearChatHistory() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => call(api("/api/llm/chat/history", { method: "DELETE" })),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["chat-conversations"] });
+      qc.invalidateQueries({ queryKey: ["chat-conversation"] });
+    },
+  });
+}
+
+/**
+ * The permission view: the effective grant per scope (provider > surface >
+ * global > defaults) plus the raw override rows. Absent interaction = the
+ * global layer (what the Settings editor edits); pass `{ surface, providerId }`
+ * to resolve the effective map for a specific interaction — e.g. the assistant
+ * running against one provider (the per-provider editor).
+ */
+export function useLlmPermissions(interaction?: {
+  surface?: string | null;
+  providerId?: string | null;
+}) {
+  const surface = interaction?.surface ?? null;
+  const providerId = interaction?.providerId ?? null;
+  const query: { surface?: string; providerId?: string } = {};
+  if (surface !== null) query.surface = surface;
+  if (providerId !== null) query.providerId = providerId;
+  return useQuery({
+    queryKey: ["llm-permissions", surface, providerId],
+    queryFn: () => call(api("/api/llm/permissions", { method: "GET", query })),
+  });
+}
+
+/** Set one permission override at any layer (global / surface / provider). */
+export function useSetLlmPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      scope: LlmPermissionScope;
+      granted: boolean;
+      surface?: string | null;
+      providerId?: string | null;
+    }) => call(api("/api/llm/permissions", { method: "POST", body: input })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-permissions"] }),
+  });
+}
+
+/** Apply a preset at one layer (defaults to the global layer). */
+export function useApplyLlmPermissionPreset() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      preset: LlmPermissionPreset;
+      surface?: string | null;
+      providerId?: string | null;
+    }) => call(api("/api/llm/permissions/preset", { method: "POST", body: input })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-permissions"] }),
+  });
+}
+
+/** Clear one override row — the scope falls back to the less specific layer. */
+export function useDeleteLlmPermission() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      call(api("/api/llm/permissions/:id", { method: "DELETE", params: { id } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["llm-permissions"] }),
+  });
+}
+
+/** The stored conversations (newest activity first is the server's order). */
+export function useChatConversations(enabled: boolean = true) {
+  return useQuery({
+    queryKey: ["chat-conversations"],
+    // The route declares a `query` object (optional `limit`); Eden requires
+    // the key even when empty.
+    queryFn: () => call(api("/api/llm/chat/conversations", { method: "GET", query: {} })),
+    // The history switcher is the only consumer; fetch only while it is open.
+    enabled,
+  });
+}
+
+/** One conversation with its full message history (oldest first). */
+export function useChatConversation(id: string | null) {
+  return useQuery({
+    queryKey: ["chat-conversation", id ?? ""],
+    queryFn: () =>
+      call(api("/api/llm/chat/conversations/:id", { method: "GET", params: { id: id! } })),
+    enabled: id !== null,
+  });
+}
+
+export function useCreateChatConversation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { providerId: string; accountId?: string | null; title?: string }) =>
+      call(
+        api("/api/llm/chat/conversations", {
+          method: "POST",
+          body: {
+            providerId: input.providerId,
+            ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["chat-conversations"] }),
+  });
+}
+
+export function useUpdateChatConversation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: {
+      id: string;
+      title?: string;
+      providerId?: string | null;
+      accountId?: string | null;
+    }) =>
+      call(
+        api("/api/llm/chat/conversations/:id", {
+          method: "PATCH",
+          params: { id: input.id },
+          body: {
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.providerId !== undefined ? { providerId: input.providerId } : {}),
+            ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+          },
+        }),
+      ),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["chat-conversations"] }),
+  });
+}
+
+export function useDeleteChatConversation() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      call(api("/api/llm/chat/conversations/:id", { method: "DELETE", params: { id } })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["chat-conversations"] }),
   });
 }

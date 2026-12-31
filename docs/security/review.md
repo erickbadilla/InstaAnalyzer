@@ -596,6 +596,62 @@ Its security properties:
   verification, and a challenge still hard-stops the run (no auto-retry). A remote user resolves the
   challenge in the host's window and resumes explicitly — remote access never bypasses the hard stop.
 
+## 18. LLM assistant: the outbound egress path, API keys, and the permission model (ADR 0029)
+
+The LLM assistant (specs `ai-providers` / `ai-permissions` / `ai-tools` / `ai-chat`) is the app's
+**first intentional outbound network path**: every previous egress was to Instagram through the
+user's own visible browser session. Its security properties:
+
+- **Endpoints are user-configured; the app makes no locality judgment.** A provider record is
+  base URL + wire protocol + model (+ a credential reference). A local runtime (Ollama, LM Studio)
+  and a hosted API are the same kind of record — the app does not classify endpoints, does not
+  warn differently, and does not block either (a recorded decision, ADR 0029 §1: any locality
+  classification the app invents would be wrong for someone — a "local" URL can be a tunnel, a
+  "remote" endpoint can be a trusted proxy). What data reaches which LLM is **entirely the user's
+  permission choice**; the grant is the only gate, and the UI states plainly what a grant allows.
+- **API keys live in a credential store, never in ordinary tables.** `llm_providers` carries
+  non-secret config plus an opaque `credentialRef`; the key itself lives in a separate
+  credential-storage abstraction (0600 files under `<appData>/credentials/`, 0700 directory — the
+  same discipline as the database file and the avatar cache, §3/§5). No API read ever returns a
+  key: the provider read reports only "key set / not set". Deleting a provider deletes its
+  credential entry.
+- **Keys are redacted from logs and diagnostics.** Adapter errors pass through a redaction list
+  before they reach logs or responses: the shared `password|token|cookie|sessionid` shapes (§4/§6),
+  plus the LLM-specific ones — Gemini-style `?key=` URL query params, `Bearer` tokens, labeled
+  `api_key` / `x-api-key` / `x-goog-api-key` / `authorization` assignments, and vendor key shapes
+  echoed by endpoints (OpenAI-style `sk-…`, Google `AIza…` — the same list the repository hygiene
+  gate uses, §13). The Gemini adapter authenticates via the `x-goog-api-key` **header**, so its
+  key never rides a URL at all.
+- **Permissions are layered and enforced server-side.** Effective grants resolve
+  provider > surface > global (design D3), with conservative fresh-install defaults (read data +
+  scans on; DMs, story media, browser session, local deletes, Instagram-change proposals off).
+  Enforcement happens at the point of data access and tool execution — not in the interface:
+  denied tools are omitted from the model's tool list, and a direct call to a denied tool returns
+  an explicit refusal naming the denied capability. A permission revoked after listing is still
+  enforced at execution.
+- **Instagram-changing actions are propose-only (ADR 0013 unchanged).** The assistant's Tier C
+  tools (unfollow, remove follower, block/unblock, story privacy, close friends) call the existing
+  prepare-operation use case, producing a draft operation in `awaiting_confirmation`. The
+  assistant has **no execution path of its own**: confirmation and the supervised visible-browser
+  run with read-back verification are the existing path. No assumed success, challenge hard-stop,
+  and never-auto-retry all hold — the assistant can only queue work; a human always confirms it.
+- **Scans and local deletes are bounded.** Scan tools run through the existing visible-browser
+  session (read-only against Instagram) and require an active session; local-delete tools require
+  an **exact identifier** (never a fuzzy match) and remove nothing else. List tools return bounded
+  pages with a total count and a has-more flag, so a tool result never exceeds the model's context.
+- **The browser-session tool opens the existing window, never enters credentials.** The
+  `open_browser_session` tool (scope `action.browser_session`, opt-in — off by default, only the
+  `full` preset grants it) calls the existing `BrowserSessionPort.launch` to open the account's
+  visible window; the user logs in manually. It performs no Instagram action, carries an
+  account-existence guard (no orphan session for an unknown account, mirroring `/api/browser/start`),
+  and reports only the non-sensitive session state (phase + loggedIn).
+- **The chat surface is gated like the rest of the API.** The chat endpoint sits behind the
+  loopback token gate (§1) and an `ai.chat.enabled` settings flag: when off, the dashboard widget
+  is not rendered **and** the endpoint refuses. Conversation history is per-user, local, and
+  clearable; DM message text captured by the assistant (when the sensitive scope is granted)
+  follows the same sensitivity rules as the DM viewer (§16) — it travels only to the local DB and
+  the read-only dashboard.
+
 ## Accepted risks (documented, not fixed)
 
 | Risk                                            | Why it is acceptable                                                                                                                                                                                                                                                                                                                                                                           |
@@ -613,6 +669,7 @@ Its security properties:
 | Story viewing's platform-evasion risk            | The view-record interception (ADR 0024) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, wider than a supervised run's because the mutation is suppressed rather than performed. Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§14); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; and the user can simply not enable it — every other capability works without it. |
 | DM reading's platform-evasion risk               | The "Seen"-receipt interception (ADR 0025) is deliberate platform evasion Instagram may detect — the residual risk is account restriction/suspension, and the suppressed receipt is a read-marking mutation (wider than a supervised run's because the mutation is suppressed rather than performed). Accepted because: the feature is off by default behind a global opt-in **and** a per-run consent dialog that restates the experimental nature, the best-effort (never externally verified) block, and the suspension/restriction risk (§16); the run is a visible browser in the user's own session with no stealth/spoofing/proxying; the challenge hard-stops the loop; inbox discovery is receipt-free (it never opens a thread); and the user can simply not enable it — every other capability works without it. |
 | Remote access exposes the dashboard to the tailnet | `tailscale serve` exposes the dashboard to **every device on the user's tailnet**, not just the paired phone — a compromised or rogue tailnet device could reach the login surface. Accepted because: the feature is off by default and explicitly opt-in (§17); the tailnet is the user's own private network (no Funnel, no port-forwarding); the app's listener stays `127.0.0.1`; the tailnet hostname is allowlisted (not wildcarded); the API is still gated by the startup token or a revocable device credential (hashed, constant-time verified); pairing tokens are short-TTL, single-use, and rate-limited; and tailnet ACLs are the user's responsibility (the wizard states the exposure). The user can simply not enable it — every other capability works without it. |
+| DM text may reach a remote LLM by user grant | Granting the `read.dms` (or `read.story_media`) scope to a conversation running against a **hosted** endpoint sends DM text (or story media references) to that third party — the app makes no locality judgment, so it cannot floor this itself (a "local" URL can be a tunnel; a "remote" endpoint can be a trusted proxy). Accepted because: it is a **recorded user decision** (ADR 0029 §1) — the permission grant is the only gate, and the UI states plainly what a grant allows; sensitive-read scopes are **off by default** on a fresh install (§18); the grant is per-surface and per-provider, so the user can confine DM access to a local endpoint; and DM text follows the existing sensitivity rules (§16) — local DB + read-only dashboard only, never logs. The user can simply not grant the scope — every other capability works without it. |
 
 ## Verification
 

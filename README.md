@@ -66,6 +66,18 @@ never sees or touches them.
   Tailscale credentials. Pair a device with a one-time QR/code (revoke any time), and paired
   devices get push notifications when a run finishes or Instagram shows a challenge — payloads
   carry event class and counts only, never usernames or message text. Off by default.
+- **AI assistant (opt-in)** — chat with your own relationship data through a local-first LLM
+  integration: configure any endpoint (a local Ollama or a hosted API), and a layered permission
+  model (provider > surface > global) gates what the assistant may see and do — configurable
+  globally and per-provider, so each model can hold its own access. Read tools answer
+  questions about your followers, movement, and privacy lists; the assistant can open your visible
+  browser session (you log in manually) to run read-only scans — including adding a tracked target,
+  scanning it, and reading its captured follower/following lists — and Instagram-changing actions
+  are **propose-only** — the assistant queues a draft operation that you confirm in the dashboard,
+  and the existing supervised run performs it. Conversations are stored locally and clearable, and a
+  history switcher takes you back to earlier chats (each is named from its first message). The API
+  key lives in the credential store (never the database), and the assistant can be turned off
+  entirely. Off until a provider is configured.
 - **Your data, end to end** — one SQLite file in a conventional, locked-down data directory; export
   it all as JSON or delete it all with one command.
 
@@ -215,7 +227,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # tsc --noEmit across the workspace
 bun run lint           # ESLint (typescript-eslint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1174 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1459 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 
@@ -262,15 +274,15 @@ packages/shared    Ids and time helpers
   credential handling, file access, logging, isolation, operation authorization, and accepted risks.
 - [Architecture](docs/architecture/README.md) — diagrams of the processes, packages, ports, data
   model, and state machines.
-- [ADR index](docs/adr/) — 28 decision records covering the runtime, framework, architecture,
+- [ADR index](docs/adr/) — 29 decision records covering the runtime, framework, architecture,
   persistence, browser integration, credentials, platform restrictions, supervised execution,
   operations, distribution (ADR 0012/0019/0020), Close Friends lists, on-demand follower movement,
   the removal of the official-export import (ADR 0017), the product rename (ADR 0018), the
   license (ADR 0021), the removal of post audience (ADR 0022), block/unblock (ADR 0023),
   experimental silent story viewing (ADR 0024), experimental silent DM reading (ADR 0025),
   opt-in remote access via `tailscale serve` (ADR 0026), third-party account tracking
-  (ADR 0027), and the direct-API pagination fast path (ADR 0028, extended to own-account
-  collect).
+  (ADR 0027), the direct-API pagination fast path (ADR 0028, extended to own-account
+  collect), and the local-first LLM integration (ADR 0029).
 - [Feasibility study](docs/feasibility/) — what Instagram does and does not authorize, and what that
   means for this tool.
 

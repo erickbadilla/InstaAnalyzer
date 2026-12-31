@@ -716,4 +716,103 @@ export const es: Record<MsgKey, string> = {
   "set.schema": "Esquema de base de datos",
   "set.localNote":
     "Todo se ejecuta y almacena en esta máquina. Ningún dato de cuenta se envía a ningún sitio, y nunca se introducen credenciales de Instagram en esta aplicación.",
+
+  // AI assistant (ADR 0029; spec `ai-chat`)
+  "assistant.title": "Asistente",
+  "assistant.open": "Abrir el asistente",
+  "assistant.provider": "Proveedor",
+  "assistant.newChat": "Chat nuevo",
+  "assistant.placeholder": "Pregunta sobre tus seguidores…",
+  "assistant.send": "Enviar",
+  "assistant.empty":
+    "Haz una pregunta sobre tus datos. El asistente responde a partir de tus analíticas locales y puede consultar información con las herramientas que hayas habilitado en Ajustes.",
+  "assistant.noProviders": "Ningún proveedor de LLM configurado",
+  "assistant.noProvidersBody":
+    "Añade un proveedor (compatible con OpenAI, Anthropic o Gemini) en Ajustes para empezar a chatear. Tu clave de API permanece en esta máquina.",
+  "assistant.goToSettings": "Abrir Ajustes",
+  "assistant.typing": "El asistente está respondiendo…",
+  "assistant.history": "Chats",
+  "assistant.historyEmpty": "Aún no hay conversaciones",
+  "assistant.deleteConversation": "Eliminar conversación",
+
+  // AI assistant — provider configuration (spec `ai-providers`)
+  "set.llmProviders": "Proveedores de LLM",
+  "set.llmProvidersBody":
+    "Los endpoints con los que puede hablar el asistente. La clave de API se almacena en esta máquina (nunca en la base de datos) y solo se envía al proveedor que configures.",
+  "set.llmProviderAdd": "Añadir proveedor",
+  "set.llmProviderAddTitle": "Añadir proveedor",
+  "set.llmProviderEditTitle": "Editar proveedor",
+  "set.llmProviderName": "Nombre",
+  "set.llmProviderBaseUrl": "URL base",
+  "set.llmProviderBaseUrlHint": "El endpoint de API del proveedor (p. ej. http://localhost:11434 para Ollama).",
+  "set.llmProviderProtocol": "Protocolo",
+  "set.llmProviderModel": "Modelo",
+  "set.llmProviderApiKey": "Clave de API",
+  "set.llmProviderApiKeyHint": "Opcional. Se almacena en esta máquina; la API nunca la devuelve.",
+  "set.llmProviderApiKeyKeepHint": "Déjalo en blanco para mantener la clave almacenada sin cambios.",
+  "set.llmProviderKeySet": "Clave configurada",
+  "set.llmProviderNoKey": "Sin clave",
+  "set.llmProviderCheck": "Comprobar conexión",
+  "set.llmProviderChecking": "Comprobando…",
+  "set.llmProviderCheckOk": "Conexión correcta",
+  "set.llmProviderCheckFailed": "Conexión fallida",
+  "set.llmProvidersEmpty": "Ningún proveedor configurado",
+  "set.llmProvidersEmptyBody":
+    "Añade un endpoint compatible con OpenAI, Anthropic o Gemini para empezar a usar el asistente.",
+  "set.llmProviderDeleteTitle": "¿Eliminar proveedor?",
+  "set.llmProviderDeleteBody":
+    "Se eliminan el proveedor y su clave de API almacenada. Las conversaciones conservan su historial pero pierden su proveedor.",
+  "set.llmProviderDeleted": "Proveedor eliminado",
+  "set.llmProtocol.openai-compatible": "Compatible con OpenAI",
+  "set.llmProtocol.anthropic": "Anthropic",
+  "set.llmProtocol.gemini": "Gemini",
+
+  // AI assistant — permission editor (spec `ai-permissions`)
+  "set.llmPermissions": "Permisos del asistente",
+  "set.llmPermissionsBody":
+    "Lo que el asistente puede ver y hacer. El servidor lo aplica en el punto de acceso a datos y ejecución de herramientas: un alcance denegado se rechaza independientemente de la interfaz.",
+  "set.llmPermissionsNote":
+    "Los preajustes rellenan todos los interruptores; después puedes ajustar alcances individuales. Las lecturas sensibles y las propuestas de cambios en Instagram están desactivadas de forma predeterminada.",
+  "set.preset.readOnly": "Solo lectura",
+  "set.preset.readAndScans": "Lectura + escaneos",
+  "set.preset.full": "Acceso completo",
+  "set.scopeGroup.read": "Leer datos",
+  "set.scopeGroup.sensitive": "Lecturas sensibles",
+  "set.scopeGroup.actions": "Acciones",
+  "set.scope.read.analytics": "Resúmenes de analíticas",
+  "set.scope.read.relationships": "Listas de relaciones",
+  "set.scope.read.profiles": "Búsqueda de perfiles",
+  "set.scope.read.snapshots": "Deltas de instantáneas",
+  "set.scope.read.operations": "Operaciones",
+  "set.scope.read.privacy": "Listas de privacidad",
+  "set.scope.read.tracking": "Objetos rastreados",
+  "set.scope.read.dms": "Mensajes directos",
+  "set.scope.read.story_media": "Contenido de historias",
+  "set.scope.action.scans": "Escaneos",
+  "set.scope.action.browser_session": "Abrir sesión del navegador",
+  "set.scope.action.local_deletes": "Eliminaciones locales",
+  "set.scope.action.instagram_changes": "Propuestas de cambios en Instagram",
+
+  // AI assistant — per-provider permission overrides (spec `ai-permissions`)
+  "set.providerPermissions": "Permisos",
+  "set.providerPermissionsTitle": "Permisos para {name}",
+  "set.providerPermissionsBody":
+    "Lo que {name} ({model}) puede ver y hacer. Esta configuración anula la línea base global solo para este proveedor: activar un alcance establece una anulación aquí; ↺ la borra y vuelve a la configuración global.",
+  "set.providerPermissionsPresets": "Establecer todo a la vez",
+  "set.providerPermissionsOverride": "anulación",
+  "set.providerPermissionsClear": "Borrar anulación (volver a la configuración global)",
+  "set.providerPermissionsNote":
+    "Precedencia: las anulaciones de este proveedor tienen prioridad sobre las configuraciones de superficie y globales. El servidor lo aplica: un alcance denegado se rechaza independientemente de la interfaz.",
+
+  // AI assistant — server-side controls (design D8, task 8.3)
+  "set.llmAssistant": "Asistente",
+  "set.llmAssistantBody":
+    "Desactiva el asistente para ocultarlo y rechazar las solicitudes de chat (el servidor lo aplica). Borrar el historial elimina todas las conversaciones almacenadas.",
+  "set.llmAssistantEnable": "Activar asistente",
+  "set.llmAssistantDisable": "Desactivar asistente",
+  "set.llmHistoryClear": "Borrar historial de conversaciones",
+  "set.llmHistoryClearTitle": "¿Borrar el historial de conversaciones?",
+  "set.llmHistoryClearBody":
+    "Se eliminan todas las conversaciones almacenadas y sus mensajes. Esta acción no se puede deshacer.",
+  "set.llmHistoryCleared": "Se borraron {count} conversación(es)",
 };

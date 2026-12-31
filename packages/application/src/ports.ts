@@ -9,10 +9,14 @@
 
 import type {
   Account,
+  ChatConversation,
+  ChatMessage,
   DmMessage,
   DmReaction,
   InstagramProfile,
   ImportRecord,
+  LlmPermission,
+  LlmProvider,
   Operation,
   OperationItem,
   OperationItemStatus,
@@ -1365,4 +1369,152 @@ export interface RelationshipManagementPort {
    */
   unfollow(accountId: string, username: string): Promise<OperationExecutionResult>;
   removeFollower(accountId: string, username: string): Promise<OperationExecutionResult>;
+}
+
+// ---------------------------------------------------------------------------
+// LLM assistant (spec `ai-providers` / `ai-permissions` / `ai-tools` / `ai-chat`)
+// ---------------------------------------------------------------------------
+
+/**
+ * One tool call the model requested (design D1). `args` is the parsed JSON
+ * arguments object; `id` correlates the call with its tool-result message.
+ */
+export interface LlmToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly args: Record<string, unknown>;
+}
+
+/** A tool's wire schema — what the model sees in its tool list (design D4). */
+export interface LlmToolSchema {
+  readonly name: string;
+  readonly description: string;
+  /** JSON Schema for the tool's input. */
+  readonly inputSchema: Record<string, unknown>;
+}
+
+/**
+ * One message of an LLM conversation, in the protocol-agnostic shape (design
+ * D1). `toolCalls` rides an assistant message; `toolCallId` binds a `tool`
+ * message to the call it answers.
+ */
+export interface LlmChatMessage {
+  readonly role: "system" | "user" | "assistant" | "tool";
+  readonly content: string;
+  readonly toolCalls?: readonly LlmToolCall[];
+  readonly toolCallId?: string;
+}
+
+/** Token usage reported by the endpoint, when it reports any (design D1). */
+export interface LlmUsage {
+  readonly promptTokens: number | null;
+  readonly completionTokens: number | null;
+}
+
+/**
+ * The streaming event union (design D1): `text-delta` (incremental response
+ * text), `tool-call` (a requested tool call), and `done` (the completion
+ * signal, carrying usage and — on failure — a non-sensitive error). A
+ * mid-stream failure emits `done` with `error` set and closes the stream
+ * (design D7).
+ */
+export type LlmStreamEvent =
+  | { readonly type: "text-delta"; readonly text: string }
+  | { readonly type: "tool-call"; readonly call: LlmToolCall }
+  | { readonly type: "done"; readonly usage: LlmUsage | null; readonly error: string | null };
+
+/**
+ * One completion request (design D1): the message history, the permitted tool
+ * schemas, the model, and the resolved API key. The base URL and protocol
+ * live on the adapter (selected from the provider's `protocol`), not here —
+ * the use case stays protocol-agnostic.
+ */
+export interface LlmRequest {
+  readonly model: string;
+  readonly messages: readonly LlmChatMessage[];
+  readonly tools: readonly LlmToolSchema[];
+  /** The resolved API key (from the credential store); null for keyless endpoints. */
+  readonly apiKey: string | null;
+}
+
+/**
+ * The LLM boundary (design D1): one streaming chat completion. The port
+ * performs ONE completion — the tool loop and its iteration cap live in the
+ * use case (design D2). Implementations are the three protocol adapters
+ * (OpenAI-compatible, Anthropic, Gemini), selected by the provider's
+ * protocol.
+ */
+export interface LlmPort {
+  stream(req: LlmRequest): AsyncIterable<LlmStreamEvent>;
+}
+
+/**
+ * Builds the protocol adapter for a provider (design D1). The composition
+ * root injects the infrastructure factory; the use cases (connection check,
+ * chat) depend on this type, never on the adapter classes.
+ */
+export type LlmAdapterFactory = (
+  provider: Pick<LlmProvider, "baseUrl" | "protocol">,
+) => LlmPort;
+
+/**
+ * Persistence for LLM provider records (design D6). Records carry
+ * NON-SECRET config only — the API key lives in the credential store,
+ * referenced by `credentialRef`; no read ever returns a key.
+ */
+export interface LlmProviderRepository {
+  create(provider: LlmProvider): Promise<LlmProvider>;
+  getById(id: string): Promise<LlmProvider | null>;
+  /** All providers, oldest first (the selectable list). */
+  list(): Promise<LlmProvider[]>;
+  update(provider: LlmProvider): Promise<LlmProvider>;
+  delete(id: string): Promise<void>;
+}
+
+/**
+ * Persistence for permission override rows (design D3). A row is
+ * `(surface, providerId, scope, granted)` with at most one of `surface` /
+ * `providerId` set; the unique layer key is `(COALESCE(surface), COALESCE(providerId), scope)`.
+ */
+export interface LlmPermissionRepository {
+  /** Inserts or updates the row for the (surface, providerId, scope) layer. */
+  upsert(permission: LlmPermission): Promise<LlmPermission>;
+  /** All override rows across every layer. */
+  list(): Promise<LlmPermission[]>;
+  /** Removes one override row; true if a row was removed. */
+  delete(id: string): Promise<boolean>;
+}
+
+/**
+ * Persistence for assistant conversations and messages (design D9). History
+ * is per-user and clearable; conversations carry the account context they
+ * started with.
+ */
+export interface ChatRepository {
+  createConversation(conversation: ChatConversation): Promise<ChatConversation>;
+  getConversation(id: string): Promise<ChatConversation | null>;
+  /** Conversations, most recently updated first. */
+  listConversations(limit?: number): Promise<ChatConversation[]>;
+  updateConversation(conversation: ChatConversation): Promise<ChatConversation>;
+  /** Deletes a conversation and its messages (cascade). */
+  deleteConversation(id: string): Promise<void>;
+  /** Removes ALL conversations and messages (the clear-history control). */
+  clearHistory(): Promise<void>;
+  addMessage(message: ChatMessage): Promise<ChatMessage>;
+  /** One conversation's messages, oldest first (the replay order). */
+  listMessages(conversationId: string): Promise<ChatMessage[]>;
+}
+
+/**
+ * The LLM API-key credential store (design D6): keys live OUTSIDE ordinary
+ * tables, under the same credential-storage discipline as other secrets
+ * (0600 files). `ref` is the opaque reference a provider record carries.
+ */
+export interface LlmCredentialStore {
+  /** Stores the key under `ref` (0600), replacing any previous value. */
+  store(ref: string, apiKey: string): Promise<void>;
+  /** Reads the key under `ref`; null when absent. */
+  read(ref: string): Promise<string | null>;
+  /** Deletes the key under `ref`; no-op when absent. */
+  delete(ref: string): Promise<void>;
 }

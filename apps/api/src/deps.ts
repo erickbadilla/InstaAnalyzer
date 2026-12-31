@@ -1,9 +1,16 @@
 import type {
+  ApplyLlmPermissionPresetUseCase,
+  AssistantSettingsUseCase,
   BrowserSessionPort,
   CancelOperationUseCase,
+  ChatRepository,
+  ChatWithAssistantUseCase,
+  CheckLlmProviderConnectionUseCase,
   CompareSnapshotsUseCase,
   ConfirmOperationUseCase,
   DeleteAccountUseCase,
+  DeleteLlmPermissionUseCase,
+  DeleteLlmProviderUseCase,
   DeletePrivacyListUseCase,
   DeleteSnapshotUseCase,
   DmMessageRepository,
@@ -13,6 +20,7 @@ import type {
   CreatePrivacyListUseCase,
   GetAccountUseCase,
   GetFollowerMovementUseCase,
+  GetLlmPermissionsUseCase,
   GetOperationUseCase,
   GetPrivacyListUseCase,
   GetRelationshipAnalysisUseCase,
@@ -21,12 +29,14 @@ import type {
   ImportInstagramExportUseCase,
   ListAccountsUseCase,
   ListBlockedAccountsUseCase,
+  ListLlmProvidersUseCase,
   ListMovementRowsUseCase,
   ListImportHistoryUseCase,
   ListOperationsUseCase,
   ListPrivacyListsUseCase,
   ListRelationshipViewUseCase,
   ListSnapshotsUseCase,
+  LlmProviderRepository,
   PairingUseCase,
   PrepareOperationUseCase,
   PushSubscriptionUseCase,
@@ -36,6 +46,8 @@ import type {
   ReportItemResultsUseCase,
   ResolvePrivacySelectionUseCase,
   ResolveViewSelectionUseCase,
+  SaveLlmProviderUseCase,
+  SetLlmPermissionUseCase,
   StoryMediaRepository,
   StoryTrayScanUseCase,
   StoryViewingUseCase,
@@ -194,6 +206,45 @@ export interface AppDependencies {
    * (task 6.3).
    */
   readonly push: PushSubscriptionUseCase;
+
+  // AI assistant (ADR 0029; specs `ai-providers` / `ai-permissions` /
+  // `ai-tools` / `ai-chat`). Provider + permission management, the streaming
+  // chat use case, and the conversation store. The API keys live in the
+  // credential store (injected into the use cases) — no dep here ever carries
+  // a key.
+  /** List the configured providers (views never carry a key). */
+  readonly listLlmProviders: ListLlmProvidersUseCase;
+  /** Create or update a provider (the key, when given, goes to the credential store). */
+  readonly saveLlmProvider: SaveLlmProviderUseCase;
+  /** Remove a provider (its credential entry goes with it). */
+  readonly deleteLlmProvider: DeleteLlmProviderUseCase;
+  /** Test a provider's connectivity (reports success or a specific reason). */
+  readonly checkLlmProviderConnection: CheckLlmProviderConnectionUseCase;
+  /** Set one permission override row (global / surface / provider layer). */
+  readonly setLlmPermission: SetLlmPermissionUseCase;
+  /** Populate every scope at one layer from a preset. */
+  readonly applyLlmPermissionPreset: ApplyLlmPermissionPresetUseCase;
+  /** The effective permission map + the raw override rows. */
+  readonly getLlmPermissions: GetLlmPermissionsUseCase;
+  /** Remove one permission override row. */
+  readonly deleteLlmPermission: DeleteLlmPermissionUseCase;
+  /** The streaming chat use case (owns the tool loop + the disable flag). */
+  readonly chatWithAssistant: ChatWithAssistantUseCase;
+  /** The assistant's server-side disable flag (read / write). */
+  readonly assistantSettings: AssistantSettingsUseCase;
+  /**
+   * Conversation + message persistence (the conversation CRUD and the
+   * clear-history control). The chat use case owns the streaming turn; this
+   * repository is the durable store the module reads and writes around it.
+   */
+  readonly chatRepository: ChatRepository;
+  /**
+   * The provider store — the module reads it only to validate a conversation's
+   * `providerId` before insert (the FK would otherwise surface a raw
+   * constraint violation). Provider reads for the API go through the use
+   * cases above, which never expose a key.
+   */
+  readonly llmProviders: LlmProviderRepository;
 
   /** Absolute path of the built dashboard to serve; omit for API-only use. */
   readonly staticDir?: string;

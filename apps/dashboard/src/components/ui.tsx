@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
+  type RefObject,
   type SelectHTMLAttributes,
 } from "react";
 import { create } from "zustand";
@@ -309,6 +310,36 @@ function isOutsideDialog(event: PointerEvent, dialog: HTMLDialogElement): boolea
 }
 
 /**
+ * Light-dismiss fallback where `closedby` is unsupported (Safari, and
+ * happy-dom in tests): a press AND release outside the dialog's box closes
+ * it. The dialog's `close` event still drives the parent's onClose — one
+ * sync path. Shared by the Modal and the assistant drawer.
+ */
+export function useDialogLightDismiss(
+  dialogRef: RefObject<HTMLDialogElement | null>,
+  open: boolean,
+): void {
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog === null || !open || supportsClosedBy) return;
+    let pressedOutside = false;
+    const onDown = (event: PointerEvent) => {
+      pressedOutside = isOutsideDialog(event, dialog);
+    };
+    const onUp = (event: PointerEvent) => {
+      if (pressedOutside && isOutsideDialog(event, dialog)) dialog.close();
+      pressedOutside = false;
+    };
+    dialog.addEventListener("pointerdown", onDown);
+    dialog.addEventListener("pointerup", onUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", onDown);
+      dialog.removeEventListener("pointerup", onUp);
+    };
+  }, [open, dialogRef]);
+}
+
+/**
  * Modal built on the native `<dialog>` (dialog guide): `showModal()` provides
  * focus containment, the inert background, the top layer, Esc, and focus
  * return for free — no manual trap / aria-modal / Esc code (the guide says
@@ -352,26 +383,9 @@ export function Modal({
   }, [open]);
 
   // Light-dismiss fallback where `closedby` is unsupported (Safari, and
-  // happy-dom in tests): a press AND release outside the dialog's box closes
-  // it. The `close` listener above still drives onClose — one sync path.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null || !open || supportsClosedBy) return;
-    let pressedOutside = false;
-    const onDown = (event: PointerEvent) => {
-      pressedOutside = isOutsideDialog(event, dialog);
-    };
-    const onUp = (event: PointerEvent) => {
-      if (pressedOutside && isOutsideDialog(event, dialog)) dialog.close();
-      pressedOutside = false;
-    };
-    dialog.addEventListener("pointerdown", onDown);
-    dialog.addEventListener("pointerup", onUp);
-    return () => {
-      dialog.removeEventListener("pointerdown", onDown);
-      dialog.removeEventListener("pointerup", onUp);
-    };
-  }, [open]);
+  // happy-dom in tests) — the shared hook; the `close` listener above still
+  // drives onClose (one sync path).
+  useDialogLightDismiss(dialogRef, open);
 
   if (!open) return null;
   return (

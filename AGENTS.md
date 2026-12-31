@@ -117,6 +117,7 @@ files are the bulk of the suite; drop the flag for a serial run.
 | System shape (processes, layers, data model, state machines) | `docs/architecture/README.md` |
 | What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
 | Security analysis (threat model, accepted risks) | `docs/security/review.md` |
+| AI assistant (LLM chat, tools, permissions) | `docs/adr/0029-llm-integration.md` (design D1–D11) + `docs/security/review.md` §18 (egress path, keys, permission model) |
 | Full documentation index | `docs/README.md` |
 | **Browser automation** | **`packages/infrastructure/src/browser/playwright-agent.mjs` — its file header is the map: live-DOM census (2026-11-18/19/20/22), hydration races, trusted-click mechanics, probe rationale. Read it before touching any agent code.** |
 
@@ -138,13 +139,14 @@ files are the bulk of the suite; drop the flag for a serial run.
 | DM reading (experimental, silent) | implemented | `openspec/specs/dm-reading/` | 0025 |
 | Remote access (opt-in: `tailscale serve`, device pairing, PWA/Web Push) | implemented | `openspec/specs/remote-access/` · `openspec/specs/mobile-pwa/` | 0026 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
+| AI assistant (LLM chat, tools, permissions) | implemented | `openspec/specs/ai-chat/` · `openspec/specs/ai-permissions/` · `openspec/specs/ai-providers/` · `openspec/specs/ai-tools/` | 0029 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |
 
 Pending work is not a module state — it lives in `openspec/changes/` (`bunx openspec list
 --changes`). The `doc-sync` skill adds a `pending` row (linked to its change) when a module
 is proposed.
 
-## Security invariants (never break these — specs `auth-sessions` + `browser-agent` + `api-security`; ADR 0009/0010)
+## Security invariants (never break these — specs `auth-sessions` + `browser-agent` + `api-security` + `ai-tools`/`ai-chat`; ADR 0009/0010/0029)
 
 - Never collect or enter passwords; authentication is the user's manual act in the
   visible window. No stealth, no device spoofing, no proxy rotation, no remote-debug.
@@ -159,6 +161,12 @@ is proposed.
 - Verification tiers are distinct and never conflated: `unverified` /
   `user_confirmed` / `externally_verified` (read-back is of UI state, not an
   Instagram API acknowledgment).
+- **The AI assistant is propose-only for Instagram changes (ADR 0029):** its Tier C tools
+  queue a draft operation in `awaiting_confirmation` through the existing prepare-operation
+  path — the assistant has **no execution path of its own**; a human always confirms it and
+  the supervised run performs it. LLM API keys live in the credential store (never ordinary
+  tables) and are redacted from logs/responses; the permission grant is the only gate on what
+  data may leave the machine (security review §18).
 
 ## Gotchas (learned the hard way)
 

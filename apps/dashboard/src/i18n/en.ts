@@ -707,6 +707,105 @@ export const en = {
   "set.schema": "Database schema",
   "set.localNote":
     "Everything runs and is stored on this machine. No account data is sent anywhere, and no Instagram credentials are ever entered into this app.",
+
+  // AI assistant (ADR 0029; spec `ai-chat`)
+  "assistant.title": "Assistant",
+  "assistant.open": "Open assistant",
+  "assistant.provider": "Provider",
+  "assistant.newChat": "New chat",
+  "assistant.placeholder": "Ask about your followers…",
+  "assistant.send": "Send",
+  "assistant.empty":
+    "Ask a question about your data. The assistant answers from your local analytics and can look things up with the tools you allow in Settings.",
+  "assistant.noProviders": "No LLM provider configured",
+  "assistant.noProvidersBody":
+    "Add a provider (OpenAI-compatible, Anthropic, or Gemini) in Settings to start chatting. Your API key stays on this machine.",
+  "assistant.goToSettings": "Open Settings",
+  "assistant.typing": "Assistant is responding…",
+  "assistant.history": "Chats",
+  "assistant.historyEmpty": "No conversations yet",
+  "assistant.deleteConversation": "Delete conversation",
+
+  // AI assistant — provider configuration (spec `ai-providers`)
+  "set.llmProviders": "LLM providers",
+  "set.llmProvidersBody":
+    "The endpoints the assistant can talk to. The API key is stored on this machine (never in the database) and is only ever sent to the provider you configure it for.",
+  "set.llmProviderAdd": "Add provider",
+  "set.llmProviderAddTitle": "Add provider",
+  "set.llmProviderEditTitle": "Edit provider",
+  "set.llmProviderName": "Name",
+  "set.llmProviderBaseUrl": "Base URL",
+  "set.llmProviderBaseUrlHint": "The provider's API endpoint (e.g. http://localhost:11434 for Ollama).",
+  "set.llmProviderProtocol": "Protocol",
+  "set.llmProviderModel": "Model",
+  "set.llmProviderApiKey": "API key",
+  "set.llmProviderApiKeyHint": "Optional. Stored on this machine; never returned by the API.",
+  "set.llmProviderApiKeyKeepHint": "Leave blank to keep the stored key unchanged.",
+  "set.llmProviderKeySet": "Key set",
+  "set.llmProviderNoKey": "No key",
+  "set.llmProviderCheck": "Check connection",
+  "set.llmProviderChecking": "Checking…",
+  "set.llmProviderCheckOk": "Connection OK",
+  "set.llmProviderCheckFailed": "Connection failed",
+  "set.llmProvidersEmpty": "No providers configured",
+  "set.llmProvidersEmptyBody":
+    "Add an OpenAI-compatible, Anthropic, or Gemini endpoint to start using the assistant.",
+  "set.llmProviderDeleteTitle": "Delete provider?",
+  "set.llmProviderDeleteBody":
+    "The provider and its stored API key are removed. Conversations keep their history but lose their provider.",
+  "set.llmProviderDeleted": "Provider deleted",
+  "set.llmProtocol.openai-compatible": "OpenAI-compatible",
+  "set.llmProtocol.anthropic": "Anthropic",
+  "set.llmProtocol.gemini": "Gemini",
+
+  // AI assistant — permission editor (spec `ai-permissions`)
+  "set.llmPermissions": "Assistant permissions",
+  "set.llmPermissionsBody":
+    "What the assistant may see and do. The server enforces these at the point of data access and tool execution — a denied scope is refused regardless of the interface.",
+  "set.llmPermissionsNote":
+    "Presets populate every toggle; you can then adjust individual scopes. Sensitive reads and Instagram-change proposals are off by default.",
+  "set.preset.readOnly": "Read only",
+  "set.preset.readAndScans": "Read + scans",
+  "set.preset.full": "Full access",
+  "set.scopeGroup.read": "Read data",
+  "set.scopeGroup.sensitive": "Sensitive reads",
+  "set.scopeGroup.actions": "Actions",
+  "set.scope.read.analytics": "Analytics summaries",
+  "set.scope.read.relationships": "Relationship lists",
+  "set.scope.read.profiles": "Profile lookup",
+  "set.scope.read.snapshots": "Snapshot deltas",
+  "set.scope.read.operations": "Operations",
+  "set.scope.read.privacy": "Privacy lists",
+  "set.scope.read.tracking": "Tracked targets",
+  "set.scope.read.dms": "Direct messages",
+  "set.scope.read.story_media": "Story media",
+  "set.scope.action.scans": "Scans",
+  "set.scope.action.browser_session": "Open browser session",
+  "set.scope.action.local_deletes": "Local deletes",
+  "set.scope.action.instagram_changes": "Instagram-change proposals",
+
+  // AI assistant — per-provider permission overrides (spec `ai-permissions`)
+  "set.providerPermissions": "Permissions",
+  "set.providerPermissionsTitle": "Permissions for {name}",
+  "set.providerPermissionsBody":
+    "What {name} ({model}) may see and do. These settings override the global baseline for this provider only — toggling a scope sets an override here; ↺ clears it and falls back to the global setting.",
+  "set.providerPermissionsPresets": "Set all at once",
+  "set.providerPermissionsOverride": "override",
+  "set.providerPermissionsClear": "Clear override (fall back to the global setting)",
+  "set.providerPermissionsNote":
+    "Precedence: this provider's overrides win over surface and global settings. Enforcement is server-side — a denied scope is refused regardless of the interface.",
+
+  // AI assistant — server-side controls (design D8, task 8.3)
+  "set.llmAssistant": "Assistant",
+  "set.llmAssistantBody":
+    "Turn the assistant off to hide it and refuse chat requests (the server enforces this). Clearing the history removes all stored conversations.",
+  "set.llmAssistantEnable": "Enable assistant",
+  "set.llmAssistantDisable": "Disable assistant",
+  "set.llmHistoryClear": "Clear conversation history",
+  "set.llmHistoryClearTitle": "Clear conversation history?",
+  "set.llmHistoryClearBody":
+    "All stored conversations and their messages are removed. This cannot be undone.",
+  "set.llmHistoryCleared": "Cleared {count} conversation(s)",
 } as const;
 
 export type MsgKey = keyof typeof en;

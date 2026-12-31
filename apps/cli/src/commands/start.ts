@@ -132,6 +132,7 @@ export async function startCommand(options: StartOptions = {}): Promise<number> 
     browser,
     storyTempDir: layout.storyTempDir,
     avatarsDir: layout.avatarsDir,
+    credentialsDir: layout.credentialsDir,
   });
   startupTrace("start: server-listening");
 

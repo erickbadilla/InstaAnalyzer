@@ -1100,6 +1100,323 @@ dialog:modal {
   border-top: 1px solid var(--border);
 }
 
+/* --------------------------- assistant widget --------------------------- */
+/* Design D8 (ai-chat): a global FAB + a right-side drawer on desktop, a
+   full-screen sheet on mobile (≤800px). The drawer is a native <dialog> in
+   the top layer (focus containment, inert background, Esc, focus return —
+   the dialog guide); the shared ::backdrop rule dims the page behind it. */
+
+.assistant-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+
+.assistant-fab:hover {
+  filter: brightness(1.08);
+}
+
+/* The dialog element IS the panel: right edge, full height on desktop. */
+.assistant-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(420px, 100vw);
+  max-width: none;
+  max-height: none;
+  /* Explicit viewport height. The UA's <dialog> sizing is content-based
+     (fit-content), so without this the drawer grows with its messages —
+     pushing the input off-screen and leaving the body with no definite
+     height to scroll against (min-height: 0 only works inside a sized
+     flex container). `dvh` tracks the mobile browser chrome; `vh` is the
+     fallback for engines without it. */
+  height: 100vh;
+  height: 100dvh;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.assistant-drawer > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.assistant-drawer > header h1 {
+  font-size: 14px;
+  margin: 0;
+}
+
+.assistant-drawer > header .grow {
+  flex: 1;
+}
+
+.assistant-provider {
+  max-width: 150px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+/* The history switcher: a panel that replaces the message body while open
+   (the chat input is hidden too — you pick a conversation, then chat). */
+.assistant-history {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.assistant-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.assistant-history-heading {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.assistant-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.assistant-history-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.assistant-history-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.assistant-history-item:hover {
+  background: var(--surface-2);
+  border-color: var(--border);
+}
+
+.assistant-history-title {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-history-time {
+  font-size: 11px;
+}
+
+.assistant-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 8px 12px;
+  background: var(--danger-dim);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.assistant-error span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.assistant-body {
+  flex: 1;
+  /* The flex item's default `min-height: auto` would let it grow to its full
+     content height, so `overflow-y: auto` would never engage (the content
+     would overflow the fixed-height drawer instead of scrolling inside).
+     `min-height: 0` lets the body shrink to the remaining space and scroll. */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.assistant-setup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.assistant-msg {
+  max-width: 85%;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.assistant-msg-user {
+  align-self: flex-end;
+  background: var(--accent-dim);
+  border: 1px solid var(--accent);
+}
+
+.assistant-msg-assistant {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+/* The provisional turn (optimistic user message + streaming response). */
+.assistant-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* A tool invocation: collapsed behind its name (the raw result is durable
+   but intermediate — the assistant's answer is the user-facing output). */
+.assistant-tool {
+  align-self: flex-start;
+  max-width: 85%;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.assistant-tool summary {
+  cursor: pointer;
+}
+
+.assistant-tool pre {
+  margin: 6px 0 0;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+.assistant-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.assistant-tool-chip {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.assistant-typing {
+  align-self: flex-start;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.assistant-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+}
+
+.assistant-input .textarea {
+  flex: 1;
+  resize: none;
+  min-height: 40px;
+  max-height: 120px;
+  font-family: inherit;
+}
+
+/* Mobile (≤800px, where MobileNav shows): the FAB clears the fixed tab bar
+   and the drawer becomes a full-screen sheet above it (the dialog's top
+   layer covers the bar; closing the sheet restores navigation). */
+@media (max-width: 800px) {
+  .assistant-fab {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .assistant-drawer {
+    inset: 0;
+    width: 100%;
+    border-left: 0;
+  }
+}
+
+/* Provider rows in the Settings provider card (task 8.2): each configured
+   endpoint separated by a hairline. */
+.llm-provider-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.llm-provider-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.llm-provider-row:first-child {
+  padding-top: 0;
+}
+
 /* Toasts */
 .toasts {
   position: fixed;

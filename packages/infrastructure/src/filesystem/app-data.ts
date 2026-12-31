@@ -30,6 +30,12 @@ export interface AppDataLayout {
    * files.
    */
   readonly avatarsDir: string;
+  /**
+   * LLM credential store root (ADR 0029 design D6): `<root>/credentials/`,
+   * one 0600 file per provider credential ref. API keys live OUTSIDE ordinary
+   * tables — this directory is the only place they exist on disk.
+   */
+  readonly credentialsDir: string;
 }
 
 function homeDirectory(env: Record<string, string | undefined>): string {
@@ -68,11 +74,13 @@ export async function ensureAppDataLayout(root: string): Promise<AppDataLayout> 
   const browserProfilesDir = join(root, "browser-profiles");
   const storyTempDir = join(root, "story-temp");
   const avatarsDir = join(root, "avatars");
+  const credentialsDir = join(root, "credentials");
   // Restrictive permissions where the platform allows (spec §10.2).
   await mkdir(root, { recursive: true, mode: 0o700 });
   await mkdir(browserProfilesDir, { recursive: true, mode: 0o700 });
   await mkdir(storyTempDir, { recursive: true, mode: 0o700 });
   await mkdir(avatarsDir, { recursive: true, mode: 0o700 });
+  await mkdir(credentialsDir, { recursive: true, mode: 0o700 });
 
   const layout: AppDataLayout = {
     root,
@@ -80,6 +88,7 @@ export async function ensureAppDataLayout(root: string): Promise<AppDataLayout> 
     browserProfilesDir,
     storyTempDir,
     avatarsDir,
+    credentialsDir,
   };
   return layout;
 }

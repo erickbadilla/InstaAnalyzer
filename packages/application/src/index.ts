@@ -1,5 +1,49 @@
 export { ApplicationError } from "./errors";
 export type { ApplicationErrorCode } from "./errors";
+export {
+  LlmPermissionService,
+  resolveEffectivePermission,
+} from "./permissions";
+export type { EffectivePermissionMap, LlmInteraction } from "./permissions";
+export { ToolRegistry } from "./tool-registry";
+export type { RegisteredTool, ToolContext, ToolResult } from "./tool-registry";
+export {
+  CheckLlmProviderConnectionUseCase,
+  DeleteLlmProviderUseCase,
+  ListLlmProvidersUseCase,
+  SaveLlmProviderUseCase,
+  toLlmProviderView,
+} from "./use-cases/llm-providers";
+export type {
+  LlmConnectionCheckResult,
+  LlmProviderView,
+  SaveLlmProviderCommand,
+} from "./use-cases/llm-providers";
+export {
+  ApplyLlmPermissionPresetUseCase,
+  DeleteLlmPermissionUseCase,
+  GetLlmPermissionsUseCase,
+  SetLlmPermissionUseCase,
+} from "./use-cases/llm-permissions";
+export type {
+  ApplyLlmPermissionPresetCommand,
+  LlmPermissionsView,
+  SetLlmPermissionCommand,
+} from "./use-cases/llm-permissions";
+export {
+  AI_CHAT_ENABLED_KEY,
+  AnalyticsSummaryBuilder,
+  AssistantSettingsUseCase,
+  ChatWithAssistantUseCase,
+  isAssistantEnabled,
+  MAX_TOOL_ITERATIONS,
+} from "./use-cases/ai-chat";
+export type {
+  ChatStreamEvent,
+  ChatWithAssistantCommand,
+} from "./use-cases/ai-chat";
+export { buildActionTools, buildReadTools } from "./use-cases/ai-tools";
+export type { AiActionToolDeps, AiReadToolDeps } from "./use-cases/ai-tools";
 export type {
   AccountRepository,
   BrowserActionItem,
@@ -24,6 +68,7 @@ export type {
   BrowserSessionPhase,
   BrowserStoryState,
   BrowserProfileStore,
+  ChatRepository,
   CollectedList,
   CollectedPerson,
   DMInboxScanOptions,
@@ -40,6 +85,17 @@ export type {
   LifecycleEventClass,
   LifecycleNotification,
   LifecycleNotifierPort,
+  LlmAdapterFactory,
+  LlmChatMessage,
+  LlmCredentialStore,
+  LlmPermissionRepository,
+  LlmPort,
+  LlmProviderRepository,
+  LlmRequest,
+  LlmStreamEvent,
+  LlmToolCall,
+  LlmToolSchema,
+  LlmUsage,
   OperationExecutionResult,
   OperationListQuery,
   OperationRepository,

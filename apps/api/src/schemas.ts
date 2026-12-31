@@ -1061,3 +1061,224 @@ export const viewSelectionSchema = t.Object({
 export type ViewSelectionDto = Static<typeof viewSelectionSchema>;
 export const accountIdParam = t.Object({ id: t.String() });
 export const snapshotIdParam = t.Object({ id: t.String() });
+
+// ---------------------------------------------------------------------------
+// AI assistant (ADR 0029; specs `ai-providers` / `ai-permissions` / `ai-chat`)
+// ---------------------------------------------------------------------------
+
+// Request-side enums use a `Union` of `Literal`s (not `t.UnionEnum`): the
+// UnionEnum codec substitutes the first member for a missing key, which would
+// silently accept an absent protocol/scope/preset instead of a 422. Response
+// schemas keep `t.UnionEnum` (responses are always complete).
+
+/** The three supported LLM wire protocols (request side). */
+export const llmProtocol = t.Union([
+  t.Literal("openai-compatible"),
+  t.Literal("anthropic"),
+  t.Literal("gemini"),
+]);
+export type LlmProtocolDto = Static<typeof llmProtocol>;
+
+/**
+ * A provider view. The API key is NEVER here — only whether one is stored
+ * (`keyConfigured`), per spec `ai-providers` ("key is never echoed back").
+ */
+export const llmProviderSchema = t.Object({
+  id: t.String(),
+  name: t.String(),
+  baseUrl: t.String(),
+  protocol: t.UnionEnum(["openai-compatible", "anthropic", "gemini"]),
+  model: t.String(),
+  keyConfigured: t.Boolean(),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type LlmProviderDto = Static<typeof llmProviderSchema>;
+
+export const llmProviderListSchema = t.Object({ items: t.Array(llmProviderSchema) });
+export type LlmProviderListDto = Static<typeof llmProviderListSchema>;
+
+/**
+ * Save a provider. `apiKey`: a non-empty string stores/replaces the key;
+ * `null` clears any stored key; absent leaves it unchanged. The key travels
+ * IN this request body only — it is stored in the credential store and never
+ * returned by any read.
+ */
+export const saveLlmProviderBody = t.Object({
+  name: t.String(),
+  baseUrl: t.String(),
+  protocol: llmProtocol,
+  model: t.String(),
+  apiKey: t.Optional(t.Union([t.String(), t.Null()])),
+});
+export type SaveLlmProviderBodyDto = Static<typeof saveLlmProviderBody>;
+
+/** The connection-check result (success, or a specific failure reason). */
+export const llmConnectionCheckSchema = t.Object({
+  ok: t.Boolean(),
+  reason: t.Union([t.String(), t.Null()]),
+});
+export type LlmConnectionCheckDto = Static<typeof llmConnectionCheckSchema>;
+
+/** The permission-scope catalog (request side; the granular toggles). */
+export const llmPermissionScope = t.Union([
+  t.Literal("read.analytics"),
+  t.Literal("read.relationships"),
+  t.Literal("read.profiles"),
+  t.Literal("read.snapshots"),
+  t.Literal("read.operations"),
+  t.Literal("read.privacy"),
+  t.Literal("read.tracking"),
+  t.Literal("read.dms"),
+  t.Literal("read.story_media"),
+  t.Literal("action.scans"),
+  t.Literal("action.browser_session"),
+  t.Literal("action.local_deletes"),
+  t.Literal("action.instagram_changes"),
+]);
+export type LlmPermissionScopeDto = Static<typeof llmPermissionScope>;
+
+/** The permission presets (request side). */
+export const llmPermissionPreset = t.Union([
+  t.Literal("read_only"),
+  t.Literal("read_and_scans"),
+  t.Literal("full"),
+]);
+export type LlmPermissionPresetDto = Static<typeof llmPermissionPreset>;
+
+/** One permission override row. */
+export const llmPermissionSchema = t.Object({
+  id: t.String(),
+  surface: t.Union([t.String(), t.Null()]),
+  providerId: t.Union([t.String(), t.Null()]),
+  scope: t.UnionEnum([
+    "read.analytics",
+    "read.relationships",
+    "read.profiles",
+    "read.snapshots",
+    "read.operations",
+    "read.privacy",
+    "read.tracking",
+    "read.dms",
+    "read.story_media",
+    "action.scans",
+    "action.browser_session",
+    "action.local_deletes",
+    "action.instagram_changes",
+  ]),
+  granted: t.Boolean(),
+});
+export type LlmPermissionDto = Static<typeof llmPermissionSchema>;
+
+/**
+ * The permissions view: the effective grant per scope (provider > surface >
+ * global > defaults) plus the raw override rows (Settings shows which layers
+ * hold overrides).
+ */
+export const llmPermissionsViewSchema = t.Object({
+  effective: t.Record(t.String(), t.Boolean()),
+  rows: t.Array(llmPermissionSchema),
+});
+export type LlmPermissionsViewDto = Static<typeof llmPermissionsViewSchema>;
+
+/**
+ * Set one permission override. At most one of `surface` / `providerId` is set
+ * (the layer invariant, design D3); the use case refuses both.
+ */
+export const setLlmPermissionBody = t.Object({
+  surface: t.Optional(t.Union([t.String(), t.Null()])),
+  providerId: t.Optional(t.Union([t.String(), t.Null()])),
+  scope: llmPermissionScope,
+  granted: t.Boolean(),
+});
+export type SetLlmPermissionBodyDto = Static<typeof setLlmPermissionBody>;
+
+/** Apply a preset at one layer (defaults to the global layer). */
+export const applyLlmPermissionPresetBody = t.Object({
+  preset: llmPermissionPreset,
+  surface: t.Optional(t.Union([t.String(), t.Null()])),
+  providerId: t.Optional(t.Union([t.String(), t.Null()])),
+});
+export type ApplyLlmPermissionPresetBodyDto = Static<typeof applyLlmPermissionPresetBody>;
+
+/** One tool call the assistant requested (persisted on the assistant message). */
+export const chatToolCallSchema = t.Object({
+  id: t.String(),
+  name: t.String(),
+  args: t.Record(t.String(), t.Unknown()),
+});
+export type ChatToolCallDto = Static<typeof chatToolCallSchema>;
+
+/** One persisted chat message (user / assistant / tool). */
+export const chatMessageSchema = t.Object({
+  id: t.String(),
+  conversationId: t.String(),
+  role: t.UnionEnum(["user", "assistant", "tool"]),
+  content: t.String(),
+  toolCalls: t.Union([t.Array(chatToolCallSchema), t.Null()]),
+  toolCallId: t.Union([t.String(), t.Null()]),
+  createdAt: t.String(),
+});
+export type ChatMessageDto = Static<typeof chatMessageSchema>;
+
+/** A conversation (provider + account context it started with). */
+export const chatConversationSchema = t.Object({
+  id: t.String(),
+  providerId: t.Union([t.String(), t.Null()]),
+  accountId: t.Union([t.String(), t.Null()]),
+  title: t.String(),
+  createdAt: t.String(),
+  updatedAt: t.String(),
+});
+export type ChatConversationDto = Static<typeof chatConversationSchema>;
+
+export const chatConversationListSchema = t.Object({
+  items: t.Array(chatConversationSchema),
+});
+export type ChatConversationListDto = Static<typeof chatConversationListSchema>;
+
+/** A conversation with its full message history (oldest first). */
+export const chatConversationDetailSchema = t.Object({
+  conversation: chatConversationSchema,
+  messages: t.Array(chatMessageSchema),
+});
+export type ChatConversationDetailDto = Static<typeof chatConversationDetailSchema>;
+
+/** Create a conversation (select the provider; the account context is optional). */
+export const createConversationBody = t.Object({
+  providerId: t.String(),
+  accountId: t.Optional(t.Union([t.String(), t.Null()])),
+  title: t.Optional(t.String()),
+});
+export type CreateConversationBodyDto = Static<typeof createConversationBody>;
+
+/** Update a conversation (title / provider / account context). */
+export const updateConversationBody = t.Object({
+  title: t.Optional(t.String()),
+  providerId: t.Optional(t.Union([t.String(), t.Null()])),
+  accountId: t.Optional(t.Union([t.String(), t.Null()])),
+});
+export type UpdateConversationBodyDto = Static<typeof updateConversationBody>;
+
+/** Send one chat message (the SSE endpoint streams the response). */
+export const chatMessageBody = t.Object({ message: t.String() });
+export type ChatMessageBodyDto = Static<typeof chatMessageBody>;
+
+/** The assistant's server-side disable flag (design D8). */
+export const assistantSettingsSchema = t.Object({ enabled: t.Boolean() });
+export type AssistantSettingsDto = Static<typeof assistantSettingsSchema>;
+
+export const setAssistantSettingsBody = t.Object({ enabled: t.Boolean() });
+export type SetAssistantSettingsBodyDto = Static<typeof setAssistantSettingsBody>;
+
+/** The clear-history result (how many conversations were removed). */
+export const clearHistoryResultSchema = t.Object({ deleted: t.Number() });
+export type ClearHistoryResultDto = Static<typeof clearHistoryResultSchema>;
+
+/** A single-row delete result (provider / permission / conversation). */
+export const deleteResultSchema = t.Object({ deleted: t.Boolean() });
+export type DeleteResultDto = Static<typeof deleteResultSchema>;
+
+/** The preset-apply result. */
+export const presetAppliedSchema = t.Object({ applied: t.Boolean() });
+export type PresetAppliedDto = Static<typeof presetAppliedSchema>;

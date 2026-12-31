@@ -5,6 +5,7 @@ import { useAccounts } from "../lib/queries";
 import { useT } from "../lib/use-t";
 import { useUiStore, type Theme } from "../state/ui-store";
 import type { MsgKey } from "../i18n";
+import { AssistantWidget } from "./assistant-widget";
 import { Select } from "./ui";
 
 interface NavItem {
@@ -229,6 +230,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </div>
       </div>
       <MobileNav route={route} />
+      {/* The assistant widget (design D8): mounted once here so it is present
+          on every screen; the drawer/sheet lives in the dialog's top layer. */}
+      <AssistantWidget />
     </>
   );
 }
