@@ -38,6 +38,11 @@ bun install && bun run typecheck && bun run lint && bun test --parallel && bun r
 Chromium is absent). `--parallel` runs the test files across workers — the browser-fixture
 files are the bulk of the suite; drop the flag for a serial run.
 
+`typecheck` runs `bun check` (Bun's built-in type checker, TS 7.1 semantics — the `typescript`
+devDependency is pinned to the same 7.1.2, so the editor agrees); `lint` runs `bun lint` (Bun's
+built-in linter) with its native defaults — the ESLint toolchain is removed entirely (ADR 0001
+amendment, 2026-12-30).
+
 ## Build & releases (executables — ADR 0019/0020)
 
 - `bun run build:executable` — builds single-file executables (Windows, macOS arm64 + x64,

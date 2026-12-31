@@ -196,8 +196,9 @@ interface CacheOneOptions {
 }
 
 /**
- * `Bun.Image` is not yet in @types/bun — a minimal structural type for the
- * chain this module uses (Bun ≥1.3.14; the repo runs 1.4.5).
+ * `Bun.Image` is typed in @types/bun 1.5.0+; this minimal structural type
+ * predates that and pins the exact chain this module uses (Bun ≥1.3.14; the
+ * repo runs 1.5.0).
  */
 interface BunImageInstance {
   resize(

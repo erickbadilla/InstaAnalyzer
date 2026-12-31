@@ -51,7 +51,7 @@ const WIN_BUNFS_PUBLIC_SCHEME = "B:/~BUN/";
 const WIN_BUNFS_ROOT = "B:/~BUN/root";
 
 /**
- * An entry of `Bun.embeddedFiles`. The 1.4.5 types declare the array as plain
+ * An entry of `Bun.embeddedFiles`. The 1.5.0 types declare the array as plain
  * `Blob`s; the runtime (and Bun's docs) attach the embedded `name` to each.
  */
 export interface EmbeddedFile extends Blob {

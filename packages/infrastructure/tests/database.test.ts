@@ -1884,7 +1884,7 @@ describe("unit of work (transactions)", () => {
   test("rolls back on error", async () => {
     const account = makeAccount("Tx fail");
     const profile = makeProfile("un:tx", "tx");
-    expect(() =>
+    await expect(
       context.unitOfWork.run(async () => {
         await context.accounts.create(account);
         await context.profiles.upsertMany([profile]);
@@ -1895,7 +1895,7 @@ describe("unit of work (transactions)", () => {
           )
           .run("un:tx", "tx");
       }),
-    ).toThrow();
+    ).rejects.toThrow();
     expect(await context.accounts.getById(account.id)).toBeNull();
     expect(await context.profiles.getById("un:tx")).toBeNull();
   });

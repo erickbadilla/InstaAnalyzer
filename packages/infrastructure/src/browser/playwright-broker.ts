@@ -18,7 +18,7 @@ export interface AgentSessionReport {
 export interface AgentProbe {
   /** Runtime that runs the agent (e.g. "bun"). */
   runtime: string;
-  /** Runtime version reported by the agent (e.g. "1.4.5"), or null if unknown. */
+  /** Runtime version reported by the agent (e.g. "1.5.0"), or null if unknown. */
   runtimeVersion: string | null;
   chromium: { executable: string | null; installed: boolean };
 }

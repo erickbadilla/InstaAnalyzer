@@ -641,8 +641,7 @@
 /*
  * Browser globals (`document`, `location`) appear only inside the extracted
  * page functions, which Playwright serializes and executes in the browser —
- * they never run in this Bun process (declared for `no-undef` in
- * eslint.config.js, where the .mjs globals are listed).
+ * they never run in this Bun process.
  */
 
 import { existsSync, mkdirSync } from "node:fs";

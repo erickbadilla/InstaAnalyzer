@@ -28,5 +28,9 @@ logs/
 
 # Compiled executables
 dist-exe/
+
+# Test coverage output
+coverage/
+
 # Playwright CLI output (may contain credentials)
 .playwright-cli/

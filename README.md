@@ -87,19 +87,19 @@ never sees or touches them.
 
 | Requirement | Needed for | Check |
 | ----------- | ---------- | ----- |
-| **Bun** ≥ 1.4.5 (pinned in `.bun-version` — currently 1.4.5) | CLI, server, tests, typecheck/lint/build — everything in the repo | `bun --version` |
+| **Bun** ≥ 1.5.0 (pinned in `.bun-version` — currently 1.5.0) | CLI, server, tests, typecheck/lint/build — everything in the repo | `bun --version` |
 | **Chromium** (Playwright) | browser tests (self-skip when absent) and manual browser sessions | `bun doctor` |
 
-Dev tooling (TypeScript, ESLint, Prettier) is installed via `bun install` — no extra system
-dependencies beyond Bun. The compiled binary needs neither Bun nor Node.js, so a source checkout is
-the only place Bun is required.
+Dev tooling is Bun's built-ins — `bun check` (type check) and `bun lint` (lint) — plus Prettier,
+installed via `bun install`; no extra system dependencies beyond Bun. The compiled binary needs
+neither Bun nor Node.js, so a source checkout is the only place Bun is required.
 
 ### Runtime / normal use
 
 | Requirement | Needed for | Check |
 | ----------- | ---------- | ----- |
 | **Chromium** (Playwright) | browser sessions and data collection — the app's only data path | `bun doctor` (source) or `InstaAnalyzer doctor` (binary) |
-| **Bun** ≥ 1.4.5 | only for running from a source checkout — the compiled binary needs neither Bun nor Node.js | `bun --version` (source); not applicable to the binary |
+| **Bun** ≥ 1.5.0 | only for running from a source checkout — the compiled binary needs neither Bun nor Node.js | `bun --version` (source); not applicable to the binary |
 
 The app runs with Bun alone, but without Chromium it has no data path: the Browser screen
 reports an actionable install message instead of a session (ADR 0017). On an interactive
@@ -224,8 +224,8 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 ## Development
 
 ```bash
-bun run typecheck      # tsc --noEmit across the workspace
-bun run lint           # ESLint (typescript-eslint)
+bun run typecheck      # bun check — Bun's built-in type checker (TS 7.1 semantics)
+bun run lint           # bun lint — Bun's built-in linter (native defaults; no ESLint)
 bun run format         # Prettier
 bun test --parallel    # full suite (1459 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build

@@ -144,7 +144,7 @@ function RequireHarness({ onResult }: { onResult: (ok: boolean) => void }) {
   useEffect(() => {
     void requireBrowser("test").then(onResult);
     // Mount-only by design: the harness triggers the gate exactly once.
-    // (The react-hooks exhaustive-deps rule is not enabled for tests.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the gate must fire exactly once on mount
   }, []);
   return null;
 }

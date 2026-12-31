@@ -69,7 +69,7 @@ describe("tracking repository — targets", () => {
       username: "ALICE", // normalized to the same value
       addedFrom: "own_follower",
     });
-    expect(() => context.tracking.create(dupe)).toThrow();
+    await expect(context.tracking.create(dupe)).rejects.toThrow();
 
     // The duplicate-add check finds the existing target (case-insensitive).
     const existing = await context.tracking.getByUsername(account.id, "Alice");

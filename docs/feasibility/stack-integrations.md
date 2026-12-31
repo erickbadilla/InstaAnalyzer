@@ -43,13 +43,9 @@ healthy to re-confirm each is the registry's `latest` dist-tag.
 | `@tanstack/react-query`       | **5.107.1**                                         | [LOCAL] `apps/dashboard`                            |
 | `@tanstack/react-virtual`     | **3.14.26**                                         | [LOCAL] `apps/dashboard`                            |
 | `qrcode.react`                | **4.2.0**                                           | [LOCAL] `apps/dashboard`                            |
-| `typescript`                  | **5.9.3**                                           | [LOCAL] root, `apps/dashboard`                      |
-| `eslint`                      | **10.14.0**                                         | [LOCAL] root                                        |
-| `@eslint/js`                  | **10.0.1**                                          | [LOCAL] root                                        |
-| `typescript-eslint`           | **8.72.2**                                          | [LOCAL] root                                        |
-| `eslint-plugin-react-hooks`   | **7.1.1**                                           | [LOCAL] root                                        |
+| `typescript`                  | **7.1.2**                                           | [LOCAL] root, `apps/dashboard`                      |
 | `prettier`                    | **3.10.1**                                          | [LOCAL] root                                        |
-| `@types/bun`                  | **1.4.4**                                           | [LOCAL] all packages (matches Bun 1.4.4)            |
+| `@types/bun`                  | **1.5.0**                                           | [LOCAL] all packages (matches Bun 1.5.0)            |
 | `playwright`                  | **1.65.0**                                          | [LOCAL] `packages/infrastructure`                   |
 | `@playwright/test`            | _(not installed; tracks `playwright`, i.e. 1.65.x)_ | [KNOWLEDGE]                                         |
 | `fflate`                      | **0.8.2**                                           | [LOCAL] `packages/infrastructure`, `apps/api` (dev) |
@@ -61,9 +57,11 @@ healthy to re-confirm each is the registry's `latest` dist-tag.
 
 Notes:
 
-- `@types/bun` 1.4.4 aligns with the installed Bun 1.4.4. Good.
-- ESLint 10 + `typescript-eslint` 8.x + `@eslint/js` 10.x is the current flat-config TS setup (the
-  repo already has a working `eslint.config.js`).
+- `@types/bun` 1.5.0 aligns with the installed Bun 1.5.0. Good.
+- Type checking and linting run through Bun's built-ins: `bun check` (replaces `tsc --noEmit`;
+  TS 7.1 semantics) and `bun lint` (replaces `eslint .`). `bun lint` runs its native defaults
+  (97 rules: ESLint recommended, typescript-eslint recommended, react-hooks, bun:test) — the
+  ESLint toolchain is removed entirely (typescript-eslint does not support TS ≥7).
 - `@playwright/test` is not currently a dependency; the repo uses the `playwright` library in
   `packages/infrastructure`. For E2E you would add `@playwright/test` (same 1.65.x line) — see §5.
 - 2026-11-24: added the `fflate` and `@rolldown/plugin-babel` rows — both are pinned in the
@@ -71,6 +69,11 @@ Notes:
 - 2026-12-20: added the `qrcode.react` and `web-push`/`@types/web-push` rows — pinned by the
   remote-access change (spec `remote-access`): QR pairing codes on the dashboard, Web Push
   notifications to paired devices.
+- 2026-12-30: migrated typecheck/lint to Bun's built-ins (`bun check` / `bun lint`) and bumped
+  Bun to 1.5.0 (`@types/bun` 1.5.0 to match). The ESLint toolchain (`eslint`, `@eslint/js`,
+  `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint.config.js`) is removed — `bun lint`
+  runs its native defaults. `typescript` moves to 7.1.2 (the version Bun 1.5.0 bundles) so the
+  editor agrees with `bun check`. See ADR 0001 amendment.
 
 ---
 

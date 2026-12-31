@@ -50,3 +50,25 @@ Playwright spawns its browser directly (`childProcess.spawn(prepared.executable,
 under Bun — the ordinary runtime in a source checkout, or the compiled executable re-invoked with
 `BUN_BE_BUN=1` in production (see ADR 0008). The `node:child_process` exception is likewise
 superseded — the broker uses `Bun.spawn()`. The Bun-native-first policy itself is unchanged.
+
+## Amendment (2026-12-30): typecheck and lint move to Bun's built-ins
+
+The dev-tooling half of the Bun-native-first policy now uses Bun's own tools, and the runtime pin
+moves to **Bun 1.5.0** (`.bun-version`, `engines.bun`, `@types/bun` 1.5.0 to match):
+
+- **Type check:** `bun run typecheck` is `bun check` (Bun's built-in type checker — a port of
+  typescript-go, TS 7.1 semantics, every CPU core) instead of `tsc --noEmit`. It reads the same
+  `tsconfig.json`. The `typescript` devDependency moves to **7.1.2** — the version Bun 1.5.0
+  bundles — so the editor's checker and `bun check` agree; it is no longer on the gate's path.
+- **Lint:** `bun run lint` is `bun lint` (Bun's built-in linter) instead of `eslint .`, and the
+  ESLint toolchain is **removed entirely** (`eslint.config.js`, `eslint`, `@eslint/js`,
+  `typescript-eslint`, `eslint-plugin-react-hooks`). `bun lint` runs its native defaults — 97
+  rules (ESLint recommended, typescript-eslint recommended, react-hooks, bun:test) — with nothing
+  to install. The intermediate step (keeping `eslint.config.js` for `bun lint` to read natively)
+  was abandoned: typescript-eslint hard-throws on TS ≥7 at config-load time and no release
+  supports it (typescript-eslint#10940), while TS 7.1.2 is the point of the `typescript` bump.
+
+The gate command is unchanged (`bun install && bun run typecheck && bun run lint && bun test
+--parallel && bun run build`) — only the tools behind `typecheck`/`lint` moved. Bun 1.5's breaking
+changes were reviewed against the repo (async test assertions, `Bun.serve`/`bun build` production
+defaults, TS 7.1 type-check semantics); the suite and build are green on 1.5.0.
