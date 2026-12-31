@@ -365,6 +365,12 @@ if (chromiumInstalled) {
         collectionUrls: { profileUrl },
         collectionDelaysMs: { min: 40, max: 90 },
         actionUrls: { blockedAccountsUrl: `file://${join(root, "blocked-nopanel.html")}` },
+        // The panel never renders, so the third channel's page-hydration gate
+        // (`waitForBlockedPage`) would otherwise wait out the production 15s
+        // `blockedTimeoutMs` before reporting the failure. Shrunk to ~1s — the
+        // never-renders branch is exercised quickly (the challenge test's
+        // restricted-page branch is caught earlier and needs no shrink).
+        collectionBlockedWaitMs: { timeout: 1_000, poll: 100 },
       });
       await blockedSession.launch("acc-blkfail");
       try {

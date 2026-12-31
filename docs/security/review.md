@@ -711,7 +711,9 @@ The Phase 10 supervised execution has automated coverage:
 - `packages/infrastructure/tests/supervised-management.test.ts` — capability descriptors and the
   outcome mapping (verified success / already_done / challenge → awaiting_user / no session → failed
   without polling)
-- `packages/infrastructure/tests/browser-actions.test.ts` — real-Chromium action runs against
+- `packages/infrastructure/tests/browser-actions-*.test.ts` (one suite per action: unfollow,
+  remove-follower, hide-story, story-inclusion, close-friends, block) — real-Chromium action runs
+  against
   hermetic local fixtures: read-back verification, unverified → failed, 404 → failed, challenge →
   restricted stop, login → not_logged_in, lazy-scroll search, cancel, window-closed → error,
   500-item cap; whole-list inclusion reconciliation: complement targets, re-anchoring after the

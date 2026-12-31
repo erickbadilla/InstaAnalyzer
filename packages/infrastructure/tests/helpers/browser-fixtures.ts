@@ -1,7 +1,7 @@
 /**
  * HTML fixture generators for the browser-session tests (spec §23: hermetic,
  * no live Instagram). Pure string builders — no imports, no I/O — shared by
- * browser-collection.test.ts and browser-actions.test.ts.
+ * browser-collection.test.ts and the browser-actions-*.test.ts suites.
  *
  * The fixtures reproduce the live Instagram DOM shapes the agent relies on
  * (2026-11-18/19/20/22 census): profile pages with clickable-count modals,

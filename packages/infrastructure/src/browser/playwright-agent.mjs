@@ -4558,8 +4558,10 @@ const ROW_CLICK = (username) => {
  * records them in the item result, so the durable history says WHICH
  * confirmation was confirmed, never assumes (ADR 0023 Phase 5).
  */
-async function settleForDialog(session, known, extraVerbs = []) {
-  const deadline = Date.now() + ACTIONS.dialogTimeoutMs;
+async function settleForDialog(session, known, extraVerbs = [], args = {}) {
+  const timeoutMs = args.dialogTimeoutMs ?? ACTIONS.dialogTimeoutMs;
+  const pollMs = args.dialogPollMs ?? ACTIONS.dialogPollMs;
+  const deadline = Date.now() + timeoutMs;
   let confirmedAny = false;
   const matched = [];
   for (;;) {
@@ -4574,7 +4576,7 @@ async function settleForDialog(session, known, extraVerbs = []) {
     }
     if (confirmedAny && !result.dialog) return matched; // everything resolved
     if (Date.now() > deadline) return matched; // no dialogs, or one none of ours match: read-back decides
-    await sleep(ACTIONS.dialogPollMs);
+    await sleep(pollMs);
   }
 }
 
@@ -4802,7 +4804,7 @@ async function runUnfollowItem(session, item, args) {
   // click may be confirmed (never a stale popup from an earlier step).
   const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
   const click = await session.page.evaluate(CLICK_FOLLOW_TOGGLE).catch(() => ({ clicked: false }));
-  await settleForDialog(session, known);
+  await settleForDialog(session, known, [], args);
   // Confirm adaptively (2026-11-21 speed work): the fixed settle is now the
   // BOUND of a poll for the flipped state — a fast flip is confirmed in the
   // first read, a slow one still costs exactly the old bound, and the
@@ -5027,7 +5029,7 @@ async function runBlockAccountItem(session, item, args) {
   }
   const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
   const clicked = await clickBlockMenuItem(session, "block");
-  const matched = await settleForDialog(session, known, ["unblock"]);
+  const matched = await settleForDialog(session, known, ["unblock"], args);
   await closeBlockMenu(session);
 
   // Read the state back: the menu must now show "Unblock" (the adaptive
@@ -5036,7 +5038,7 @@ async function runBlockAccountItem(session, item, args) {
   const after = await pollPageRead(
     () => readBlockState(session, args),
     (state) => state === "blocked",
-    ACTIONS.blockedStateTimeoutMs,
+    args.blockedStateTimeoutMs ?? ACTIONS.blockedStateTimeoutMs,
     args.blockedStatePollMs ?? ACTIONS.blockedStatePollMs,
   );
 
@@ -5171,13 +5173,13 @@ async function runUnblockAccountItem(session, item, args) {
 
   const known = await session.page.evaluate(DIALOG_FINGERPRINTS).catch(() => []);
   await session.page.mouse.click(found.cx, found.cy);
-  const matched = await settleForDialog(session, known, ["unblock"]);
+  const matched = await settleForDialog(session, known, ["unblock"], args);
 
   // Read-back: the row must be ABSENT (the list re-renders on commit).
   const after = await pollPageRead(
     () => session.page.evaluate(BLOCKED_ROW_FIND, item.username).catch(() => ({ found: true, rows: 0 })),
     (read) => !read.found,
-    ACTIONS.blockedStateTimeoutMs,
+    args.blockedStateTimeoutMs ?? ACTIONS.blockedStateTimeoutMs,
     args.blockedStatePollMs ?? ACTIONS.blockedStatePollMs,
   );
 
@@ -5360,8 +5362,10 @@ async function runRemoveFollowerItem(session, item, args) {
     prev = scan.rows;
     await session.page.evaluate(DIALOG_SCROLL).catch(() => {});
     await sleep(
-      ACTIONS.scrollDelayMinMs +
-        Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs),
+      (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs) +
+        Math.random() *
+          ((args.scrollDelayMaxMs ?? ACTIONS.scrollDelayMaxMs) -
+            (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs)),
     );
   }
 
@@ -5403,7 +5407,7 @@ async function runRemoveFollowerItem(session, item, args) {
       message: "The 'Remove follower' button could not be clicked. Check the open window.",
     });
   }
-  await settleForDialog(session, known);
+  await settleForDialog(session, known, [], args);
   // Confirm adaptively (2026-11-21 speed work): the same bound as the old
   // fixed settle, now a poll for the committed row — gone, or left without
   // its remove button, ends the wait early; the final read-back still
@@ -5569,8 +5573,10 @@ async function runHideStoryItem(session, item, args) {
       prev = rowsNow;
       await session.page.evaluate(HIDE_STORY_SCROLL).catch(() => {});
       await sleep(
-        ACTIONS.scrollDelayMinMs +
-          Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs),
+        (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs) +
+          Math.random() *
+            ((args.scrollDelayMaxMs ?? ACTIONS.scrollDelayMaxMs) -
+              (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs)),
       );
     }
   }
@@ -5824,7 +5830,12 @@ async function runIncludeStoryPass(session, job, args) {
             (args.includeStoryDelayMinMs ?? ACTIONS.includeStoryDelayMinMs)),
     );
   const scrollPace = () =>
-    sleep(ACTIONS.scrollDelayMinMs + Math.random() * (ACTIONS.scrollDelayMaxMs - ACTIONS.scrollDelayMinMs));
+    sleep(
+      (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs) +
+        Math.random() *
+          ((args.scrollDelayMaxMs ?? ACTIONS.scrollDelayMaxMs) -
+            (args.scrollDelayMinMs ?? ACTIONS.scrollDelayMinMs)),
+    );
 
   // Re-assert the list's search filter with a term (a read gesture: it only
   // narrows the list). The commit re-sorts the list, so a flipped row can

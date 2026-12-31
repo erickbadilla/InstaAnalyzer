@@ -34,9 +34,10 @@ cd "$(git rev-parse --show-toplevel)"
 bun install && bun run typecheck && bun run lint && bun test --parallel && bun run build
 ```
 
-~4 min; `bun test` is real headless Chromium against local fixtures (self-skips when
+~2 min; `bun test` is real headless Chromium against local fixtures (self-skips when
 Chromium is absent). `--parallel` runs the test files across workers — the browser-fixture
-files are the bulk of the suite; drop the flag for a serial run.
+files are the bulk of the suite, and the supervised-action tests are split one file per
+action so no single file dominates the parallel run; drop the flag for a serial run.
 
 `typecheck` runs `bun check` (Bun's built-in type checker, TS 7.1 semantics — the `typescript`
 devDependency is pinned to the same 7.1.2, so the editor agrees); `lint` runs `bun lint` (Bun's

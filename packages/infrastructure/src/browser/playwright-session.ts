@@ -84,6 +84,14 @@ export interface PlaywrightBrowserSessionOptions {
    */
   collectionDialogWaitMs?: { timeout?: number; poll?: number };
   /**
+   * Bounded page-hydration wait for the blocked-accounts third channel (the
+   * "Blocked accounts" panel render gate, `waitForBlockedPage`) for tests
+   * (milliseconds); production uses the agent's default (15s). Tests that
+   * model a panel that never renders shrink it so the failure-isolation
+   * branch is exercised quickly.
+   */
+  collectionBlockedWaitMs?: { timeout?: number; poll?: number };
+  /**
    * Whether both lists are collected in parallel — one per tab, the second
    * a plain page in the same visible window (the agent default is `true`,
    * so a two-list run's wall clock is the slower list, not the sum). Tests
@@ -164,6 +172,15 @@ export interface PlaywrightBrowserSessionOptions {
    * click on this budget; tests shrink it so the retry branches are fast.
    */
   actionDialogWaitMs?: { timeout?: number; poll?: number };
+  /**
+   * The inter-scroll pace for the list-scan loops (remove-follower, hide
+   * story, story inclusion) for tests: `min`/`max` bound the randomized
+   * sleep between scrolls. Production uses the agent's human pace
+   * (900–2400 ms — a slow, deliberate scroll); tests shrink it so the
+   * exhaustion scans (stableStops consecutive scrolls) resolve quickly.
+   * The exhaustion logic is unchanged — only the pace between scrolls.
+   */
+  actionScrollDelayMs?: { min?: number; max?: number };
   /**
    * Bounded waits for the "Hide story from" settings page for tests (see
    * `actionHeaderWaitMs`): `timeout`/`poll` bound the list-hydration wait;
@@ -365,6 +382,10 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         // The third channel's page override (fixture tests point it at a
         // local page; production omits it — the agent uses Instagram's own).
         blockedAccountsUrl: this.options.actionUrls?.blockedAccountsUrl,
+        // The third channel's page-hydration gate (`waitForBlockedPage`);
+        // production omits it (the agent's 15s default), tests shrink it.
+        blockedTimeoutMs: this.options.collectionBlockedWaitMs?.timeout,
+        blockedPollMs: this.options.collectionBlockedWaitMs?.poll,
       });
     } catch (error) {
       return collectErrorStatus(safeMessage(error));
@@ -550,6 +571,8 @@ export class PlaywrightBrowserSession implements BrowserSessionPort, BrowserProf
         headerPollMs: this.options.actionHeaderWaitMs?.poll,
         dialogTimeoutMs: this.options.actionDialogWaitMs?.timeout,
         dialogPollMs: this.options.actionDialogWaitMs?.poll,
+        scrollDelayMinMs: this.options.actionScrollDelayMs?.min,
+        scrollDelayMaxMs: this.options.actionScrollDelayMs?.max,
         hideStoryTimeoutMs: this.options.actionHideStoryWaitMs?.timeout,
         hideStoryPollMs: this.options.actionHideStoryWaitMs?.poll,
         hideStoryFilterTimeoutMs: this.options.actionHideStoryWaitMs?.filterTimeout,

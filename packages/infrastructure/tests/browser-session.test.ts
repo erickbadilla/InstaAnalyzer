@@ -24,8 +24,8 @@ import { chromiumInstalled } from "./helpers/chromium-guard";
  *
  * This file holds the runtime-agnostic tests (broker, stub, factory) and the
  * basic session lifecycle. The collection and supervised-action fixtures live
- * in browser-collection.test.ts and browser-actions.test.ts; the shared HTML
- * generators in helpers/browser-fixtures.ts.
+ * in browser-collection.test.ts and the browser-actions-*.test.ts suites; the
+ * shared HTML generators in helpers/browser-fixtures.ts.
  */
 
 /* ------------------------------------------------------------------ */
