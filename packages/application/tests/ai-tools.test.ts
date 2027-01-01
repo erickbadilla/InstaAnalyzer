@@ -20,6 +20,7 @@ import {
   ToolRegistry,
 } from "../src/index";
 import type { RegisteredTool, ToolContext } from "../src/tool-registry";
+import type { LlmToolCall } from "../src/ports";
 import {
   FakeAssistantBrowser,
   MemoryAccountRepository,
@@ -222,6 +223,182 @@ describe("list_relationship_view", () => {
     );
     const items = (result.data as { items: string[] }).items;
     expect(items.sort()).toEqual(["alex", "alice"]);
+  });
+});
+
+describe("list_enriched_relationship_view", () => {
+  /**
+   * Seeds an account with ONE snapshot (followers {alice, bob}; following
+   * {bob, carol}) and profiles: alice has a cached avatar, bob and carol do
+   * not. → mutual: bob, fans: alice, notFollowingBack: carol.
+   */
+  async function seedEnrichedContext() {
+    const deps = makeDeps();
+    await seedAccount(deps);
+    await deps.profiles.upsertMany([
+      {
+        ...makeProfile("p-alice", "alice", "Alice"),
+        profilePicUrl: "/api/avatars/alice.webp",
+        isPrivate: false,
+        lastSeenAt: "2026-12-01T00:00:00.000Z",
+      },
+      makeProfile("p-bob", "bob"),
+      makeProfile("p-carol", "carol"),
+    ]);
+    const snapshot = createRelationshipSnapshot("snap-1", {
+      accountId: ACCOUNT_ID,
+      source: "browser",
+      sourceLabel: "test",
+      capturedAt: "2026-12-01T00:00:00.000Z",
+      followerCount: 2,
+      followingCount: 2,
+    });
+    await deps.snapshots.create(snapshot);
+    await deps.snapshots.insertEntries("snap-1", [
+      { snapshotId: "snap-1", profileId: "p-alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap-1", profileId: "p-bob", username: "bob", kind: "follower" },
+      { snapshotId: "snap-1", profileId: "p-bob", username: "bob", kind: "following" },
+      { snapshotId: "snap-1", profileId: "p-carol", username: "carol", kind: "following" },
+    ]);
+    return deps;
+  }
+
+  interface EnrichedRow {
+    profileId: string;
+    username: string;
+    hasProfilePic: boolean;
+    isPrivate: boolean | null;
+    lastSeenAt: string | null;
+    relationship: string;
+    movement: { inPreviousSnapshot: boolean; followerChange: string } | null;
+  }
+
+  test("returns enriched rows with profile fields, relationship, and movement", async () => {
+    const deps = await seedEnrichedContext();
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "list_enriched_relationship_view").handler(
+      { view: "followers" },
+      makeContext(),
+    );
+    expect(result.ok).toBe(true);
+    const data = result.data as { items: EnrichedRow[]; total: number; hasMore: boolean };
+    expect(data.total).toBe(2);
+    expect(data.hasMore).toBe(false);
+
+    const byUsername = new Map(data.items.map((item) => [item.username, item]));
+    const alice = byUsername.get("alice")!;
+    expect(alice.profileId).toBe("p-alice");
+    expect(alice.hasProfilePic).toBe(true);
+    expect(alice.isPrivate).toBe(false);
+    expect(alice.lastSeenAt).toBe("2026-12-01T00:00:00.000Z");
+    expect(alice.relationship).toBe("fan");
+    // One snapshot → movement is null (an empty view, never "no movement").
+    expect(alice.movement).toBeNull();
+
+    const bob = byUsername.get("bob")!;
+    expect(bob.hasProfilePic).toBe(false);
+    expect(bob.isPrivate).toBeNull();
+    expect(bob.lastSeenAt).toBeNull();
+    expect(bob.relationship).toBe("mutual");
+  });
+
+  test("hasProfilePic is a boolean — the avatar URL is never returned", async () => {
+    const deps = await seedEnrichedContext();
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "list_enriched_relationship_view").handler(
+      { view: "followers" },
+      makeContext(),
+    );
+    expect(result.ok).toBe(true);
+    // The local avatar cache URL never reaches the model (design D2).
+    expect(JSON.stringify(result)).not.toContain("/api/avatars/alice.webp");
+    const data = result.data as { items: EnrichedRow[] };
+    const byUsername = new Map(data.items.map((item) => [item.username, item]));
+    expect(byUsername.get("alice")!.hasProfilePic).toBe(true);
+    expect(byUsername.get("bob")!.hasProfilePic).toBe(false);
+  });
+
+  test("movement flags derive from the two most recent snapshots", async () => {
+    const deps = await seedEnrichedContext();
+    // A second snapshot: carol gains a follow, dave is a brand-new follower
+    // (absent from snap-1 entirely).
+    await deps.profiles.upsertMany([makeProfile("p-dave", "dave")]);
+    const snapshot2 = createRelationshipSnapshot("snap-2", {
+      accountId: ACCOUNT_ID,
+      source: "browser",
+      sourceLabel: "test",
+      capturedAt: "2026-12-15T00:00:00.000Z",
+      followerCount: 4,
+      followingCount: 2,
+    });
+    await deps.snapshots.create(snapshot2);
+    await deps.snapshots.insertEntries("snap-2", [
+      { snapshotId: "snap-2", profileId: "p-alice", username: "alice", kind: "follower" },
+      { snapshotId: "snap-2", profileId: "p-bob", username: "bob", kind: "follower" },
+      { snapshotId: "snap-2", profileId: "p-carol", username: "carol", kind: "follower" },
+      { snapshotId: "snap-2", profileId: "p-dave", username: "dave", kind: "follower" },
+      { snapshotId: "snap-2", profileId: "p-bob", username: "bob", kind: "following" },
+      { snapshotId: "snap-2", profileId: "p-carol", username: "carol", kind: "following" },
+    ]);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "list_enriched_relationship_view").handler(
+      { view: "followers" },
+      makeContext(),
+    );
+    expect(result.ok).toBe(true);
+    const data = result.data as { items: EnrichedRow[] };
+    const byUsername = new Map(data.items.map((item) => [item.username, item]));
+    // alice: follower in both snapshots → unchanged, present before.
+    expect(byUsername.get("alice")!.movement).toEqual({
+      inPreviousSnapshot: true,
+      followerChange: "none",
+    });
+    // carol: following-only in snap-1, follower in snap-2 → gained, present before.
+    expect(byUsername.get("carol")!.movement).toEqual({
+      inPreviousSnapshot: true,
+      followerChange: "gained",
+    });
+    // dave: absent from snap-1, follower in snap-2 → gained, NOT present before.
+    expect(byUsername.get("dave")!.movement).toEqual({
+      inPreviousSnapshot: false,
+      followerChange: "gained",
+    });
+  });
+
+  test("is gated by read.relationships", () => {
+    const tools = buildReadTools(makeDeps());
+    const tool = toolByName(tools, "list_enriched_relationship_view");
+    expect(tool.scope).toBe("read.relationships");
+    expect(tool.tier).toBe("read");
+  });
+
+  test("a denied read.relationships scope returns an explicit refusal", async () => {
+    const deps = await seedEnrichedContext();
+    const permissionRepo = new MemoryLlmPermissionRepository();
+    await permissionRepo.upsert({
+      id: "perm-deny",
+      surface: null,
+      providerId: null,
+      scope: "read.relationships",
+      granted: false,
+    });
+    const registry = new ToolRegistry(new LlmPermissionService(permissionRepo));
+    for (const tool of buildReadTools(deps)) registry.register(tool);
+
+    const call: LlmToolCall = {
+      id: "call_1",
+      name: "list_enriched_relationship_view",
+      args: { view: "followers" },
+    };
+    const result = await registry.execute(
+      call,
+      { surface: ASSISTANT_SURFACE, providerId: null },
+      makeContext(),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("list_enriched_relationship_view");
+    expect(result.error).toContain("read.relationships");
   });
 });
 

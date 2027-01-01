@@ -207,6 +207,7 @@ export type {
   ComparedProfileRow,
   ListRelationshipViewCommand,
   ListRelationshipViewResult,
+  ProfileMovementFlags,
   ProfileViewRow,
   RelationshipViewName,
 } from "./use-cases/relationships";

@@ -227,7 +227,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # bun check — Bun's built-in type checker (TS 7.1 semantics)
 bun run lint           # bun lint — Bun's built-in linter (native defaults; no ESLint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1459 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1468 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 

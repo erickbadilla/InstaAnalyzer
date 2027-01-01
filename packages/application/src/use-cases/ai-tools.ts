@@ -23,7 +23,13 @@ import type {
 } from "../ports";
 import type { RegisteredTool, ToolResult } from "../tool-registry";
 import { PrepareOperationUseCase } from "./operations";
-import { CompareSnapshotsUseCase, type ComparedKindDiff } from "./relationships";
+import {
+  CompareSnapshotsUseCase,
+  ListRelationshipViewUseCase,
+  type ComparedKindDiff,
+  type ProfileMovementFlags,
+  type ProfileViewRow,
+} from "./relationships";
 import {
   AddTrackedTargetUseCase,
   GetTrackedMovementUseCase,
@@ -159,9 +165,40 @@ function toTrackedKindView(kind: TrackedMovementKindResult): {
   };
 }
 
+/**
+ * Maps a relationship-view row to the enriched shape the assistant reasons
+ * over (design D2/D3): `hasProfilePic` is a BOOLEAN derived from the cached
+ * avatar — the local `/api/avatars/<key>` URL is never returned (token cost +
+ * it leaks a filesystem detail). Facts only; no computed segment score.
+ */
+function toEnrichedRelationshipRow(row: ProfileViewRow): {
+  profileId: string;
+  username: string;
+  hasProfilePic: boolean;
+  isPrivate: boolean | null;
+  lastSeenAt: string | null;
+  relationship: string;
+  movement: ProfileMovementFlags | null;
+} {
+  return {
+    profileId: row.profileId,
+    username: row.username,
+    hasProfilePic: row.profilePicUrl !== null,
+    isPrivate: row.isPrivate,
+    lastSeenAt: row.lastSeenAt,
+    relationship: row.relationship,
+    movement: row.movement ?? null,
+  };
+}
+
 /** Builds the read + sensitive tool catalog (the composition root registers these). */
 export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
   const compareSnapshots = new CompareSnapshotsUseCase(
+    deps.accounts,
+    deps.snapshots,
+    deps.profiles,
+  );
+  const listRelationshipView = new ListRelationshipViewUseCase(
     deps.accounts,
     deps.snapshots,
     deps.profiles,
@@ -266,6 +303,82 @@ export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
             hasMore: offset + entries.length < total,
           },
         };
+      },
+    },
+    {
+      name: "list_enriched_relationship_view",
+      description:
+        "List a bounded page of one relationship view (followers, following, notFollowingBack, " +
+        "fans, mutual) with ENRICHED rows: profileId, username, hasProfilePic (boolean — whether " +
+        "a cached profile picture exists; the avatar URL is never returned), isPrivate (null = " +
+        "unknown, NOT public), lastSeenAt (last time the profile was observed in any " +
+        "snapshot/import — NOT Instagram 'last seen', so never read it as 'active on Instagram'), " +
+        "the relationship classification, and movement flags vs the previous snapshot " +
+        "(inPreviousSnapshot + followerChange gained/lost/none). Movement needs at least two " +
+        "snapshots — with one the flags are null, never 'no movement'. Returns raw facts only, no " +
+        "segment score: you reason over the data and the human reviews. Read-only — it changes no " +
+        "Instagram account.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          view: {
+            type: "string",
+            enum: [...RELATIONSHIP_VIEWS],
+            description: "Which relationship view to list.",
+          },
+          snapshotId: { type: "string", description: "Defaults to the latest snapshot." },
+          searchTerm: { type: "string", description: "Case-insensitive username filter." },
+          limit: { type: "integer", description: "Page size (default 25, max 100)." },
+          offset: {
+            type: "integer",
+            description: "Page offset (default 0; page with multiples of limit).",
+          },
+        },
+        required: ["view"],
+        additionalProperties: false,
+      },
+      scope: "read.relationships",
+      tier: "read",
+      handler: async (args, context) => {
+        if (context.accountId === null) return noAccount();
+        if (!isRelationshipView(args.view)) {
+          return {
+            ok: false,
+            error:
+              `Invalid view: ${String(args.view)}. Must be one of ` +
+              RELATIONSHIP_VIEWS.join(", ") +
+              ".",
+          };
+        }
+        const limit = clampPageSize(args.limit);
+        const offset = clampOffset(args.offset);
+        // The use case pages by page/pageSize; express the offset as a page.
+        // Aligned offsets (multiples of limit — the assistant's paging pattern)
+        // map exactly.
+        const page = Math.floor(offset / limit) + 1;
+        try {
+          const result = await listRelationshipView.execute({
+            accountId: context.accountId,
+            snapshotId: optionalString(args.snapshotId),
+            view: args.view,
+            searchTerm: optionalString(args.searchTerm),
+            page,
+            pageSize: limit,
+            includeMovement: true,
+          });
+          return {
+            ok: true,
+            data: {
+              view: args.view,
+              snapshotId: result.snapshot.id,
+              items: result.rows.map(toEnrichedRelationshipRow),
+              total: result.total,
+              hasMore: offset + result.rows.length < result.total,
+            },
+          };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
       },
     },
     {

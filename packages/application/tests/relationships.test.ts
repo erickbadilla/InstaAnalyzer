@@ -195,6 +195,119 @@ describe("ListRelationshipViewUseCase", () => {
   });
 });
 
+describe("ListRelationshipViewUseCase movement join (ADR 0016)", () => {
+  /**
+   * Two snapshots with a known follower-direction movement:
+   *   snap-old: followers {alice, bob}; following {bob, carol}
+   *   snap-new: followers {alice, carol, eve}; following {bob, carol}
+   * → alice unchanged; bob lost (still following); carol gained (was following);
+   *   eve gained and absent from the previous snapshot.
+   */
+  function movementContext() {
+    const accounts = new MemoryAccountRepository();
+    const profiles = new MemoryProfileRepository();
+    const snapshots = new MemorySnapshotRepository();
+    accounts.create(account);
+    profiles.upsertMany([
+      { id: "ig:1", username: "alice", displayName: null, profilePicUrl: null, isPrivate: null, lastSeenAt: "2026-02-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-02-01T00:00:00.000Z" },
+      { id: "ig:2", username: "bob", displayName: null, profilePicUrl: null, isPrivate: null, lastSeenAt: "2026-02-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-02-01T00:00:00.000Z" },
+      { id: "ig:3", username: "carol", displayName: null, profilePicUrl: null, isPrivate: null, lastSeenAt: "2026-02-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-02-01T00:00:00.000Z" },
+      { id: "ig:5", username: "eve", displayName: null, profilePicUrl: null, isPrivate: null, lastSeenAt: "2026-02-01T00:00:00.000Z", createdAt: "2026-02-01T00:00:00.000Z", updatedAt: "2026-02-01T00:00:00.000Z" },
+    ]);
+    snapshots.create({ id: "snap-old", accountId: "acc1", source: "instagram_export", sourceLabel: "old.zip", capturedAt: "2026-01-01T00:00:00.000Z", followerCount: 2, followingCount: 2, createdAt: "2026-01-01T00:00:00.000Z" });
+    snapshots.insertEntries("snap-old", [
+      { snapshotId: "snap-old", profileId: "ig:1", username: "alice", kind: "follower" },
+      { snapshotId: "snap-old", profileId: "ig:2", username: "bob", kind: "follower" },
+      { snapshotId: "snap-old", profileId: "ig:2", username: "bob", kind: "following" },
+      { snapshotId: "snap-old", profileId: "ig:3", username: "carol", kind: "following" },
+    ]);
+    snapshots.create({ id: "snap-new", accountId: "acc1", source: "instagram_export", sourceLabel: "new.zip", capturedAt: "2026-02-01T00:00:00.000Z", followerCount: 3, followingCount: 2, createdAt: "2026-02-01T00:00:00.000Z" });
+    snapshots.insertEntries("snap-new", [
+      { snapshotId: "snap-new", profileId: "ig:1", username: "alice", kind: "follower" },
+      { snapshotId: "snap-new", profileId: "ig:3", username: "carol", kind: "follower" },
+      { snapshotId: "snap-new", profileId: "ig:5", username: "eve", kind: "follower" },
+      { snapshotId: "snap-new", profileId: "ig:2", username: "bob", kind: "following" },
+      { snapshotId: "snap-new", profileId: "ig:3", username: "carol", kind: "following" },
+    ]);
+    return { accounts, profiles, snapshots };
+  }
+
+  test("derives gained/lost/none and previous-snapshot presence across two snapshots", async () => {
+    const ctx = movementContext();
+    const useCase = new ListRelationshipViewUseCase(ctx.accounts, ctx.snapshots, ctx.profiles);
+
+    // Followers view of the latest snapshot: alice (unchanged), carol (gained),
+    // eve (gained, absent from the previous snapshot).
+    const followers = await useCase.execute({
+      accountId: "acc1",
+      view: "followers",
+      page: 1,
+      pageSize: 10,
+      includeMovement: true,
+    });
+    const byId = new Map(followers.rows.map((r) => [r.profileId, r.movement]));
+    expect(byId.get("ig:1")).toEqual({ inPreviousSnapshot: true, followerChange: "none" });
+    expect(byId.get("ig:3")).toEqual({ inPreviousSnapshot: true, followerChange: "gained" });
+    expect(byId.get("ig:5")).toEqual({ inPreviousSnapshot: false, followerChange: "gained" });
+
+    // Following view: bob lost the follower direction (still following), carol
+    // gained it. A following-only departure is never follower movement.
+    const following = await useCase.execute({
+      accountId: "acc1",
+      view: "following",
+      page: 1,
+      pageSize: 10,
+      includeMovement: true,
+    });
+    const followingById = new Map(following.rows.map((r) => [r.profileId, r.movement]));
+    expect(followingById.get("ig:2")).toEqual({ inPreviousSnapshot: true, followerChange: "lost" });
+    expect(followingById.get("ig:3")).toEqual({ inPreviousSnapshot: true, followerChange: "gained" });
+  });
+
+  test("movement is null with a single snapshot — never presented as 'no movement'", async () => {
+    const ctx = relationshipContext(); // one snapshot (snap1)
+    const useCase = new ListRelationshipViewUseCase(ctx.accounts, ctx.snapshots, ctx.profiles);
+    const result = await useCase.execute({
+      accountId: "acc1",
+      view: "followers",
+      page: 1,
+      pageSize: 10,
+      includeMovement: true,
+    });
+    expect(result.rows.length).toBeGreaterThan(0);
+    for (const row of result.rows) {
+      // An empty view (no previous snapshot to diff), NOT a computed "none".
+      expect(row.movement).toBeNull();
+    }
+  });
+
+  test("movement flags are absent unless includeMovement is set", async () => {
+    const ctx = movementContext();
+    const useCase = new ListRelationshipViewUseCase(ctx.accounts, ctx.snapshots, ctx.profiles);
+    const result = await useCase.execute({
+      accountId: "acc1",
+      view: "followers",
+      page: 1,
+      pageSize: 10,
+    });
+    for (const row of result.rows) {
+      expect(row.movement).toBeUndefined();
+    }
+  });
+
+  test("rows carry lastSeenAt from the joined profile", async () => {
+    const ctx = movementContext();
+    const useCase = new ListRelationshipViewUseCase(ctx.accounts, ctx.snapshots, ctx.profiles);
+    const result = await useCase.execute({
+      accountId: "acc1",
+      view: "followers",
+      page: 1,
+      pageSize: 10,
+    });
+    expect(result.rows[0]!.lastSeenAt).toBe("2026-02-01T00:00:00.000Z");
+  });
+});
+
 describe("Close Friends entries stay out of relationship analytics (ADR 0015)", () => {
   const eve = {
     id: "ig:6",

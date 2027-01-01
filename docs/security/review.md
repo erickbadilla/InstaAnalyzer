@@ -639,6 +639,13 @@ user's own visible browser session. Its security properties:
   session (read-only against Instagram) and require an active session; local-delete tools require
   an **exact identifier** (never a fuzzy match) and remove nothing else. List tools return bounded
   pages with a total count and a has-more flag, so a tool result never exceeds the model's context.
+- **The enriched relationship view tool keeps local details off the egress path.** The
+  `list_enriched_relationship_view` tool (scope `read.relationships`, read tier) returns profile
+  fields for relationship-view rows, but `hasProfilePic` is a **boolean** — the local avatar cache
+  URL (`/api/avatars/<key>`, §15) is never returned to the model, extending §15's "signed URLs are
+  never persisted" discipline to the LLM path. `lastSeenAt` is the last time the profile was
+  observed in a snapshot/import, **not** Instagram "last seen" — the tool description states this
+  so the model never reads it as Instagram activity.
 - **The browser-session tool opens the existing window, never enters credentials.** The
   `open_browser_session` tool (scope `action.browser_session`, opt-in — off by default, only the
   `full` preset grants it) calls the existing `BrowserSessionPort.launch` to open the account's

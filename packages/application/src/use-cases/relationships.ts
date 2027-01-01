@@ -18,6 +18,18 @@ import type { AccountRepository, ProfileRepository, SnapshotRepository } from ".
 export type RelationshipViewName =
   "followers" | "following" | "notFollowingBack" | "fans" | "mutual";
 
+/**
+ * Movement flags for one profile, derived on demand from the previous snapshot
+ * (ADR 0016 — movement is never stored). `inPreviousSnapshot` reports whether
+ * the person held a relationship-direction entry (follower or following) in
+ * the previous snapshot; `followerChange` is the follower-direction diff
+ * between the previous and the listed snapshot.
+ */
+export interface ProfileMovementFlags {
+  readonly inPreviousSnapshot: boolean;
+  readonly followerChange: "gained" | "lost" | "none";
+}
+
 export interface ProfileViewRow {
   readonly profileId: string;
   /** Most recently known username (may differ from the captured one). */
@@ -25,10 +37,19 @@ export interface ProfileViewRow {
   readonly displayName: string | null;
   readonly profilePicUrl: string | null;
   readonly isPrivate: boolean | null;
+  /** Last time this profile was observed in any snapshot/import. */
+  readonly lastSeenAt: string | null;
   /** Username exactly as recorded in the snapshot. */
   readonly usernameAtCapture: string;
   /** Derived bucket for badge display. */
   readonly relationship: "mutual" | "fan" | "not-following-back" | "none";
+  /**
+   * Movement flags vs the previous snapshot (ADR 0016), derived on demand.
+   * Present only when the command requests them (`includeMovement`); `null`
+   * when the account has no previous snapshot to diff against — an empty
+   * view, never presented as "no movement" (follower-movement spec §11.5.1).
+   */
+  readonly movement?: ProfileMovementFlags | null;
 }
 
 export interface ListRelationshipViewCommand {
@@ -42,6 +63,12 @@ export interface ListRelationshipViewCommand {
   /** 1-based page number. */
   readonly page: number;
   readonly pageSize: number;
+  /**
+   * Derive per-row movement flags vs the previous snapshot (ADR 0016). Opt-in:
+   * the dashboard's relationship view never displays them, so it does not pay
+   * for the prior-snapshot join; the AI enriched-view tool opts in.
+   */
+  readonly includeMovement?: boolean;
 }
 
 export interface ListRelationshipViewResult {
@@ -52,6 +79,13 @@ export interface ListRelationshipViewResult {
 }
 
 const MAX_PAGE_SIZE = 200;
+
+/**
+ * Upper bound on snapshots read when locating the previous snapshot for the
+ * movement join (mirrors the movement view's trend bound). Snapshots are one
+ * per collect/import, so this is far above any realistic history.
+ */
+const PREVIOUS_SNAPSHOT_LIMIT = 100;
 
 async function resolveSnapshot(
   accounts: AccountRepository,
@@ -144,6 +178,13 @@ export class ListRelationshipViewUseCase {
         ? await this.profiles.getByIds(profileIds)
         : new Map<string, InstagramProfile>();
 
+    // Opt-in movement join (ADR 0016): keyed by the listed snapshot's raw
+    // profile ids. `null` when there is no previous snapshot (an empty view,
+    // never "no movement").
+    const movement = cmd.includeMovement
+      ? await buildMovementJoin(this.snapshots, cmd.accountId, snapshot)
+      : null;
+
     const rows: ProfileViewRow[] = entries.map((entry) => {
       const profile = profiles.get(entry.profileId);
       return {
@@ -152,13 +193,118 @@ export class ListRelationshipViewUseCase {
         displayName: profile?.displayName ?? null,
         profilePicUrl: profile?.profilePicUrl ?? null,
         isPrivate: profile?.isPrivate ?? null,
+        lastSeenAt: profile?.lastSeenAt ?? null,
         usernameAtCapture: entry.username,
         relationship: classifyUsername(analysis, entry.username),
+        ...(cmd.includeMovement && { movement: movement?.get(entry.profileId) ?? null }),
       };
     });
 
     return { snapshot, total, rows, counts: analysis.counts };
   }
+}
+
+/**
+ * The snapshot immediately before the given one — the most recent snapshot
+ * captured strictly earlier (ordered by `capturedAt`, then `createdAt`, then
+ * `id` for determinism on ties). `null` when there is none (the listed
+ * snapshot is the oldest, or the account has a single snapshot). When the
+ * listed snapshot is the latest, this is the second most recent — the same
+ * pair the movement view diffs (ADR 0016).
+ */
+async function findPreviousSnapshot(
+  snapshots: SnapshotRepository,
+  accountId: string,
+  snapshot: RelationshipSnapshot,
+): Promise<RelationshipSnapshot | null> {
+  const all = await snapshots.listByAccount(accountId, PREVIOUS_SNAPSHOT_LIMIT);
+  let previous: RelationshipSnapshot | null = null;
+  for (const candidate of all) {
+    if (candidate.id === snapshot.id) continue;
+    if (!isSnapshotBefore(candidate, snapshot)) continue;
+    if (previous === null || isSnapshotBefore(previous, candidate)) previous = candidate;
+  }
+  return previous;
+}
+
+function isSnapshotBefore(a: RelationshipSnapshot, b: RelationshipSnapshot): boolean {
+  if (a.capturedAt !== b.capturedAt) return a.capturedAt < b.capturedAt;
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt;
+  return a.id < b.id;
+}
+
+/**
+ * Derives per-profileId movement flags for the listed snapshot against its
+ * previous snapshot (ADR 0016). Returns `null` when there is no previous
+ * snapshot — a single snapshot has no movement to report, and diffing against
+ * an empty set would wrongly report everyone as "gained".
+ *
+ * The diff is per kind (only the follower direction feeds `followerChange`),
+ * with cross-source identity reconciliation ({@link canonicalizeEntryIds}) so
+ * a mixed-source pair (export `ig:` vs collect `un:`) does not read shared
+ * people as movement. `close_friend` / `blocked` entries are orthogonal
+ * platform state: they count toward neither direction nor `inPreviousSnapshot`.
+ *
+ * The returned map is keyed by the listed snapshot's RAW profile ids (the ids
+ * the view rows carry), so callers join without re-deriving canonical ids.
+ */
+async function buildMovementJoin(
+  snapshots: SnapshotRepository,
+  accountId: string,
+  snapshot: RelationshipSnapshot,
+): Promise<Map<string, ProfileMovementFlags> | null> {
+  const previous = await findPreviousSnapshot(snapshots, accountId, snapshot);
+  if (previous === null) return null;
+
+  const [rawCurrentEntries, rawPreviousEntries] = await Promise.all([
+    snapshots.listEntries(snapshot.id),
+    snapshots.listEntries(previous.id),
+  ]);
+  // Reconcile cross-source identity so the diff keys on one canonical id per
+  // person (ADR 0016 amendment 2026-11-28). `canonical` is a 1:1 map of the
+  // combined raw entries (same order), so zipping yields the raw → canonical
+  // id mapping the view rows need.
+  const combined = [...rawCurrentEntries, ...rawPreviousEntries];
+  const canonical = canonicalizeEntryIds(combined);
+  const canonicalIdByRawId = new Map<string, string>();
+  for (let i = 0; i < combined.length; i++) {
+    const rawId = combined[i]!.profileId;
+    if (!canonicalIdByRawId.has(rawId)) {
+      canonicalIdByRawId.set(rawId, canonical[i]!.profileId);
+    }
+  }
+
+  const currentEntries = canonical.filter((e) => e.snapshotId === snapshot.id);
+  const previousEntries = canonical.filter((e) => e.snapshotId === previous.id);
+
+  // Follower-direction membership maps (canonical ids) + previous presence.
+  const currentFollowers = new Map<string, string>();
+  const previousFollowers = new Map<string, string>();
+  const previousPresence = new Set<string>();
+  for (const entry of currentEntries) {
+    if (entry.kind === "follower") currentFollowers.set(entry.profileId, entry.username);
+  }
+  for (const entry of previousEntries) {
+    if (entry.kind === "follower") previousFollowers.set(entry.profileId, entry.username);
+    if (entry.kind === "follower" || entry.kind === "following") {
+      previousPresence.add(entry.profileId);
+    }
+  }
+
+  const followerDiff = diffSnapshots(previousFollowers, currentFollowers);
+  const gained = new Set(followerDiff.gained);
+  const lost = new Set(followerDiff.lost);
+
+  // Key the flags by the listed snapshot's raw profile ids.
+  const flags = new Map<string, ProfileMovementFlags>();
+  for (const entry of rawCurrentEntries) {
+    const canonicalId = canonicalIdByRawId.get(entry.profileId) ?? entry.profileId;
+    flags.set(entry.profileId, {
+      inPreviousSnapshot: previousPresence.has(canonicalId),
+      followerChange: gained.has(canonicalId) ? "gained" : lost.has(canonicalId) ? "lost" : "none",
+    });
+  }
+  return flags;
 }
 
 /**
