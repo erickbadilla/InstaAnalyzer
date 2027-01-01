@@ -36,8 +36,10 @@ Constraints that shape the approach:
 The use case already joins snapshot entries → profiles and classifies each row's relationship. Add
 a prior-snapshot lookup that derives, per `profileId`, whether the person was present in the
 previous snapshot and their follower-direction change (gained/lost/none), reusing the existing
-movement derivation. *Alternative considered:* a standalone enrichment use case — rejected, it would
-duplicate the join and classification logic.
+movement derivation. The join is **opt-in** via an `includeMovement` command flag: the dashboard's
+relationship view never displays movement, so it does not pay for the prior-snapshot join; the AI
+enriched-view tool opts in. *Alternative considered:* a standalone enrichment use case — rejected,
+it would duplicate the join and classification logic.
 
 **D2 — `hasProfilePic` is a boolean derived from `profilePicUrl !== null`, never the URL.**
 The stored `profilePicUrl` is a local cache path; returning it to the model wastes tokens and leaks
