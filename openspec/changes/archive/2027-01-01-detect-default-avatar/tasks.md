@@ -2,10 +2,10 @@
 
 ## 1. Dependency + detector
 
-- [ ] 1.1 Add `@jsquash/webp` (pure WASM WebP codec) to `packages/infrastructure/package.json`
+- [x] 1.1 Add `@jsquash/webp` (pure WASM WebP codec) to `packages/infrastructure/package.json`
   and run `bun install`. Verify: install succeeds and `import { decode } from "@jsquash/webp"`
   resolves under Bun.
-- [ ] 1.2 Implement the default-placeholder detector in
+- [x] 1.2 Implement the default-placeholder detector in
   `packages/infrastructure/src/filesystem/` (a sibling of `avatar-cache.ts`, e.g.
   `default-avatar.ts`): decode the WebP to RGBA, compute unique 12-bit quantized colors + mean
   saturation, apply the conservative AND threshold (design D1/D3). Verify: a unit test in
@@ -15,7 +15,7 @@
 
 ## 2. Cache-side skip
 
-- [ ] 2.1 Wire the detector into `cacheOne` in
+- [x] 2.1 Wire the detector into `cacheOne` in
   `packages/infrastructure/src/filesystem/avatar-cache.ts`: after the WebP bytes are produced and
   before `writeFileSync`, run the check; a default returns `{ key: null, error: null }` and writes
   no file; a decode failure caches (conservative, design D2). Verify: extend
@@ -25,7 +25,7 @@
 
 ## 3. Threshold validation (broad sample)
 
-- [ ] 3.1 Run the detector across the existing live avatar cache
+- [x] 3.1 Run the detector across the existing live avatar cache
   (`~/Library/Application Support/instagram-privacy-manager/avatars`, ~4,699 files, ~205 suspected
   defaults) and confirm the default/real clusters separate with no overlap; finalize the threshold
   constant. Verify: a recorded separation report (default cluster vs. real cluster counts + the
@@ -33,30 +33,30 @@
 
 ## 4. Cleanup: repository + routine
 
-- [ ] 4.1 Add `clearProfilePicUrls` to the `ProfileRepository` port
+- [x] 4.1 Add `clearProfilePicUrls` to the `ProfileRepository` port
   (`packages/application/src/ports.ts`) and `SqliteProfileRepository`
   (`packages/infrastructure/src/database/profile-repo.ts`): set `profile_pic_url = NULL` for the
   given serve references. Verify: a profile-repo test confirms the column is cleared (the
   `COALESCE` upsert cannot do this — design D5).
-- [ ] 4.2 Implement the cleanup routine (scan `avatarsDir` → detect defaults → remove the flagged
+- [x] 4.2 Implement the cleanup routine (scan `avatarsDir` → detect defaults → remove the flagged
   files → clear their references via 4.1), exposed from `packages/infrastructure`. Verify: a test
   with a temp avatars dir + temp DB — default files removed and references cleared, real files and
   references untouched.
 
 ## 5. Cleanup: CLI command
 
-- [ ] 5.1 Expose the cleanup as `data cleanup-avatars` in `apps/cli/src/commands/data.ts`, wired
+- [x] 5.1 Expose the cleanup as `data cleanup-avatars` in `apps/cli/src/commands/data.ts`, wired
   through the dispatch + help text in `apps/cli/src/index.ts`. Verify: the command dispatches and
   `help` lists it; running it reports the removed/cleared counts.
 
 ## 6. Integration + gate
 
-- [ ] 6.1 Run `data cleanup-avatars` against the live cache and confirm a previously-default
+- [x] 6.1 Run `data cleanup-avatars` against the live cache and confirm a previously-default
   account (e.g. `social.ker`) now reports `hasProfilePic: false` in the enriched relationship view.
   Verify: observable behavior (the manual checks left over from `enriched-relationship-view`:
   `hasProfilePic:false` row, gained/lost movement, single-snapshot `movement:null`, scope-denial
   refusal).
-- [ ] 6.2 Run the full gate from the repo root (`bun install && bun run typecheck && bun run lint
+- [x] 6.2 Run the full gate from the repo root (`bun install && bun run typecheck && bun run lint
   && bun test --parallel && bun run build`). Verify: green.
 
 ## Workflow follow-up
