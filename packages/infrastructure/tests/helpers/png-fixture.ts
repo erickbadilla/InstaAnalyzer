@@ -43,6 +43,26 @@ function chunk(type: string, data: Uint8Array): Uint8Array {
 
 /** A valid solid-color RGB PNG of the given size (the test fixture image). */
 export function makePng(width: number, height: number, rgb: [number, number, number]): Uint8Array {
+  const pixels = new Uint8Array(width * height * 3);
+  for (let i = 0; i < pixels.length; i += 3) {
+    pixels[i] = rgb[0];
+    pixels[i + 1] = rgb[1];
+    pixels[i + 2] = rgb[2];
+  }
+  return makePngFromRgb(width, height, pixels);
+}
+
+/**
+ * A valid RGB PNG from raw pixel data (`width * height * 3` bytes, row-major).
+ * The general form {@link makePng} builds on — used to generate detailed
+ * fixture images (the default-avatar detector's gray silhouette vs. a colorful
+ * photo) at runtime, since the repo commits no image files.
+ */
+export function makePngFromRgb(
+  width: number,
+  height: number,
+  pixels: Uint8Array,
+): Uint8Array {
   const ihdr = new Uint8Array(13);
   const view = new DataView(ihdr.buffer);
   view.setUint32(0, width);
@@ -54,11 +74,7 @@ export function makePng(width: number, height: number, rgb: [number, number, num
   const raw = new Uint8Array(height * stride);
   for (let y = 0; y < height; y += 1) {
     const row = y * stride;
-    for (let x = 0; x < width; x += 1) {
-      raw[row + 1 + x * 3] = rgb[0];
-      raw[row + 2 + x * 3] = rgb[1];
-      raw[row + 3 + x * 3] = rgb[2];
-    }
+    raw.set(pixels.subarray(y * width * 3, (y + 1) * width * 3), row + 1);
   }
   const signature = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const parts = [

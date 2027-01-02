@@ -1,18 +1,23 @@
 import { rm } from "node:fs/promises";
 
 import { nowIso } from "@instaanalyzer/shared";
-import { ensureAppDataLayout, resolveAppDataDir } from "@instaanalyzer/infrastructure";
+import {
+  cleanupDefaultAvatars,
+  ensureAppDataLayout,
+  resolveAppDataDir,
+} from "@instaanalyzer/infrastructure";
 
 import { createDatabaseContext } from "../compose";
 import { cliName } from "../cli-name";
 import { fail, kv, ok, section } from "../ui";
 
 /**
- * `data export <path>` / `data delete`.
+ * `data export <path>` / `data delete` / `data cleanup-avatars`.
  *
  * The application is local-first: everything collected lives in your own
  * SQLite file, and these commands let you take it with you or destroy it
- * deliberately.
+ * deliberately. `cleanup-avatars` removes the cached default-placeholder
+ * avatars and clears their picture references (design D4).
  */
 export async function dataCommand(
   sub: string,
@@ -31,7 +36,12 @@ export async function dataCommand(
   if (sub === "delete") {
     return deleteData(flags.yes === "true");
   }
-  console.error(`usage: ${name} data <export <file.json> | delete --yes>`);
+  if (sub === "cleanup-avatars") {
+    return cleanupAvatars();
+  }
+  console.error(
+    `usage: ${name} data <export <file.json> | delete --yes | cleanup-avatars>`,
+  );
   return 1;
 }
 
@@ -67,6 +77,27 @@ async function exportData(outputPath: string): Promise<number> {
       ["Operations", String(payload.operations.length)],
     ]);
     ok("Done");
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+async function cleanupAvatars(): Promise<number> {
+  const root = resolveAppDataDir();
+  const layout = await ensureAppDataLayout(root);
+  const db = createDatabaseContext(layout.databasePath);
+  db.migrate();
+
+  try {
+    const result = await cleanupDefaultAvatars(layout.avatarsDir, db.profiles);
+    section("Default-avatar cleanup");
+    kv([
+      ["Scanned", String(result.scanned)],
+      ["Removed", String(result.removed)],
+      ["Cleared", String(result.cleared)],
+    ]);
+    ok("Done", "default-placeholder avatars removed; their picture references cleared");
     return 0;
   } finally {
     db.close();

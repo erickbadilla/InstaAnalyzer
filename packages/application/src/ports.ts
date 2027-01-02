@@ -85,6 +85,14 @@ export interface ProfileRepository {
   getByUsername(username: string): Promise<InstagramProfile | null>;
   /** Records the moment profiles were observed (collection/snapshot). */
   touchLastSeen(ids: readonly string[], at: string): Promise<void>;
+  /**
+   * Sets `profile_pic_url = NULL` for the given serve references (the
+   * `/api/avatars/<key>` values stored in the column). The `COALESCE` upsert
+   * cannot do this — a null observation never clears a stored reference
+   * (design D5) — so the default-avatar cleanup uses this targeted method.
+   * Returns the number of rows cleared.
+   */
+  clearProfilePicUrls(profilePicUrls: readonly string[]): Promise<number>;
 }
 
 // ---------------------------------------------------------------------------

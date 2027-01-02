@@ -111,6 +111,15 @@ const dmCaptureSrc = join(root, "packages/infrastructure/src/browser/dm-capture.
 // mirrors that layout (browser/ + filesystem/) and the agent's relative
 // import `../filesystem/avatar-cache.ts` resolves in the extracted payload.
 const avatarCacheSrc = join(root, "packages/infrastructure/src/filesystem/avatar-cache.ts");
+// The avatar cache's default-placeholder detector (spec data-collection): the
+// agent's avatar-cache.ts imports it, so it must ship beside it in the payload.
+const defaultAvatarSrc = join(root, "packages/infrastructure/src/filesystem/default-avatar.ts");
+// The detector decodes WebP with @jsquash/webp (pure WASM, no native module).
+// It is a dependency of default-avatar.ts, so the package must ship in the
+// payload's node_modules or the extracted agent fails to resolve the import.
+// Only the decoder is needed — the payload ships the package minus its unused
+// ~1.8 MB encoder (codec/enc); default-avatar.ts imports the `decode` subpath.
+const jsquashWebpSymlink = join(root, "packages/infrastructure/node_modules/@jsquash/webp");
 const playwrightSymlink = join(root, "packages/infrastructure/node_modules/playwright");
 
 // ---- 1. dashboard build ---------------------------------------------------
@@ -153,6 +162,14 @@ if (!existsSync(avatarCacheSrc)) {
   console.error(`Avatar-cache module not found: ${avatarCacheSrc}`);
   process.exit(1);
 }
+if (!existsSync(defaultAvatarSrc)) {
+  console.error(`Default-avatar detector not found: ${defaultAvatarSrc}`);
+  process.exit(1);
+}
+if (!existsSync(jsquashWebpSymlink)) {
+  console.error(`@jsquash/webp not found: ${jsquashWebpSymlink} — run \`bun install\` first`);
+  process.exit(1);
+}
 if (!existsSync(playwrightSymlink)) {
   console.error(`Playwright package not found: ${playwrightSymlink} — run \`bun install\` first`);
   process.exit(1);
@@ -186,6 +203,8 @@ try {
   // Same for the avatar cache module (spec data-collection) — under filesystem/
   // so the agent's `../filesystem/avatar-cache.ts` import resolves.
   cpSync(avatarCacheSrc, join(filesystemDir, "avatar-cache.ts"));
+  // Same for the default-placeholder detector — the avatar cache imports it.
+  cpSync(defaultAvatarSrc, join(filesystemDir, "default-avatar.ts"));
   const nodeModulesDir = join(stagingDir, "node_modules");
   mkdirSync(nodeModulesDir, { recursive: true });
 
@@ -193,6 +212,16 @@ try {
   cpSync(playwrightReal, join(nodeModulesDir, "playwright"), { recursive: true, dereference: true });
   const playwrightCoreReal = realpathSync(join(dirname(playwrightReal), "playwright-core"));
   cpSync(playwrightCoreReal, join(nodeModulesDir, "playwright-core"), { recursive: true, dereference: true });
+
+  // The detector's WebP decoder (@jsquash/webp, pure WASM) — default-avatar.ts
+  // imports it, so the package ships in the payload's node_modules (module
+  // resolution walks up from filesystem/ to find it). Only the decoder is
+  // needed: drop the unused ~1.8 MB encoder (codec/enc) — default-avatar.ts
+  // imports the `decode` subpath, so the encoder modules are never loaded.
+  const jsquashReal = realpathSync(jsquashWebpSymlink);
+  mkdirSync(join(nodeModulesDir, "@jsquash"), { recursive: true });
+  cpSync(jsquashReal, join(nodeModulesDir, "@jsquash", "webp"), { recursive: true, dereference: true });
+  rmSync(join(nodeModulesDir, "@jsquash", "webp", "codec", "enc"), { recursive: true, force: true });
 
   // The tarball lives in outDir (NOT stagingDir) — `tar -C <stagingDir> .`
   // would otherwise swallow the tarball itself.

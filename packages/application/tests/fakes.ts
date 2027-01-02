@@ -169,6 +169,17 @@ export class MemoryProfileRepository implements ProfileRepository {
       if (profile) this.rows.set(id, { ...profile, lastSeenAt: at, updatedAt: at });
     }
   }
+  async clearProfilePicUrls(profilePicUrls: readonly string[]): Promise<number> {
+    const targets = new Set(profilePicUrls);
+    let cleared = 0;
+    for (const [id, profile] of this.rows) {
+      if (profile.profilePicUrl !== null && targets.has(profile.profilePicUrl)) {
+        this.rows.set(id, { ...profile, profilePicUrl: null });
+        cleared += 1;
+      }
+    }
+    return cleared;
+  }
 }
 
 export class MemorySnapshotRepository implements SnapshotRepository {

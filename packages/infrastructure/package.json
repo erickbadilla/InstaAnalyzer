@@ -14,6 +14,7 @@
     "@instaanalyzer/application": "1.0.0",
     "@instaanalyzer/domain": "1.0.0",
     "@instaanalyzer/shared": "1.0.0",
+    "@jsquash/webp": "^2.1.0",
     "playwright": "1.65.0",
     "web-push": "^4.0.0"
   },

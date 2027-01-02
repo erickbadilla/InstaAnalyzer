@@ -6,9 +6,12 @@
  * the JSON-RPC boundary and is never persisted.
  *
  * Pipeline per picture: fetch (CDN-allowlisted, size-capped, timeout-bounded)
- * → `Bun.Image` resize (144px, never enlarged) → WebP q80 → `<avatarsDir>/
- * <username>.webp` (0600). Mirrors `story-capture.ts`: per-item failures are
- * reported, never thrown — a run with one bad avatar still delivers the rest.
+ * → `Bun.Image` resize (144px, never enlarged) → WebP q80 → default-
+ * placeholder check (`default-avatar.ts`, design D2) → `<avatarsDir>/
+ * <username>.webp` (0600). Instagram's gray default silhouette is NOT a
+ * profile picture, so it is never written (the account gets no cache key).
+ * Mirrors `story-capture.ts`: per-item failures are reported, never thrown —
+ * a run with one bad avatar still delivers the rest.
  *
  * SECURITY: the signed avatar URL is INTERNAL — it never appears in an
  * outcome, a log, or the database (the secret scanner rejects fbcdn/cdninstagram
@@ -17,6 +20,8 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+import { isDefaultAvatarWebp } from "./default-avatar";
 
 /**
  * Instagram CDN host suffixes an avatar URL may point at (SSRF guard, design
@@ -264,6 +269,13 @@ async function cacheOne(
       .resize(options.sizePx, options.sizePx, { fit: "inside", withoutEnlargement: true })
       .webp({ quality: options.quality })
       .bytes();
+    // Default-placeholder detection (design D2): Instagram's gray silhouette
+    // is not a profile picture, so it is never cached — the account ends up
+    // with no `avatarKey` (and thus no `profilePicUrl`). A decode failure is
+    // treated as "not a default" (conservative: the file is cached).
+    if (await isDefaultAvatarWebp(webp)) {
+      return { username: request.username, key: null, error: null };
+    }
     writeFileSync(target, webp, { mode: 0o600 });
     return { username: request.username, key: fileName, error: null };
   } catch (error) {

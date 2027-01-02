@@ -22,6 +22,9 @@ import { isWebp, makePng } from "./helpers/png-fixture";
  */
 
 const PNG = makePng(200, 200, [200, 30, 30]);
+// A solid gray image: after the cache's resize + WebP encode it is a
+// low-detail, colorless placeholder — the detector's "default" class.
+const GRAY = makePng(200, 200, [128, 128, 128]);
 
 let server: Server;
 let baseUrl = "";
@@ -36,6 +39,12 @@ beforeAll(async () => {
       servedCount += 1;
       res.writeHead(200, { "content-type": "image/png" });
       res.end(Buffer.from(PNG));
+      return;
+    }
+    if (url.pathname === "/default-avatar.png") {
+      servedCount += 1;
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(Buffer.from(GRAY));
       return;
     }
     if (url.pathname === "/missing.png") {
@@ -123,6 +132,21 @@ describe("cacheAvatars", () => {
     expect(mode.toString(8)).toBe("600");
     // The cache dir is restrictive (0700).
     expect(((await stat(dir)).mode & 0o777).toString(8)).toBe("700");
+  });
+
+  test("a default-placeholder avatar is not cached (key null, no file)", async () => {
+    const dir = join(root, "default-avatar");
+    const outcomes = await cacheAvatars(
+      [{ username: "placeholder", url: `${baseUrl}/default-avatar.png` }],
+      dir,
+      TEST_OPTIONS,
+    );
+    expect(outcomes).toHaveLength(1);
+    // A default is NOT a failure — the key is null and the error stays null.
+    expect(outcomes[0]!.key).toBeNull();
+    expect(outcomes[0]!.error).toBeNull();
+    // No file is written for the default placeholder.
+    expect(existsSync(join(dir, "placeholder.webp"))).toBe(false);
   });
 
   test("reports an HTTP failure per item, never throws", async () => {

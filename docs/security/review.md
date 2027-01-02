@@ -466,7 +466,12 @@ security properties mirror the story-media pattern (§14) — a signed URL never
   picture file is 0600 (the data directory is 0700, §3). Files are small WebP (resized to fit
   inside 144×144, quality 80), deduped by username (a re-collect is near-free), with a concurrency
   cap (~8) and a per-image size cap (~2 MB). Unlike the story temp media (§14), the cache
-  **persists across sessions** — it is a username-keyed cache, not per-run media.
+  **persists across sessions** — it is a username-keyed cache, not per-run media. Only **real**
+  profile pictures are stored: Instagram's default gray placeholder (the no-picture signal) is
+  detected by image content — a low unique-color count with near-zero mean saturation — and skipped
+  before the file is written, so `hasProfilePic` reports such accounts as absent. A one-time
+  `data cleanup-avatars` command removes placeholders cached before this check and clears their
+  stored picture references (a local-data action; the files are re-downloadable on re-collect).
 - **The dashboard appends the session token only to local API URLs.** An `<img>` cannot send the
   `x-igpm-session` header, so the avatar `src` gets `?token=…` (the StoryViewer file-endpoint
   pattern). The helper appends the token **only** to `/api/`-prefixed URLs — an external URL (e.g.

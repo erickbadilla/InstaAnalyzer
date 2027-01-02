@@ -133,6 +133,7 @@ bun status                                 Show whether the server is running
 bun doctor                                 Check the local environment
 bun data export <file.json>                Export all local data as JSON
 bun data delete --yes                      Delete all local data
+bun data cleanup-avatars                   Remove cached default-placeholder avatars
 bun browser install                       Install the Chromium browser (Playwright)
 bun browser reset <account> [--yes]        Delete an account's browser profile
 bun version | help
@@ -227,7 +228,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # bun check — Bun's built-in type checker (TS 7.1 semantics)
 bun run lint           # bun lint — Bun's built-in linter (native defaults; no ESLint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1468 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1487 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 

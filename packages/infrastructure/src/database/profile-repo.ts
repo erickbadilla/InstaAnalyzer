@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 
 import type { InstagramProfile } from "@instaanalyzer/domain";
 import type { ProfileRepository, ProfileSearchQuery } from "@instaanalyzer/application";
+import { nowIso } from "@instaanalyzer/shared";
 
 interface ProfileRow {
   id: string;
@@ -146,5 +147,26 @@ export class SqliteProfileRepository implements ProfileRepository {
     for (const id of ids) {
       update.run(at, at, id);
     }
+  }
+
+  async clearProfilePicUrls(profilePicUrls: readonly string[]): Promise<number> {
+    if (profilePicUrls.length === 0) return 0;
+    // The COALESCE upsert can never set this back to NULL (design D5), so the
+    // default-avatar cleanup uses this targeted update. Chunk to stay within
+    // SQLite's variable limit.
+    const chunkSize = 500;
+    let cleared = 0;
+    for (let i = 0; i < profilePicUrls.length; i += chunkSize) {
+      const chunk = profilePicUrls.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const result = this.db
+        .query(
+          `UPDATE instagram_profiles SET profile_pic_url = NULL, updated_at = ?
+           WHERE profile_pic_url IN (${placeholders})`,
+        )
+        .run(nowIso(), ...chunk);
+      cleared += Number(result.changes);
+    }
+    return cleared;
   }
 }

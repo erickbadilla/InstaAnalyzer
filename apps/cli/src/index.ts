@@ -5,7 +5,7 @@
  *   <app> start [--port N] [--no-browser]
  *   <app> status
  *   <app> doctor
- *   <app> data export <file.json> | data delete --yes
+ *   <app> data export <file.json> | data delete --yes | data cleanup-avatars
  *   <app> browser install
  *   <app> browser reset <account> [--yes]
  *   <app> version | help
@@ -69,6 +69,7 @@ Usage:
   ${name} doctor                                 Check the local environment
   ${name} data export <file.json>                Export all local data as JSON
   ${name} data delete --yes                      Delete all local data
+  ${name} data cleanup-avatars                   Remove cached default-placeholder avatars
   ${name} browser install                        Install the Chromium browser (Playwright)
   ${name} browser reset <account> [--yes]        Delete an account's browser profile
   ${name} version                                Print the version
@@ -102,7 +103,9 @@ async function main(): Promise<number> {
       const [sub, ...args] = rest;
       const { flags } = parseFlags(args, ["yes"]);
       if (!sub) {
-        console.error(`usage: ${name} data <export <file.json> | delete --yes>`);
+        console.error(
+          `usage: ${name} data <export <file.json> | delete --yes | cleanup-avatars>`,
+        );
         return 1;
       }
       return dataCommand(sub, args, flags);

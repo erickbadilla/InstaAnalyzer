@@ -73,6 +73,18 @@ export {
   type AvatarCacheOutcome,
   type AvatarRequest,
 } from "./filesystem/avatar-cache";
+export {
+  DEFAULT_AVATAR_MAX_MEAN_SATURATION,
+  DEFAULT_AVATAR_MAX_UNIQUE_COLORS,
+  computeAvatarStats,
+  isDefaultAvatarStats,
+  isDefaultAvatarWebp,
+  type AvatarImageStats,
+} from "./filesystem/default-avatar";
+export {
+  cleanupDefaultAvatars,
+  type AvatarCleanupResult,
+} from "./filesystem/avatar-cleanup";
 export { FilesystemStoryTempStore } from "./filesystem/story-temp-store";
 export { NativeFolderPicker } from "./filesystem/native-folder-picker";
 export type { FolderPickerPort } from "./filesystem/native-folder-picker";

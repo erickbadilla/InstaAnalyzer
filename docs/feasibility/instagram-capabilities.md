@@ -793,7 +793,13 @@ body child, inner card `role="dialog"`, title "Followers"/"Following"; avatar li
 link + action button), but the action button reads "Follow" (or "Following" when already
 followed) — NOT "Remove" (that is the own-followers-list button). Row avatars ride
 `instagram.ffon1-1.fna.fbcdn.net` — inside the avatar cache's `.fbcdn.net` allowlist, so the
-existing collect-time avatar capture (design D9) works for third-party rows unchanged.
+existing collect-time avatar capture (design D9) works for third-party rows unchanged. **But some
+row avatars are Instagram's default gray placeholder** (accounts with no picture), served
+identically — a real CDN `<img>` with **no DOM or URL signature** distinguishing it (live probe
+2027-01-01). The avatar cache detects these by **image content** (low unique-color count +
+near-zero mean saturation) and skips them, so a no-picture account reports `hasProfilePic: false`
+rather than `true` (spec `data-collection`: default placeholder avatars are not cached; applies to
+every avatar read, own-account and third-party alike).
 
 **A LARGE list lazy-loads only a few rows per scroll** (observed in a live scan 2026-12-23: a
 target with a 2306-row following list loaded ~3 rows per scroll-to-bottom, so one full pass needs
