@@ -489,6 +489,168 @@ describe("compare_snapshots", () => {
   });
 });
 
+describe("growth_trends", () => {
+  /** Seeds a snapshot with distinct capturedAt + follower entries. */
+  async function seedGrowthSnapshot(
+    deps: { snapshots: MemorySnapshotRepository },
+    snapshotId: string,
+    capturedAt: string,
+    followers: string[],
+  ): Promise<void> {
+    const snapshot = createRelationshipSnapshot(snapshotId, {
+      accountId: ACCOUNT_ID,
+      source: "browser",
+      sourceLabel: "test",
+      capturedAt,
+      followerCount: followers.length,
+      followingCount: 0,
+    });
+    await deps.snapshots.create(snapshot);
+    await deps.snapshots.insertEntries(
+      snapshotId,
+      followers.map((username) => ({
+        snapshotId,
+        profileId: `f-${username}`,
+        username,
+        kind: "follower" as const,
+      })),
+    );
+  }
+
+  /** Three snapshots growing 2 → 3 → 4 followers over 20 days (rate 0.1/day). */
+  async function seedGrowthSeries(deps: ReturnType<typeof makeDeps>): Promise<void> {
+    await seedAccount(deps);
+    await seedGrowthSnapshot(deps, "snap-1", "2026-01-01T00:00:00.000Z", ["alice", "bob"]);
+    await seedGrowthSnapshot(deps, "snap-2", "2026-01-11T00:00:00.000Z", ["alice", "bob", "carol"]);
+    await seedGrowthSnapshot(deps, "snap-3", "2026-01-21T00:00:00.000Z", [
+      "alice",
+      "bob",
+      "carol",
+      "dave",
+    ]);
+  }
+
+  test("returns metrics and a forecast with enough history", async () => {
+    const deps = makeDeps();
+    await seedGrowthSeries(deps);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "growth_trends").handler(
+      { targetCount: 6 },
+      makeContext(),
+    );
+
+    expect(result.ok).toBe(true);
+    const data = result.data as {
+      metrics: {
+        netGrowth: number;
+        growthRatePerDay: number | null;
+        churnLostCount: number;
+        span: { snapshotCount: number };
+      };
+      forecast: { kind: string; projectedDate: string | null; message: string } | null;
+      forecastUnavailableReason: string | null;
+    };
+    // Net growth across the whole series: 4 − 2 = 2 over 20 days.
+    expect(data.metrics.netGrowth).toBe(2);
+    expect(data.metrics.growthRatePerDay).toBeCloseTo(0.1);
+    expect(data.metrics.churnLostCount).toBe(0);
+    expect(data.metrics.span.snapshotCount).toBe(3);
+    // The forecast is a labeled projection: (6 − 4) / 0.1 per day = 20 days.
+    expect(data.forecastUnavailableReason).toBeNull();
+    expect(data.forecast!.kind).toBe("projection");
+    expect(data.forecast!.projectedDate).toBe("2026-02-10T00:00:00.000Z");
+    expect(data.forecast!.message).toContain("not a guarantee");
+  });
+
+  test("returns metrics without a forecast when no target is given", async () => {
+    const deps = makeDeps();
+    await seedGrowthSeries(deps);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "growth_trends").handler({}, makeContext());
+
+    expect(result.ok).toBe(true);
+    const data = result.data as {
+      metrics: { netGrowth: number };
+      forecast: unknown;
+      forecastUnavailableReason: string | null;
+    };
+    expect(data.metrics.netGrowth).toBe(2);
+    expect(data.forecast).toBeNull();
+    expect(data.forecastUnavailableReason).toBeNull();
+  });
+
+  test("reports not enough history with sparse history — no fabricated rate", async () => {
+    const deps = makeDeps();
+    await seedAccount(deps);
+    await seedGrowthSnapshot(deps, "snap-1", "2026-01-01T00:00:00.000Z", ["alice"]);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "growth_trends").handler(
+      { targetCount: 10 },
+      makeContext(),
+    );
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("Not enough history");
+    expect(result.error).toContain("at least 2 snapshots");
+    expect(result.data).toBeUndefined();
+  });
+
+  test("rejects both a targetDate and a targetCount", async () => {
+    const deps = makeDeps();
+    await seedGrowthSeries(deps);
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "growth_trends").handler(
+      { targetDate: "2026-02-10T00:00:00.000Z", targetCount: 6 },
+      makeContext(),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("not both");
+  });
+
+  test("refuses without an account context", async () => {
+    const deps = makeDeps();
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "growth_trends").handler({}, makeContext(null));
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("no account context");
+  });
+
+  test("is gated by read.snapshots", () => {
+    const tools = buildReadTools(makeDeps());
+    const tool = toolByName(tools, "growth_trends");
+    expect(tool.scope).toBe("read.snapshots");
+    expect(tool.tier).toBe("read");
+  });
+
+  test("a denied read.snapshots scope returns an explicit refusal", async () => {
+    const deps = makeDeps();
+    await seedGrowthSeries(deps);
+    const permissionRepo = new MemoryLlmPermissionRepository();
+    await permissionRepo.upsert({
+      id: "perm-deny",
+      surface: null,
+      providerId: null,
+      scope: "read.snapshots",
+      granted: false,
+    });
+    const registry = new ToolRegistry(new LlmPermissionService(permissionRepo));
+    for (const tool of buildReadTools(deps)) registry.register(tool);
+
+    const call: LlmToolCall = { id: "call_1", name: "growth_trends", args: {} };
+    const result = await registry.execute(
+      call,
+      { surface: ASSISTANT_SURFACE, providerId: null },
+      makeContext(),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("growth_trends");
+    expect(result.error).toContain("read.snapshots");
+  });
+});
+
 describe("list_operations", () => {
   test("returns a bounded page of operations with total and hasMore", async () => {
     const deps = makeDeps();

@@ -22,6 +22,7 @@ import type {
   UnitOfWork,
 } from "../ports";
 import type { RegisteredTool, ToolResult } from "../tool-registry";
+import { GetGrowthAnalyticsUseCase } from "./growth";
 import { PrepareOperationUseCase } from "./operations";
 import {
   CompareSnapshotsUseCase,
@@ -208,6 +209,7 @@ export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
     deps.tracking,
     deps.profiles,
   );
+  const growthAnalytics = new GetGrowthAnalyticsUseCase(deps.accounts, deps.snapshots);
 
   return [
     {
@@ -460,6 +462,78 @@ export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
             newer: { id: result.newer.id, capturedAt: result.newer.capturedAt },
             followers: toKindDiffView(result.followers),
             following: toKindDiffView(result.following),
+          },
+        };
+      },
+    },
+    {
+      name: "growth_trends",
+      description:
+        "Analyze the account's follower growth across its FULL snapshot series (not just two " +
+        "snapshots): net growth, growth rate (per day and as a percent of the oldest count), and " +
+        "churn (followers lost between consecutive snapshots, keyed by profile id so a rename is " +
+        "not churn). Optionally add a linear forecast — the projected follower count at a future " +
+        "date (targetDate) or the date a target count is reached (targetCount). The forecast is a " +
+        "projection, not a guarantee, and states the snapshots it is based on. With fewer than " +
+        "two snapshots the analysis reports 'not enough history' — no rate is ever fabricated. " +
+        "Read-only — it changes no Instagram account.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          targetDate: {
+            type: "string",
+            description: "ISO date — project the follower count at this date.",
+          },
+          targetCount: {
+            type: "integer",
+            description: "Target follower count — project the date it is reached.",
+          },
+        },
+        additionalProperties: false,
+      },
+      scope: "read.snapshots",
+      tier: "read",
+      handler: async (args, context) => {
+        if (context.accountId === null) return noAccount();
+        const targetDate = optionalString(args.targetDate);
+        if (targetDate !== undefined && Number.isNaN(Date.parse(targetDate))) {
+          return { ok: false, error: "targetDate must be an ISO date string." };
+        }
+        const rawTargetCount = args.targetCount;
+        let targetCount: number | undefined;
+        if (rawTargetCount !== undefined && rawTargetCount !== null) {
+          if (
+            typeof rawTargetCount !== "number" ||
+            !Number.isInteger(rawTargetCount) ||
+            rawTargetCount < 0
+          ) {
+            return { ok: false, error: "targetCount must be a non-negative integer." };
+          }
+          targetCount = rawTargetCount;
+        }
+        if (targetDate !== undefined && targetCount !== undefined) {
+          return { ok: false, error: "Provide either targetDate or targetCount, not both." };
+        }
+        const result = await growthAnalytics.execute({
+          accountId: context.accountId,
+          targetDate,
+          targetCount,
+        });
+        if (!result.hasHistory) {
+          return {
+            ok: false,
+            error:
+              `Not enough history: growth analysis needs at least ${result.minimumSnapshotsForRate} ` +
+              `snapshots; this account has ${result.snapshotCount}. Collect again over time — no ` +
+              `growth rate is fabricated.`,
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            metrics: result.metrics,
+            forecast: result.forecast,
+            forecastUnavailableReason: result.forecastUnavailableReason,
           },
         };
       },

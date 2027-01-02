@@ -70,7 +70,8 @@ never sees or touches them.
   integration: configure any endpoint (a local Ollama or a hosted API), and a layered permission
   model (provider > surface > global) gates what the assistant may see and do — configurable
   globally and per-provider, so each model can hold its own access. Read tools answer
-  questions about your followers, movement, and privacy lists; the assistant can open your visible
+  questions about your followers, movement, growth trends (rate, churn, and a linear forecast
+  across your snapshot history), and privacy lists; the assistant can open your visible
   browser session (you log in manually) to run read-only scans — including adding a tracked target,
   scanning it, and reading its captured follower/following lists — and Instagram-changing actions
   are **propose-only** — the assistant queues a draft operation that you confirm in the dashboard,
@@ -228,7 +229,7 @@ to the repo on `v*` tag push (see [.github/workflows/release.yml](.github/workfl
 bun run typecheck      # bun check — Bun's built-in type checker (TS 7.1 semantics)
 bun run lint           # bun lint — Bun's built-in linter (native defaults; no ESLint)
 bun run format         # Prettier
-bun test --parallel    # full suite (1487 tests; hermetic — no network, no live Instagram)
+bun test --parallel    # full suite (1511 tests; hermetic — no network, no live Instagram)
 bun run build          # dashboard production build
 ```
 

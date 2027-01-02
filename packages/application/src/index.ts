@@ -226,6 +226,19 @@ export type {
   ListMovementRowsResult,
 } from "./use-cases/movement";
 export {
+  GetGrowthAnalyticsUseCase,
+  MIN_SNAPSHOTS_FOR_FORECAST,
+  MIN_SNAPSHOTS_FOR_RATE,
+} from "./use-cases/growth";
+export type {
+  ForecastUnavailableReason,
+  GrowthAnalyticsCommand,
+  GrowthAnalyticsResult,
+  GrowthForecast,
+  GrowthMetrics,
+  GrowthSpan,
+} from "./use-cases/growth";
+export {
   CreatePrivacyListUseCase,
   DeletePrivacyListUseCase,
   GetPrivacyListUseCase,

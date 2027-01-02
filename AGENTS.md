@@ -134,6 +134,7 @@ amendment, 2026-12-30).
 | Collect (followers / following / blocked) | implemented | `openspec/specs/data-collection/` | 0017 |
 | Analytics (views, relationship calcs) | implemented | `openspec/specs/analytics/` | — |
 | Follower movement | implemented | `openspec/specs/follower-movement/` | 0016 |
+| Growth analytics (rate, churn, forecast) | implemented | `openspec/specs/growth-analytics/` | — |
 | Account tracking (third-party targets) | implemented | `openspec/specs/account-tracking/` | 0027, 0028 |
 | Unfollow / remove-follower | implemented | `openspec/specs/unfollow/` | 0013 |
 | Story exclusion (`hideStory`) | implemented | `openspec/specs/story-privacy/` | 0013 |
