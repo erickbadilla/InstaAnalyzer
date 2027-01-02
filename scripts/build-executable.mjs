@@ -114,6 +114,14 @@ const avatarCacheSrc = join(root, "packages/infrastructure/src/filesystem/avatar
 // The avatar cache's default-placeholder detector (spec data-collection): the
 // agent's avatar-cache.ts imports it, so it must ship beside it in the payload.
 const defaultAvatarSrc = join(root, "packages/infrastructure/src/filesystem/default-avatar.ts");
+// The detector's embedded decoder WASM (a copy of @jsquash/webp's
+// codec/dec/webp_dec.wasm, pinned with the dependency). default-avatar.ts
+// imports it as `./webp_dec.wasm` and hands it to the codec via init({ module })
+// — so it must ship beside the detector in the payload. (The compiled main
+// executable embeds it at build time; the extracted agent reads it from the
+// real filesystem. Either way the codec never falls back to its own
+// import.meta.url-relative load, which breaks in a --bytecode binary.)
+const webpDecSrc = join(root, "packages/infrastructure/src/filesystem/webp_dec.wasm");
 // The detector decodes WebP with @jsquash/webp (pure WASM, no native module).
 // It is a dependency of default-avatar.ts, so the package must ship in the
 // payload's node_modules or the extracted agent fails to resolve the import.
@@ -166,6 +174,10 @@ if (!existsSync(defaultAvatarSrc)) {
   console.error(`Default-avatar detector not found: ${defaultAvatarSrc}`);
   process.exit(1);
 }
+if (!existsSync(webpDecSrc)) {
+  console.error(`Embedded decoder WASM not found: ${webpDecSrc}`);
+  process.exit(1);
+}
 if (!existsSync(jsquashWebpSymlink)) {
   console.error(`@jsquash/webp not found: ${jsquashWebpSymlink} — run \`bun install\` first`);
   process.exit(1);
@@ -205,6 +217,9 @@ try {
   cpSync(avatarCacheSrc, join(filesystemDir, "avatar-cache.ts"));
   // Same for the default-placeholder detector — the avatar cache imports it.
   cpSync(defaultAvatarSrc, join(filesystemDir, "default-avatar.ts"));
+  // Same for the detector's embedded decoder WASM — default-avatar.ts imports
+  // it as `./webp_dec.wasm` (init({ module })), so it ships beside the detector.
+  cpSync(webpDecSrc, join(filesystemDir, "webp_dec.wasm"));
   const nodeModulesDir = join(stagingDir, "node_modules");
   mkdirSync(nodeModulesDir, { recursive: true });
 

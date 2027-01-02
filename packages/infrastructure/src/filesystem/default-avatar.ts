@@ -25,7 +25,31 @@
 // in the unused ~1.8 MB WebP encoder, which the executable's agent payload
 // would otherwise have to ship (see scripts/build-executable.mjs). The subpath
 // loads only the decoder.
-import decode from "@jsquash/webp/decode";
+import decode, { init } from "@jsquash/webp/decode";
+// The decoder WASM is embedded as bytes (a copy of @jsquash/webp's
+// codec/dec/webp_dec.wasm, pinned with the dependency) and handed to the codec
+// via `init({ module })` — the package author's recommended approach for
+// bundled/compiled contexts. The codec's default lazy load reads the WASM from
+// `new URL(..., import.meta.url)`, which in a `--bytecode`-compiled binary
+// resolves to the BUILD machine's source path (ADR 0019) and fails on every
+// other machine — so the one-time `data cleanup-avatars` command (which runs in
+// the main executable) would silently decode nothing there. Embedding the bytes
+// makes the detector work in the compiled executable, in dev, and in the agent
+// payload alike.
+import wasmBytes from "./webp_dec.wasm" with { type: "bytes" };
+
+/**
+ * Compile the embedded WASM and hand it to the codec once (the promise is
+ * cached; a failure is cached too — a corrupt module will not recover, and the
+ * caller treats any decode failure as "not a default", conservatively).
+ */
+let decoderInit: Promise<void> | undefined;
+function ensureDecoder(): Promise<void> {
+  decoderInit ??= WebAssembly.compile(wasmBytes)
+    .then((module) => init({ module }))
+    .then(() => undefined);
+  return decoderInit;
+}
 
 /** Max unique 12-bit quantized colors for a default (design D3). */
 export const DEFAULT_AVATAR_MAX_UNIQUE_COLORS = 100;
@@ -79,6 +103,7 @@ export function isDefaultAvatarStats(stats: AvatarImageStats): boolean {
  */
 export async function isDefaultAvatarWebp(webp: Uint8Array): Promise<boolean> {
   try {
+    await ensureDecoder();
     const decoded = await decode(toArrayBuffer(webp));
     return isDefaultAvatarStats(computeAvatarStats(decoded.data));
   } catch {
