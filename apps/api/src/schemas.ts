@@ -414,6 +414,56 @@ export const followerMovementSchema = t.Object({
 });
 export type FollowerMovementDto = Static<typeof followerMovementSchema>;
 
+// Watchtower change digest (spec `watchtower`): derived on demand from the two
+// most recent snapshots, never stored (ADR 0016). The only stored state is the
+// lightweight surfacing marker. `hasPair: false` is the honest "no pair to
+// diff" signal — distinct from a pair with empty gained/lost lists ("no
+// changes"). Responses are always complete, so `UnionEnum` is safe here.
+
+/** One of the two snapshots the digest diffs, labelled for staleness. */
+export const changeDigestSnapshotRefSchema = t.Object({
+  id: t.String(),
+  capturedAt: t.String(),
+});
+export type ChangeDigestSnapshotRefDto = Static<typeof changeDigestSnapshotRefSchema>;
+
+/** A tracked target's movement summary inside the digest. */
+export const changeDigestTrackedTargetSchema = t.Object({
+  targetId: t.String(),
+  username: t.String(),
+  /** False when the target has fewer than two scan snapshots. */
+  hasPair: t.Boolean(),
+  followerDelta: t.Number(),
+  followingDelta: t.Number(),
+});
+export type ChangeDigestTrackedTargetDto = Static<typeof changeDigestTrackedTargetSchema>;
+
+/**
+ * One actionable segment the watchtower suggests. Triggering it is propose-only
+ * (ADR 0013): the dashboard creates a draft operation (`awaiting_confirmation`)
+ * for the shown segment; the user confirms and the supervised run performs it.
+ */
+export const changeDigestActionSchema = t.Object({
+  type: t.UnionEnum(["UNFOLLOW_ACCOUNT", "REMOVE_FOLLOWER"]),
+  profileIds: t.Array(t.String()),
+  /** The specific proposal the button names (e.g. "Unfollow these 3"). */
+  label: t.String(),
+});
+export type ChangeDigestActionDto = Static<typeof changeDigestActionSchema>;
+
+export const changeDigestSchema = t.Object({
+  accountId: t.String(),
+  /** False when the account has fewer than two snapshots (no pair to diff). */
+  hasPair: t.Boolean(),
+  newer: t.Union([changeDigestSnapshotRefSchema, t.Null()]),
+  older: t.Union([changeDigestSnapshotRefSchema, t.Null()]),
+  followers: movementKindSchema,
+  following: movementKindSchema,
+  tracked: t.Array(changeDigestTrackedTargetSchema),
+  actions: t.Array(changeDigestActionSchema),
+});
+export type ChangeDigestDto = Static<typeof changeDigestSchema>;
+
 export const movementPageSchema = t.Object({
   total: t.Number(),
   page: t.Number(),

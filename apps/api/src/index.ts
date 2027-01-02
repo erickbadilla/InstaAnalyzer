@@ -9,6 +9,11 @@ export type { App } from "./app";
 export type { AppDependencies } from "./deps";
 export { startServer } from "./server";
 export type { LocalServerHandle } from "./server";
+export {
+  WATCHTOWER_CRON_SCHEDULE,
+  createWatchtowerCronHandler,
+  runWatchtowerSweep,
+} from "./server";
 export { serveStatic } from "./static";
 export { mapError } from "./plugins/errors";
 export { securityPlugin, SecurityRejection } from "./plugins/security";
@@ -70,4 +75,8 @@ export type {
   VapidPublicKeyDto,
   ViewNameDto,
   ViewSelectionDto,
+  ChangeDigestDto,
+  ChangeDigestActionDto,
+  ChangeDigestSnapshotRefDto,
+  ChangeDigestTrackedTargetDto,
 } from "./schemas";

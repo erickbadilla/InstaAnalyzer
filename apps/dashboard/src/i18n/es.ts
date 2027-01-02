@@ -735,6 +735,17 @@ export const es: Record<MsgKey, string> = {
   "assistant.historyEmpty": "Aún no hay conversaciones",
   "assistant.deleteConversation": "Eliminar conversación",
 
+  // Watchtower change digest (spec `watchtower`)
+  "watchtower.title": "Qué cambió",
+  "watchtower.followersSummary": "Seguidores: +{gained} nuevos, −{lost} perdidos",
+  "watchtower.followingSummary": "Siguiendo: +{gained} nuevos, −{lost} perdidos",
+  "watchtower.snapshotPair": "Comparando {older} → {newer}",
+  "watchtower.noChanges": "Sin cambios desde la última instantánea.",
+  "watchtower.unfollowAction": "Dejar de seguir a estos {count}",
+  "watchtower.removeAction": "Eliminar a estos {count} seguidores",
+  "watchtower.draftCreated":
+    "Borrador creado — revísalo y confírmalo en la pantalla de Operaciones para ejecutarlo. Aún no se ha cambiado nada.",
+
   // AI assistant — provider configuration (spec `ai-providers`)
   "set.llmProviders": "Proveedores de LLM",
   "set.llmProvidersBody":

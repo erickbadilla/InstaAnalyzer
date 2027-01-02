@@ -18,6 +18,7 @@ import {
   DmReadingUseCase,
   ExecuteOperationUseCase,
   GetAccountUseCase,
+  GetChangeDigestUseCase,
   GetFollowerMovementUseCase,
   GetOperationUseCase,
   GetPrivacyListUseCase,
@@ -51,6 +52,8 @@ import {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  WatchtowerService,
+  watchtowerSurfacedKey,
   // AI assistant (ADR 0029): the use cases + registry the API module needs.
   AnalyticsSummaryBuilder,
   ApplyLlmPermissionPresetUseCase,
@@ -88,6 +91,7 @@ import { createDmMessage, createStoryMedia } from "@instaanalyzer/domain";
 import { generateId } from "@instaanalyzer/shared";
 
 import { createApp, type App, type AppDependencies } from "@instaanalyzer/api";
+import { createWatchtowerCronHandler, runWatchtowerSweep } from "@instaanalyzer/api";
 import {
   createDatabaseContext,
   DEVICE_CREDENTIAL_HEADER,
@@ -189,6 +193,19 @@ const person = ({ pk, username }: { pk: string; username: string }) => ({
 /** The initial snapshot data used across most scenarios. */
 const FIRST_EXPORT = {
   followers: [person(PEOPLE.a), person(PEOPLE.b), person(PEOPLE.c)],
+  following: [person(PEOPLE.b), person(PEOPLE.d)],
+  closeFriends: [],
+  blocked: [],
+  self: person(PEOPLE.me),
+  exportedAt: null,
+};
+
+/**
+ * A second snapshot (erin joins the followers) — the watchtower tests seed a
+ * pair so the change digest has something to diff.
+ */
+const SECOND_EXPORT = {
+  followers: [person(PEOPLE.a), person(PEOPLE.b), person(PEOPLE.c), person(PEOPLE.e)],
   following: [person(PEOPLE.b), person(PEOPLE.d)],
   closeFriends: [],
   blocked: [],
@@ -315,6 +332,12 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     compareSnapshots: new CompareSnapshotsUseCase(db.accounts, db.snapshots, db.profiles),
     getFollowerMovement: new GetFollowerMovementUseCase(db.accounts, db.snapshots, db.profiles),
     listMovementRows: new ListMovementRowsUseCase(db.accounts, db.snapshots, db.profiles),
+    getChangeDigest: new GetChangeDigestUseCase(
+      db.accounts,
+      db.snapshots,
+      db.profiles,
+      db.tracking,
+    ),
     listSnapshots: new ListSnapshotsUseCase(db.accounts, db.snapshots),
     getSnapshot: new GetSnapshotUseCase(db.accounts, db.snapshots),
     deleteSnapshot: new DeleteSnapshotUseCase(db.accounts, db.snapshots),
@@ -420,6 +443,12 @@ async function makeApp(overrides: Partial<AppDependencies> = {}) {
     assistantSettings: new AssistantSettingsUseCase(db.settings),
     chatRepository: db.chat,
     llmProviders: db.llmProviders,
+    watchtower: new WatchtowerService(
+      db.accounts,
+      db.snapshots,
+      db.settings,
+      new GetChangeDigestUseCase(db.accounts, db.snapshots, db.profiles, db.tracking),
+    ),
     ...overrides,
   };
   const app = createApp(deps);
@@ -5381,5 +5410,146 @@ describe("AI assistant — end-to-end integration", () => {
     expect(operation.operation.status).toBe("awaiting_confirmation");
     expect(operation.operation.type).toBe("UNFOLLOW_ACCOUNT");
     expect(operation.total).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Watchtower (spec `watchtower`; ADR 0030) — the scheduled surfacing wiring
+// ---------------------------------------------------------------------------
+
+/**
+ * A browser adapter that records every method call. The watchtower cron
+ * handler must NEVER touch it (design D5: the scheduled handler is strictly
+ * read-only). A Proxy over the unavailable stub keeps the full port contract
+ * (and `instanceof UnavailableBrowserSession`, so `makeApp` leaves `management`
+ * null) while recording any call the handler makes.
+ */
+function makeRecordingBrowser(): { browser: UnavailableBrowserSession; calls: string[] } {
+  const calls: string[] = [];
+  const base = new UnavailableBrowserSession();
+  const handler: ProxyHandler<UnavailableBrowserSession> = {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value === "function") {
+        const fn = value as (...args: unknown[]) => unknown;
+        return (...args: unknown[]) => {
+          calls.push(String(prop));
+          return fn.apply(target, args);
+        };
+      }
+      return value;
+    },
+  };
+  return { browser: new Proxy(base, handler), calls };
+}
+
+/** Seeds an account with a snapshot pair (a "missed window" of new data). */
+async function seedWatchtowerPair(deps: AppDependencies) {
+  const account = await deps.createAccount.execute({ displayName: "Watchtower" });
+  await deps.importExport.execute({
+    accountId: account.id,
+    sourceFileName: "first.zip",
+    export: FIRST_EXPORT,
+  });
+  await deps.importExport.execute({
+    accountId: account.id,
+    sourceFileName: "second.zip",
+    export: SECOND_EXPORT,
+  });
+  return account;
+}
+
+describe("watchtower cron (spec `watchtower`)", () => {
+  test("the scheduled handler is read-only — it never touches the browser", async () => {
+    // Design D5 / task 2.1: the cron handler computes/surfaces the digest from
+    // local data only. Even with a recording browser in the dependency graph,
+    // the handler must make zero Instagram-changing calls.
+    const { browser, calls } = makeRecordingBrowser();
+    const { deps, db } = await makeApp({ browser });
+    const account = await seedWatchtowerPair(deps);
+
+    const handler = createWatchtowerCronHandler(deps);
+    await handler();
+
+    // The handler did its read-only job: the digest was surfaced (the marker
+    // advanced to the latest snapshot)…
+    expect(await db.settings.get(watchtowerSurfacedKey(account.id))).toBeTruthy();
+    // …and the browser was never touched (no Instagram change).
+    expect(calls).toHaveLength(0);
+  });
+
+  test("the startup catch-up surfaces a digest for a missed window", async () => {
+    // Design D3 / task 2.2: a schedule window missed while the app was closed
+    // is covered on startup — the sweep surfaces the new digest.
+    const { deps, db } = await makeApp();
+    const account = await seedWatchtowerPair(deps);
+    // No marker yet: the app was not running when the window was missed.
+    expect(await db.settings.get(watchtowerSurfacedKey(account.id))).toBeNull();
+
+    const result = await runWatchtowerSweep(deps.watchtower);
+
+    expect(result.surfaced).toBe(1);
+    expect(result.failures).toHaveLength(0);
+    expect(await db.settings.get(watchtowerSurfacedKey(account.id))).toBeTruthy();
+  });
+
+  test("the surfacing marker suppresses a duplicate surfacing", async () => {
+    // Design D2 / task 2.3: the same digest is not re-surfaced on every tick.
+    const { deps } = await makeApp();
+    await seedWatchtowerPair(deps);
+
+    const first = await runWatchtowerSweep(deps.watchtower);
+    expect(first.surfaced).toBe(1);
+
+    // Same latest snapshot → already surfaced → the second sweep is a no-op.
+    const second = await runWatchtowerSweep(deps.watchtower);
+    expect(second.surfaced).toBe(0);
+  });
+});
+
+describe("watchtower digest endpoint (spec `watchtower`)", () => {
+  test("GET /api/watchtower/digest returns the digest derived from the two most recent snapshots", async () => {
+    const { app, deps } = await makeApp();
+    const account = await seedWatchtowerPair(deps);
+
+    const response = await request(app, "GET", `/api/watchtower/digest?accountId=${account.id}`);
+    expect(response.status).toBe(200);
+    const digest = await readJson(response);
+
+    // A pair exists (FIRST → SECOND) and the digest diffs them.
+    expect(digest.hasPair).toBe(true);
+    expect(digest.newer.id).toBeTruthy();
+    expect(digest.older.id).toBeTruthy();
+    expect(digest.newer.id).not.toBe(digest.older.id);
+    // erin (ig:6) joined the followers in SECOND_EXPORT and is not followed
+    // back → the digest suggests a REMOVE_FOLLOWER action for her (propose-only).
+    expect(digest.followers.gained.map((g: LooseJson) => g.profileId)).toEqual(["ig:6"]);
+    const remove = digest.actions.find((a: LooseJson) => a.type === "REMOVE_FOLLOWER");
+    expect(remove).toBeTruthy();
+    expect(remove.profileIds).toEqual(["ig:6"]);
+  });
+
+  test("GET /api/watchtower/digest with a single snapshot returns an empty digest (hasPair false)", async () => {
+    const { app, deps } = await makeApp();
+    const account = await deps.createAccount.execute({ displayName: "Single" });
+    await deps.importExport.execute({
+      accountId: account.id,
+      sourceFileName: "first.zip",
+      export: FIRST_EXPORT,
+    });
+
+    const response = await request(app, "GET", `/api/watchtower/digest?accountId=${account.id}`);
+    expect(response.status).toBe(200);
+    const digest = await readJson(response);
+    // The honest signal: no pair to diff — never presented as "no changes".
+    expect(digest.hasPair).toBe(false);
+    expect(digest.older).toBeNull();
+    expect(digest.actions).toHaveLength(0);
+  });
+
+  test("GET /api/watchtower/digest for an unknown account is a 404", async () => {
+    const { app } = await makeApp();
+    const response = await request(app, "GET", "/api/watchtower/digest?accountId=does-not-exist");
+    expect(response.status).toBe(404);
   });
 });

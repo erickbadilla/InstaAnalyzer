@@ -38,6 +38,8 @@ import {
   type TrackedMovementBasis,
   type TrackedMovementKindResult,
 } from "./tracking";
+import type { MovementKindResult } from "./movement";
+import { GetChangeDigestUseCase } from "./watchtower";
 
 /**
  * The assistant's read + sensitive tool handlers (task 6.5; spec `ai-tools`;
@@ -141,6 +143,26 @@ function toKindDiffView(diff: ComparedKindDiff): {
 }
 
 /**
+ * A bounded view of one movement kind (the change digest's followers/following
+ * diff): the gained/lost counts and a sampled list of usernames. The digest
+ * keys the diff by profile id (a rename is not movement); the view reports
+ * usernames for the model to reason over.
+ */
+function toMovementKindView(kind: MovementKindResult): {
+  gainedCount: number;
+  lostCount: number;
+  gained: string[];
+  lost: string[];
+} {
+  return {
+    gainedCount: kind.gained.length,
+    lostCount: kind.lost.length,
+    gained: kind.gained.slice(0, MAX_DIFF_SAMPLE).map((row) => row.username ?? row.profileId),
+    lost: kind.lost.slice(0, MAX_DIFF_SAMPLE).map((row) => row.username ?? row.profileId),
+  };
+}
+
+/**
  * A bounded view of one tracked-movement kind: the basis (whether the member
  * diff is definitive), the gained/lost counts, the captured row count, and a
  * sampled list of gained/lost usernames. When the basis is not "complete" the
@@ -210,6 +232,12 @@ export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
     deps.profiles,
   );
   const growthAnalytics = new GetGrowthAnalyticsUseCase(deps.accounts, deps.snapshots);
+  const getChangeDigest = new GetChangeDigestUseCase(
+    deps.accounts,
+    deps.snapshots,
+    deps.profiles,
+    deps.tracking,
+  );
 
   return [
     {
@@ -534,6 +562,46 @@ export function buildReadTools(deps: AiReadToolDeps): RegisteredTool[] {
             metrics: result.metrics,
             forecast: result.forecast,
             forecastUnavailableReason: result.forecastUnavailableReason,
+          },
+        };
+      },
+    },
+    {
+      name: "get_change_digest",
+      description:
+        "Get the account's change digest — what changed between its two most recent snapshots: " +
+        "followers/following gained/lost (keyed by profile id, so a rename is not movement), " +
+        "tracked-target movement (count deltas), and the actionable segments (unfollow / " +
+        "remove-follower candidates with their profile ids). Derived on demand, never stored. " +
+        "With fewer than two snapshots the digest is EMPTY (hasPair false) — that is NOT 'no " +
+        "changes'; ask the user to collect again. Read-only — it changes no Instagram account.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      scope: "read.snapshots",
+      tier: "read",
+      handler: async (_args, context) => {
+        if (context.accountId === null) return noAccount();
+        const digest = await getChangeDigest.execute(context.accountId);
+        return {
+          ok: true,
+          data: {
+            hasPair: digest.hasPair,
+            older:
+              digest.older === null
+                ? null
+                : { id: digest.older.id, capturedAt: digest.older.capturedAt },
+            newer:
+              digest.newer === null
+                ? null
+                : { id: digest.newer.id, capturedAt: digest.newer.capturedAt },
+            followers: toMovementKindView(digest.followers),
+            following: toMovementKindView(digest.following),
+            tracked: digest.tracked,
+            actions: digest.actions.map((action) => ({
+              type: action.type,
+              label: action.label,
+              count: action.profileIds.length,
+              profileIds: action.profileIds.slice(0, MAX_DIFF_SAMPLE),
+            })),
           },
         };
       },

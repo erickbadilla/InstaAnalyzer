@@ -651,6 +651,145 @@ describe("growth_trends", () => {
   });
 });
 
+describe("get_change_digest", () => {
+  /**
+   * Seeds a snapshot with a distinct capturedAt + follower/following entries.
+   * The profile id keys the PERSON (`p-<username>`) consistently across the
+   * follower AND following lists — the same id the movement derivation diffs
+   * on, so the bridge subsets (unfollow/remove candidates) resolve correctly.
+   */
+  async function seedDigestSnapshot(
+    deps: { snapshots: MemorySnapshotRepository },
+    snapshotId: string,
+    capturedAt: string,
+    followers: string[],
+    following: string[],
+  ): Promise<void> {
+    const snapshot = createRelationshipSnapshot(snapshotId, {
+      accountId: ACCOUNT_ID,
+      source: "browser",
+      sourceLabel: "test",
+      capturedAt,
+      followerCount: followers.length,
+      followingCount: following.length,
+    });
+    await deps.snapshots.create(snapshot);
+    await deps.snapshots.insertEntries(
+      snapshotId,
+      [
+        ...followers.map((username) => ({
+          snapshotId,
+          profileId: `p-${username}`,
+          username,
+          kind: "follower" as const,
+        })),
+        ...following.map((username) => ({
+          snapshotId,
+          profileId: `p-${username}`,
+          username,
+          kind: "following" as const,
+        })),
+      ],
+    );
+  }
+
+  test("returns the digest with two snapshots", async () => {
+    const deps = makeDeps();
+    await seedAccount(deps);
+    // snap1: followers alice/bob; following bob.
+    await seedDigestSnapshot(deps, "snap-1", "2026-01-01T00:00:00.000Z", ["alice", "bob"], ["bob"]);
+    // snap2: bob unfollowed; carol joined the followers (not followed back).
+    await seedDigestSnapshot(deps, "snap-2", "2026-02-01T00:00:00.000Z", ["alice", "carol"], ["bob"]);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "get_change_digest").handler({}, makeContext());
+
+    expect(result.ok).toBe(true);
+    const data = result.data as {
+      hasPair: boolean;
+      older: { id: string; capturedAt: string } | null;
+      newer: { id: string; capturedAt: string } | null;
+      followers: { gainedCount: number; lostCount: number; gained: string[]; lost: string[] };
+      following: { gainedCount: number; lostCount: number };
+      tracked: unknown[];
+      actions: Array<{ type: string; label: string; count: number; profileIds: string[] }>;
+    };
+    expect(data.hasPair).toBe(true);
+    expect(data.newer!.id).toBe("snap-2");
+    expect(data.older!.id).toBe("snap-1");
+    // Followers: carol gained, bob lost.
+    expect(data.followers.gained).toEqual(["carol"]);
+    expect(data.followers.lost).toEqual(["bob"]);
+    // bob is a lost follower still followed → unfollow candidate; carol is a
+    // gained follower not followed back → remove candidate.
+    const unfollow = data.actions.find((a) => a.type === "UNFOLLOW_ACCOUNT");
+    expect(unfollow).toBeDefined();
+    expect(unfollow!.profileIds).toEqual(["p-bob"]);
+    const remove = data.actions.find((a) => a.type === "REMOVE_FOLLOWER");
+    expect(remove).toBeDefined();
+    expect(remove!.profileIds).toEqual(["p-carol"]);
+  });
+
+  test("returns an empty digest with one snapshot (hasPair false — never 'no changes')", async () => {
+    const deps = makeDeps();
+    await seedAccount(deps);
+    await seedDigestSnapshot(deps, "snap-1", "2026-01-01T00:00:00.000Z", ["alice"], []);
+
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "get_change_digest").handler({}, makeContext());
+
+    expect(result.ok).toBe(true);
+    const data = result.data as { hasPair: boolean; older: unknown; actions: unknown[] };
+    // The honest signal: no pair to diff — NOT an empty pair that reads as
+    // "no changes".
+    expect(data.hasPair).toBe(false);
+    expect(data.older).toBeNull();
+    expect(data.actions).toHaveLength(0);
+  });
+
+  test("refuses without an account context", async () => {
+    const deps = makeDeps();
+    const tools = buildReadTools(deps);
+    const result = await toolByName(tools, "get_change_digest").handler({}, makeContext(null));
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("no account context");
+  });
+
+  test("is gated by read.snapshots", () => {
+    const tools = buildReadTools(makeDeps());
+    const tool = toolByName(tools, "get_change_digest");
+    expect(tool.scope).toBe("read.snapshots");
+    expect(tool.tier).toBe("read");
+  });
+
+  test("a denied read.snapshots scope returns an explicit refusal", async () => {
+    const deps = makeDeps();
+    await seedAccount(deps);
+    await seedDigestSnapshot(deps, "snap-1", "2026-01-01T00:00:00.000Z", ["alice"], []);
+    await seedDigestSnapshot(deps, "snap-2", "2026-02-01T00:00:00.000Z", ["alice", "bob"], []);
+    const permissionRepo = new MemoryLlmPermissionRepository();
+    await permissionRepo.upsert({
+      id: "perm-deny",
+      surface: null,
+      providerId: null,
+      scope: "read.snapshots",
+      granted: false,
+    });
+    const registry = new ToolRegistry(new LlmPermissionService(permissionRepo));
+    for (const tool of buildReadTools(deps)) registry.register(tool);
+
+    const call: LlmToolCall = { id: "call_1", name: "get_change_digest", args: {} };
+    const result = await registry.execute(
+      call,
+      { surface: ASSISTANT_SURFACE, providerId: null },
+      makeContext(),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("get_change_digest");
+    expect(result.error).toContain("read.snapshots");
+  });
+});
+
 describe("list_operations", () => {
   test("returns a bounded page of operations with total and hasMore", async () => {
     const deps = makeDeps();

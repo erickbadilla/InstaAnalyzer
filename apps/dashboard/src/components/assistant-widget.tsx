@@ -17,6 +17,7 @@ import { useT } from "../lib/use-t";
 import { useAssistantStore } from "../state/assistant-store";
 import { useUiStore } from "../state/ui-store";
 import { Select, useDialogLightDismiss } from "./ui";
+import { WatchtowerDigestPanel } from "./watchtower-digest";
 
 /**
  * The global assistant widget (design D8, spec `ai-chat`): a floating action
@@ -365,6 +366,11 @@ function AssistantDrawer() {
           ✕
         </button>
       </header>
+
+      {/* The watchtower's proactive change digest (spec `watchtower`): a fixed
+          banner below the header so the suggested action stays visible while
+          the drawer is open (the chat body auto-scrolls to the bottom). */}
+      {!historyOpen ? <WatchtowerDigestPanel /> : null}
 
       {streamError !== null && !historyOpen ? (
         <div className="assistant-error" role="alert">

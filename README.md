@@ -79,6 +79,10 @@ never sees or touches them.
   history switcher takes you back to earlier chats (each is named from its first message). The API
   key lives in the credential store (never the database), and the assistant can be turned off
   entirely. Off until a provider is configured.
+- **Watchtower** — a proactive change digest: on a schedule (and when the app starts) it diffs your
+  two most recent snapshots and surfaces what changed in the AI chat, with a suggested action
+  (unfollow / remove-follower candidates) as a **propose-only** button — it queues a draft you
+  confirm; the scheduled handler is strictly read-only and never touches Instagram.
 - **Your data, end to end** — one SQLite file in a conventional, locked-down data directory; export
   it all as JSON or delete it all with one command.
 

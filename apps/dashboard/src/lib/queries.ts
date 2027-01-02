@@ -347,6 +347,30 @@ export function useMovementRows(p: {
 }
 
 // ---------------------------------------------------------------------------
+// Watchtower change digest (spec `watchtower`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The account's change digest: derived on demand from the two most recent
+ * snapshots, never stored (ADR 0016). The assistant widget surfaces its
+ * actionable segments as suggested-action buttons (propose-only — the button
+ * creates a draft `awaiting_confirmation`; the user confirms separately).
+ */
+export function useChangeDigest(accountId: string | null) {
+  return useQuery({
+    queryKey: ["watchtower", "digest", accountId],
+    queryFn: () =>
+      call(
+        api("/api/watchtower/digest", {
+          method: "GET",
+          query: { accountId: accountId! },
+        }),
+      ),
+    enabled: accountId !== null,
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Account tracking (spec `account-tracking`)
 // ---------------------------------------------------------------------------
 

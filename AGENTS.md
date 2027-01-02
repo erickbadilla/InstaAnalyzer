@@ -124,6 +124,7 @@ amendment, 2026-12-30).
 | What Instagram allows/prohibits (live-verified, dated) | `docs/feasibility/instagram-capabilities.md` |
 | Security analysis (threat model, accepted risks) | `docs/security/review.md` |
 | AI assistant (LLM chat, tools, permissions) | `docs/adr/0029-llm-integration.md` (design D1–D11) + `docs/security/review.md` §18 (egress path, keys, permission model) |
+| Watchtower (proactive change digest, scheduled surfacing) | `docs/adr/0030-bun-cron-in-process-scheduling.md` (read-only handler, on-startup catch-up) + `openspec/specs/watchtower/` |
 | Full documentation index | `docs/README.md` |
 | **Browser automation** | **`packages/infrastructure/src/browser/playwright-agent.mjs` — its file header is the map: live-DOM census (2026-11-18/19/20/22), hydration races, trusted-click mechanics, probe rationale. Read it before touching any agent code.** |
 
@@ -147,6 +148,7 @@ amendment, 2026-12-30).
 | Remote access (opt-in: `tailscale serve`, device pairing, PWA/Web Push) | implemented | `openspec/specs/remote-access/` · `openspec/specs/mobile-pwa/` | 0026 |
 | Operations (manager, verification, progress) | implemented | `openspec/specs/operations/` | 0013 |
 | AI assistant (LLM chat, tools, permissions) | implemented | `openspec/specs/ai-chat/` · `openspec/specs/ai-permissions/` · `openspec/specs/ai-providers/` · `openspec/specs/ai-tools/` | 0029 |
+| Watchtower (proactive change digest + suggested action) | implemented | `openspec/specs/watchtower/` | 0030 |
 | Post audience | **removed** 2026-12-06 | — | 0022 |
 
 Pending work is not a module state — it lives in `openspec/changes/` (`bunx openspec list

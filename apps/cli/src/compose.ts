@@ -13,6 +13,7 @@ import {
   DmReadingUseCase,
   ExecuteOperationUseCase,
   GetAccountUseCase,
+  GetChangeDigestUseCase,
   GetFollowerMovementUseCase,
   GetOperationUseCase,
   GetPrivacyListUseCase,
@@ -46,6 +47,7 @@ import {
   StoryTrayScanUseCase,
   StoryViewingUseCase,
   UpdateAccountUseCase,
+  WatchtowerService,
   // AI assistant (ADR 0029): provider + permission management, the streaming
   // chat use case, the permission service, and the tool registry + catalogs.
   AnalyticsSummaryBuilder,
@@ -210,6 +212,23 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     db.settings,
     toolRegistry,
   );
+  // Watchtower (spec `watchtower`): the change digest is derived on demand
+  // (ADR 0016; never stored) and surfaced proactively by the scheduled handler
+  // (Bun.cron tick + startup catch-up in server.ts). The service is strictly
+  // read-only — it only reads local data and writes the lightweight surfacing
+  // marker; it never changes an Instagram account (design D5).
+  const getChangeDigest = new GetChangeDigestUseCase(
+    db.accounts,
+    db.snapshots,
+    db.profiles,
+    db.tracking,
+  );
+  const watchtower = new WatchtowerService(
+    db.accounts,
+    db.snapshots,
+    db.settings,
+    getChangeDigest,
+  );
   return {
     guard: config.guard,
     version: config.version,
@@ -232,6 +251,7 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     compareSnapshots: new CompareSnapshotsUseCase(db.accounts, db.snapshots, db.profiles),
     getFollowerMovement: new GetFollowerMovementUseCase(db.accounts, db.snapshots, db.profiles),
     listMovementRows: new ListMovementRowsUseCase(db.accounts, db.snapshots, db.profiles),
+    getChangeDigest,
     listBlockedAccounts: new ListBlockedAccountsUseCase(db.accounts, db.snapshots, db.profiles),
     listSnapshots: new ListSnapshotsUseCase(db.accounts, db.snapshots),
     getSnapshot: new GetSnapshotUseCase(db.accounts, db.snapshots),
@@ -351,6 +371,7 @@ export function composeAppDeps(db: DatabaseContext, config: CompositionConfig): 
     assistantSettings: new AssistantSettingsUseCase(db.settings),
     chatRepository: db.chat,
     llmProviders: db.llmProviders,
+    watchtower,
     staticDir: config.staticDir,
   };
 }

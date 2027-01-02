@@ -1294,6 +1294,53 @@ dialog:modal {
   font-size: 13px;
 }
 
+/* Watchtower change digest (spec `watchtower`) — the proactive banner in the
+   assistant drawer. A fixed panel below the header (the chat body auto-scrolls
+   to the bottom, so a banner keeps the suggested action visible). */
+.watchtower-digest {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+.watchtower-digest-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.watchtower-digest-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-faint);
+}
+
+.watchtower-digest-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.watchtower-digest-feedback {
+  padding: 6px 10px;
+  background: var(--accent-dim);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+}
+
+.watchtower-digest-error {
+  background: var(--danger-dim);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .assistant-msg {
   max-width: 85%;
   padding: 9px 12px;

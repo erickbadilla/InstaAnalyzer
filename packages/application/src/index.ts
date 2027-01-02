@@ -225,6 +225,14 @@ export type {
   ListMovementRowsCommand,
   ListMovementRowsResult,
 } from "./use-cases/movement";
+export { GetChangeDigestUseCase, WatchtowerService, watchtowerSurfacedKey } from "./use-cases/watchtower";
+export type {
+  ChangeDigest,
+  ChangeDigestAction,
+  ChangeDigestSnapshotRef,
+  ChangeDigestTrackedTarget,
+  WatchtowerSweepResult,
+} from "./use-cases/watchtower";
 export {
   GetGrowthAnalyticsUseCase,
   MIN_SNAPSHOTS_FOR_FORECAST,

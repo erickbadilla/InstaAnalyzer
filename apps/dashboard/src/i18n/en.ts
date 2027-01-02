@@ -726,6 +726,17 @@ export const en = {
   "assistant.historyEmpty": "No conversations yet",
   "assistant.deleteConversation": "Delete conversation",
 
+  // Watchtower change digest (spec `watchtower`)
+  "watchtower.title": "What changed",
+  "watchtower.followersSummary": "Followers: +{gained} new, −{lost} lost",
+  "watchtower.followingSummary": "Following: +{gained} new, −{lost} lost",
+  "watchtower.snapshotPair": "Comparing {older} → {newer}",
+  "watchtower.noChanges": "No changes since the last snapshot.",
+  "watchtower.unfollowAction": "Unfollow these {count}",
+  "watchtower.removeAction": "Remove these {count} followers",
+  "watchtower.draftCreated":
+    "Draft created — review and confirm it on the Operations screen to run it. Nothing has been changed yet.",
+
   // AI assistant — provider configuration (spec `ai-providers`)
   "set.llmProviders": "LLM providers",
   "set.llmProvidersBody":

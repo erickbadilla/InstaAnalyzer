@@ -19,6 +19,7 @@ import type {
   CreateAccountUseCase,
   CreatePrivacyListUseCase,
   GetAccountUseCase,
+  GetChangeDigestUseCase,
   GetFollowerMovementUseCase,
   GetLlmPermissionsUseCase,
   GetOperationUseCase,
@@ -61,6 +62,7 @@ import type {
   ListTrackedTargetsUseCase,
   RemoveTrackedTargetUseCase,
   ScanTargetUseCase,
+  WatchtowerService,
 } from "@instaanalyzer/application";
 import type { FolderPickerPort, LocalSessionGuard } from "@instaanalyzer/infrastructure";
 
@@ -93,6 +95,12 @@ export interface AppDependencies {
   readonly compareSnapshots: CompareSnapshotsUseCase;
   readonly getFollowerMovement: GetFollowerMovementUseCase;
   readonly listMovementRows: ListMovementRowsUseCase;
+  /**
+   * The watchtower change digest (spec `watchtower`): derived on demand from
+   * the two most recent snapshots, never stored (ADR 0016). Backs the
+   * on-demand digest endpoint the chat widget reads.
+   */
+  readonly getChangeDigest: GetChangeDigestUseCase;
   /** The blocked-accounts list (the unblock picker's source, ADR 0023). */
   readonly listBlockedAccounts: ListBlockedAccountsUseCase;
   readonly listSnapshots: ListSnapshotsUseCase;
@@ -245,6 +253,15 @@ export interface AppDependencies {
    * cases above, which never expose a key.
    */
   readonly llmProviders: LlmProviderRepository;
+
+  /**
+   * The watchtower's proactive surfacing (spec `watchtower`; design D2/D3/D5):
+   * computes the digest when new snapshot data exists and records the
+   * lightweight surfacing marker. STRICTLY READ-ONLY — the scheduled handler
+   * (Bun.cron tick + startup catch-up in `server.ts`) drives it; it never
+   * changes an Instagram account.
+   */
+  readonly watchtower: WatchtowerService;
 
   /** Absolute path of the built dashboard to serve; omit for API-only use. */
   readonly staticDir?: string;

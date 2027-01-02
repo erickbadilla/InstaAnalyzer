@@ -43,6 +43,56 @@ const CONVERSATION = {
   updatedAt: "2026-12-29T00:00:00.000Z",
 };
 
+/**
+ * A watchtower change digest with one actionable segment (two lost followers
+ * the account still follows → unfollow). The button label is generated
+ * client-side ("Unfollow these 2"), not taken from the server's `label`.
+ */
+const DIGEST = {
+  accountId: "acc-1",
+  hasPair: true,
+  newer: { id: "snap-2", capturedAt: "2027-01-02T00:00:00.000Z" },
+  older: { id: "snap-1", capturedAt: "2026-12-26T00:00:00.000Z" },
+  followers: {
+    gained: [{ profileId: "p-4", username: "erin", displayName: null }],
+    lost: [
+      { profileId: "p-2", username: "alice", displayName: null },
+      { profileId: "p-3", username: "bob", displayName: null },
+    ],
+  },
+  following: { gained: [], lost: [] },
+  tracked: [],
+  actions: [
+    { type: "UNFOLLOW_ACCOUNT", profileIds: ["p-2", "p-3"], label: "Unfollow these 2" },
+  ],
+};
+
+/** The draft operation the prepare endpoint returns (awaiting confirmation). */
+const OPERATION = {
+  id: "op-1",
+  accountId: "acc-1",
+  type: "UNFOLLOW_ACCOUNT",
+  status: "awaiting_confirmation",
+  verificationStatus: "unverified",
+  title: "Unfollow these 2",
+  payload: {},
+  createdAt: "2027-01-02T00:00:00.000Z",
+  updatedAt: "2027-01-02T00:00:00.000Z",
+  startedAt: null,
+  completedAt: null,
+};
+
+/**
+ * The active account the watchtower tests select. The accounts list must
+ * include it — `AppLayout` clears `activeAccountId` when the list is empty
+ * (layout.tsx), which would disable the digest query.
+ */
+const ACCOUNT = {
+  id: "acc-1",
+  displayName: "Test Account",
+  instagramUsername: "test_account",
+};
+
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -88,6 +138,13 @@ interface MockState {
   sentBodies: Array<{ message: string }>;
   /** The stored conversations (the history switcher's list). */
   conversations: ConversationFixture[];
+  /** The bodies the prepare-operations endpoint received (for assertions). */
+  operationBodies: Array<{
+    accountId: string;
+    type: string;
+    profileIds: string[];
+    title?: string;
+  }>;
 }
 
 /** A conversation row the fake server stores (the history switcher lists them). */
@@ -104,6 +161,10 @@ function installFetchMock(
     sse?: ReturnType<typeof controllableSse>;
     enabled?: boolean;
     conversations?: ConversationFixture[];
+    /** The change digest the watchtower endpoint returns (default: DIGEST). */
+    digest?: unknown;
+    /** The accounts the accounts endpoint returns (default: none). */
+    accounts?: unknown[];
   } = {},
 ) {
   const real = globalThis.fetch;
@@ -111,6 +172,7 @@ function installFetchMock(
     messages: [],
     sentBodies: [],
     conversations: options.conversations ?? [],
+    operationBodies: [],
   };
   const calls: Array<{ method: string; url: string }> = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -118,7 +180,15 @@ function installFetchMock(
     const url = new URL(rawUrl, "http://localhost");
     const path = url.pathname;
     calls.push({ method: init?.method ?? "GET", url: path });
-    if (path === "/api/accounts") return json(200, []);
+    if (path === "/api/accounts") return json(200, options.accounts ?? []);
+    if (path === "/api/watchtower/digest") {
+      return json(200, options.digest ?? DIGEST);
+    }
+    if (path === "/api/operations" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as MockState["operationBodies"][number];
+      state.operationBodies.push(body);
+      return json(201, OPERATION);
+    }
     if (path === "/api/llm/settings") {
       return json(200, { enabled: options.enabled ?? true });
     }
@@ -210,6 +280,8 @@ function renderLayout(
     providers?: unknown[];
     sse?: ReturnType<typeof controllableSse>;
     conversations?: ConversationFixture[];
+    digest?: unknown;
+    accounts?: unknown[];
   } = {},
 ) {
   const mock = installFetchMock(options);
@@ -556,4 +628,82 @@ test("the history panel does not reappear when the drawer reopens", async () => 
   await waitFor(() => expect(within(reopened).queryByText("Alpha chat")).toBeNull());
   // The chat input is present (the chat view, not the history panel).
   expect(reopened.querySelector("textarea")).not.toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// Watchtower suggested action (spec `watchtower` — task 3.1)
+// ---------------------------------------------------------------------------
+
+test("the suggested-action button shows when the digest has an actionable segment", async () => {
+  useUiStore.setState({ activeAccountId: "acc-1" });
+  renderLayout({ accounts: [ACCOUNT] });
+  const drawer = await openDrawer();
+  // The digest panel surfaces (the proactive "what changed" banner)…
+  await waitFor(() => expect(drawer.querySelector(".watchtower-digest")).not.toBeNull());
+  // …with the suggested-action button. The label is generated client-side from
+  // the action's count (not the server's English `label`).
+  const button = await waitFor(() =>
+    within(drawer).getByRole("button", { name: /Unfollow these 2/ }),
+  );
+  expect(button).toBeTruthy();
+});
+
+test("no suggested-action button when the digest has no actionable segment", async () => {
+  useUiStore.setState({ activeAccountId: "acc-1" });
+  renderLayout({
+    accounts: [ACCOUNT],
+    digest: {
+      ...DIGEST,
+      followers: { gained: [], lost: [] },
+      following: { gained: [], lost: [] },
+      actions: [],
+    },
+  });
+  const drawer = await openDrawer();
+  await waitFor(() => expect(drawer.querySelector(".watchtower-digest")).not.toBeNull());
+  // The digest is honest: a real pair with nothing gained/lost reads "no
+  // changes" — and no suggested-action button is surfaced.
+  expect(within(drawer).getByText(/No changes since the last snapshot/)).toBeTruthy();
+  expect(within(drawer).queryByRole("button", { name: /Unfollow these/ })).toBeNull();
+  expect(within(drawer).queryByRole("button", { name: /Remove these/ })).toBeNull();
+});
+
+test("an empty digest (no pair) surfaces no panel and never reads 'no changes'", async () => {
+  useUiStore.setState({ activeAccountId: "acc-1" });
+  renderLayout({
+    accounts: [ACCOUNT],
+    digest: { ...DIGEST, hasPair: false, newer: null, older: null, actions: [] },
+  });
+  const drawer = await openDrawer();
+  // Wait for the async queries to settle (the providers-loaded empty state is
+  // the signal), then assert the empty digest is NOT surfaced as "no changes".
+  await waitFor(() => expect(within(drawer).getByText(/Ask a question/)).toBeTruthy());
+  expect(drawer.querySelector(".watchtower-digest")).toBeNull();
+});
+
+test("clicking the suggested action creates a draft awaiting_confirmation (not executed)", async () => {
+  useUiStore.setState({ activeAccountId: "acc-1" });
+  const { mock } = renderLayout({ accounts: [ACCOUNT] });
+  const drawer = await openDrawer();
+  const button = await waitFor(() =>
+    within(drawer).getByRole("button", { name: /Unfollow these 2/ }),
+  );
+  fireEvent.click(button);
+  // The click ran the propose-only flow: a draft operation was prepared for the
+  // shown segment (the exact profile ids from the digest)…
+  await waitFor(() => expect(mock.state.operationBodies).toHaveLength(1));
+  expect(mock.state.operationBodies[0]).toEqual({
+    accountId: "acc-1",
+    type: "UNFOLLOW_ACCOUNT",
+    profileIds: ["p-2", "p-3"],
+    title: "Unfollow these 2",
+  });
+  // …and the inline feedback confirms the draft awaits confirmation.
+  await waitFor(() => expect(within(drawer).getByText(/Draft created/)).toBeTruthy());
+  // The watchtower never executes: the only mutation is the prepare POST — no
+  // confirm/execute endpoint is called.
+  expect(mock.calls.some((c) => /\/(confirm|execute)/.test(c.url))).toBe(false);
+  expect(mock.calls.filter((c) => c.method === "POST").map((c) => c.url)).toEqual([
+    "/api/operations",
+  ]);
 });

@@ -1,7 +1,7 @@
 # ADR 0030: In-process scheduling via `Bun.cron`; OS-level cron registration rejected
 
-- **Status:** accepted (2026-12-31) — pending implementation; the `watchtower-digest` and
-  `scheduled-browser-scans` changes build on this decision.
+- **Status:** accepted (2026-12-31) — the `watchtower-digest` change implements the watchtower
+  handler (2027-01-02); `scheduled-browser-scans` builds on this decision (pending).
 - **Date:** 2026-12-31
 
 ## Context
